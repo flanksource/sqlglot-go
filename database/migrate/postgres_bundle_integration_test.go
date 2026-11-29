@@ -177,19 +177,27 @@ table "orders" {
 		Expect(pending(ctx, bundle, WithSchema("tenant_a"))).To(BeEmpty())
 	})
 
-	It("plans a recorded bundle again once its schema's ledger is forgotten, and repairs the database", func(ctx SpecContext) {
+	It("repairs a change made by hand on the next apply of an unchanged bundle by default", func(ctx SpecContext) {
+		bundle := hclBundle(jobsHCL(`"new", "done"`, ""), nil)
+		Expect(apply(ctx, bundle, WithSchema("tenant_a"))).To(Succeed())
+		mustExecAll(ctx, db, "CREATE INDEX jobs_state ON tenant_a.jobs (state)")
+		Expect(apply(ctx, bundle, WithSchema("tenant_a"))).To(Succeed())
+		Expect(scalarOf(ctx, db, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'tenant_a' AND indexname = 'jobs_state'")).To(Equal("0"))
+	})
+
+	It("plans a recorded bundle without drift detection again only once its schema's ledger is forgotten", func(ctx SpecContext) {
 		bundle := hclBundle(jobsHCL(`"new", "done"`, ""), nil)
 		Expect(apply(ctx, bundle, WithSchema("tenant_a"))).To(Succeed())
 		mustExecAll(ctx, db, "CREATE INDEX jobs_state ON tenant_a.jobs (state)")
 		indexes := func() string {
 			return scalarOf(ctx, db, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'tenant_a' AND indexname = 'jobs_state'")
 		}
-		Expect(apply(ctx, bundle, WithSchema("tenant_a"))).To(Succeed())
+		Expect(apply(ctx, bundle, WithSchema("tenant_a"), WithDetectDrift(false))).To(Succeed())
 		Expect(indexes()).To(Equal("1"), "the unchanged bundle is not planned")
 
 		Expect(ForgetRecordedSchemas(ctx, db, "postgres", []string{"tenant_a", "public"})).To(Succeed())
 		Expect(scalarOf(ctx, db, "SELECT count(*) FROM tenant_a."+schemaLedgerTable)).To(Equal("0"))
-		Expect(apply(ctx, bundle, WithSchema("tenant_a"))).To(Succeed())
+		Expect(apply(ctx, bundle, WithSchema("tenant_a"), WithDetectDrift(false))).To(Succeed())
 		Expect(indexes()).To(Equal("0"))
 	})
 

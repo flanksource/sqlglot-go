@@ -34,8 +34,9 @@ type schemaLedger struct {
 	// Scripts identify the bundle's SQL scripts by path and content hash; a
 	// script may change tables too, so editing one plans the schema again.
 	Scripts []string
-	// Replan plans even when the recorded hash matches, because a pre script
-	// that may change the tables runs in this apply.
+	// Replan plans even when the recorded hash matches: drift detection is on
+	// (WithDetectDrift), or a pre script that may change the tables runs in
+	// this apply.
 	Replan bool
 }
 
@@ -60,9 +61,9 @@ func (s schemaStep) desiredHash(scripts []string) (string, error) {
 }
 
 // runRecorded runs the step unless the ledger records that the database was
-// brought to this desired schema, and records the schema once it is applied.
-// A database changed outside the bundle since then is not repaired until the
-// bundle changes.
+// brought to this desired schema and the ledger does not ask to replan, and
+// records the schema once it is applied. Without a replan, a database changed
+// outside the bundle since then is not repaired until the bundle changes.
 func (s schemaStep) runRecorded(ctx context.Context, db *sql.DB, ledger schemaLedger) error {
 	hash, err := s.desiredHash(ledger.Scripts)
 	if err != nil {
