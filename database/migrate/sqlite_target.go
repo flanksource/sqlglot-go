@@ -38,7 +38,7 @@ func applySQLite(ctx context.Context, database *sql.DB, schemaFS fs.FS, config o
 	if err := database.PingContext(ctx); err != nil {
 		return fmt.Errorf("connect SQLite migration database: %w", err)
 	}
-	return step.runRecorded(ctx, database, schemaLedger{Scope: migrationScope(config.schema, config.name)})
+	return step.runRecorded(ctx, database, schemaLedger{Scope: migrationScope(config.schema, config.name), Replan: config.detectDrift})
 }
 
 // sqliteSchemaStep refuses what SQLite bundles cannot carry, then evaluates the

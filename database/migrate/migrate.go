@@ -33,6 +33,7 @@ type options struct {
 	scriptPolicy  *ScriptPolicy
 	scriptSources map[string]scripts.Source
 	reviewedPlan  bool
+	detectDrift   bool
 }
 
 // Option configures an HCL migration.
@@ -90,6 +91,16 @@ func WithReviewedPlan() Option {
 	return func(o *options) { o.reviewedPlan = true }
 }
 
+// WithDetectDrift decides whether Apply inspects and plans a PostgreSQL or
+// SQLite schema whose bundle is unchanged since its last apply. It is on by
+// default, so every Apply compares the live database with the bundle and
+// repairs a change made to it outside the bundle. WithDetectDrift(false) trusts
+// the schema ledger instead: an unchanged bundle skips inspection and planning,
+// which is faster, and a change made by hand stays until the bundle changes.
+func WithDetectDrift(enabled bool) Option {
+	return func(o *options) { o.detectDrift = enabled }
+}
+
 // WithDB runs the migration on an already open SQL Server, SQLite or
 // PostgreSQL handle, with Apply's connection string left empty; the dialect
 // comes from the handle's driver. Apply never closes db and never changes its
@@ -121,13 +132,15 @@ func WithDB(db *sql.DB) Option {
 // On PostgreSQL and SQLite, Apply records the hash of the desired schema it
 // brought the database to in schema_migration_schema, per bundle scope; the
 // hash covers the evaluated HCL, dialect, schema, drop scope, exclusions and
-// the bundle's script contents. The next Apply of an unchanged bundle skips
-// inspecting and planning the schema (scripts still follow their own hashes,
-// and a pre script that runs makes it plan), so a change made to the database
-// by hand outside the bundle is not repaired, and an undeclared column is not
-// reported again, until the bundle changes. The reviewed workflow forgets the
-// ledger of the schemas it applies to (ForgetRecordedSchemas), so the next Apply
-// after a reviewed deploy plans again.
+// the bundle's script contents. By default (WithDetectDrift) every Apply still
+// inspects and plans the schema, so a change made to the database by hand
+// outside the bundle is repaired. With WithDetectDrift(false) the next Apply of
+// an unchanged bundle skips inspecting and planning the schema (scripts still
+// follow their own hashes, and a pre script that runs makes it plan), so such
+// a change is not repaired, and an undeclared column is not reported again,
+// until the bundle changes. The reviewed workflow forgets the ledger of the
+// schemas it applies to (ForgetRecordedSchemas), so the next Apply after a
+// reviewed deploy plans again.
 //
 // PostgreSQL supports the complete HCL, SQL, security, and destructive-change
 // lifecycle; the views that depend on a retyped column are dropped and
@@ -191,7 +204,7 @@ func applyDB(ctx context.Context, db *sql.DB, schemaFS fs.FS, config options) er
 }
 
 func resolveOptions(opts []Option) options {
-	cfg := options{dir: ".", schema: defaultSchema}
+	cfg := options{dir: ".", schema: defaultSchema, detectDrift: true}
 	for _, opt := range opts {
 		opt(&cfg)
 	}

@@ -14,29 +14,41 @@ import (
 )
 
 var _ = Describe("schema ledger", func() {
-	It("skips planning a SQLite schema it already applied, and applies one that changed", func(ctx context.Context) {
+	// applyRecorded applies files to the SQLite database at dsn through a
+	// recording driver and returns the statements that apply ran.
+	applyRecorded := func(ctx context.Context, dsn string, files fstest.MapFS, opts ...Option) []string {
+		GinkgoHelper()
+		target, err := dbtarget.Parse(dsn)
+		Expect(err).ToNot(HaveOccurred())
+		recorder := registerRecordingDriver()
+		database, err := sql.Open("sqlite-recording", target.DSN)
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(database.Close)
+		before := len(recorder.recorded())
+		Expect(applySQLite(ctx, database, files, resolveOptions(opts))).To(Succeed())
+		return recorder.recorded()[before:]
+	}
+
+	It("skips planning a SQLite schema it already applied when drift detection is off, and applies one that changed", func(ctx context.Context) {
 		dsn := filepath.Join(GinkgoT().TempDir(), "ledger.db")
 		files := fstest.MapFS{"schema.hcl": &fstest.MapFile{Data: []byte(portableSchema)}}
 		Expect(Apply(ctx, dsn, files)).To(Succeed())
-		applyRecorded := func() []string {
-			target, err := dbtarget.Parse(dsn)
-			Expect(err).ToNot(HaveOccurred())
-			recorder := registerRecordingDriver()
-			database, err := sql.Open("sqlite-recording", target.DSN)
-			Expect(err).ToNot(HaveOccurred())
-			DeferCleanup(database.Close)
-			before := len(recorder.recorded())
-			Expect(applySQLite(ctx, database, files, resolveOptions(nil))).To(Succeed())
-			return recorder.recorded()[before:]
-		}
 
-		Expect(applyRecorded()).To(HaveEach(ContainSubstring(schemaLedgerTable)))
+		Expect(applyRecorded(ctx, dsn, files, WithDetectDrift(false))).To(HaveEach(ContainSubstring(schemaLedgerTable)))
 
 		files["schema.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(portableSchema,
 			`  column "created_at" {`,
 			"  column \"description\" {\n    type = text\n    null = true\n  }\n  column \"created_at\" {", 1))}
-		Expect(applyRecorded()).To(ContainElement("BEGIN IMMEDIATE"))
-		Expect(applyRecorded()).To(HaveEach(ContainSubstring(schemaLedgerTable)))
+		Expect(applyRecorded(ctx, dsn, files, WithDetectDrift(false))).To(ContainElement("BEGIN IMMEDIATE"))
+		Expect(applyRecorded(ctx, dsn, files, WithDetectDrift(false))).To(HaveEach(ContainSubstring(schemaLedgerTable)))
+	})
+
+	It("inspects the live SQLite schema on every apply by default, even when the bundle is unchanged", func(ctx context.Context) {
+		dsn := filepath.Join(GinkgoT().TempDir(), "drift.db")
+		files := fstest.MapFS{"schema.hcl": &fstest.MapFile{Data: []byte(portableSchema)}}
+		Expect(Apply(ctx, dsn, files)).To(Succeed())
+
+		Expect(applyRecorded(ctx, dsn, files)).To(ContainElement(Not(ContainSubstring(schemaLedgerTable))))
 	})
 
 	base := func() schemaStep {

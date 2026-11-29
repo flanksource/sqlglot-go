@@ -173,7 +173,9 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) erro
 	if err := runScriptPhase(ctx, db, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePre}); err != nil {
 		return err
 	}
-	if err := b.step.runRecorded(ctx, db, b.ledger(scope, ordered)); err != nil {
+	ledger := b.ledger(scope, ordered)
+	ledger.Replan = ledger.Replan || cfg.detectDrift
+	if err := b.step.runRecorded(ctx, db, ledger); err != nil {
 		return err
 	}
 	if err := runScriptPhase(ctx, db, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePost}); err != nil {

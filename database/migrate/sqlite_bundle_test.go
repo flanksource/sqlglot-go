@@ -111,13 +111,19 @@ var _ = Describe("SQLite bundle planned through the engine", func() {
 		Expect(columnNames(ctx, database, "items")).To(Equal([]string{"id", "label", "notes"}), "WithDrops never drops what a partial table does not name")
 	})
 
-	It("drops an undeclared index of a complete declaration without WithDrops, once the bundle is planned again", func(ctx context.Context) {
+	It("drops an undeclared index of a complete declaration without WithDrops on the next apply", func(ctx context.Context) {
 		exec(ctx, `CREATE INDEX items_label ON items (label)`)
 		Expect(Apply(ctx, dsn, bundleOf(itemsTable))).To(Succeed())
+		Expect(schemaObjects(ctx, database)).NotTo(ContainElement(sqliteObject{"index", "items_label", "items"}))
+	})
+
+	It("keeps an undeclared index without drift detection until the bundle is planned again", func(ctx context.Context) {
+		exec(ctx, `CREATE INDEX items_label ON items (label)`)
+		Expect(Apply(ctx, dsn, bundleOf(itemsTable), WithDetectDrift(false))).To(Succeed())
 		Expect(schemaObjects(ctx, database)).To(ContainElement(sqliteObject{"index", "items_label", "items"}), "the ledger records the unchanged bundle, so it is not planned")
 
 		exec(ctx, `DELETE FROM `+schemaLedgerTable)
-		Expect(Apply(ctx, dsn, bundleOf(itemsTable))).To(Succeed())
+		Expect(Apply(ctx, dsn, bundleOf(itemsTable), WithDetectDrift(false))).To(Succeed())
 		Expect(schemaObjects(ctx, database)).NotTo(ContainElement(sqliteObject{"index", "items_label", "items"}))
 	})
 
