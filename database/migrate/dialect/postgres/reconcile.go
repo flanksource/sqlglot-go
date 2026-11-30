@@ -41,7 +41,11 @@ func (backend) Reconcile(ctx context.Context, q engine.Querier, cur, des *schema
 		if err != nil {
 			return false, fmt.Errorf("compare checks of %s: %w", dt.Name, err)
 		}
-		changed = changed || checked
+		indexed, err := reconcileIndexes(ctx, q, ct, dt)
+		if err != nil {
+			return false, fmt.Errorf("compare indexes of %s: %w", dt.Name, err)
+		}
+		changed = changed || checked || indexed
 	}
 	return changed, nil
 }
