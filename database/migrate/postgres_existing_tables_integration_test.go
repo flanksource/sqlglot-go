@@ -155,4 +155,49 @@ table "runs" {
 		Expect(scalarOf(ctx, db, "SELECT indexdef FROM pg_indexes WHERE indexname = 'runs_unique'")).To(ContainSubstring("(org_id, name)"))
 		Expect(scalarOf(ctx, db, "SELECT org_id || ' ' || name FROM runs")).To(Equal("1 first"))
 	})
+
+	It("widens a primary key and an index by a column the same apply adds, with a foreign key to a table it creates", func(ctx SpecContext) {
+		mustExecAll(ctx, db,
+			"CREATE TABLE pulls (provider text, number bigint, updated_at timestamptz, PRIMARY KEY (provider, number))",
+			"CREATE INDEX pulls_updated_at ON pulls (updated_at)",
+			"INSERT INTO pulls VALUES ('github', 7, now())")
+
+		Expect(apply(ctx, `schema "public" {}
+table "pulls" {
+  schema = schema.public
+  column "provider" { type = text }
+  column "number" { type = bigint }
+  column "updated_at" {
+    type = timestamptz
+    null = true
+  }
+  column "org_id" {
+    type    = integer
+    default = 1
+  }
+  column "user_id" {
+    type = uuid
+    null = true
+  }
+  primary_key { columns = [column.org_id, column.provider, column.number] }
+  index "pulls_updated_at" { columns = [column.org_id, column.updated_at] }
+  index "pulls_owner_idx" { columns = [column.org_id, column.user_id] }
+  foreign_key "pulls_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
+  }
+}
+table "users" {
+  schema = schema.public
+  column "id" { type = uuid }
+  primary_key { columns = [column.id] }
+}
+`)).To(Succeed())
+
+		Expect(scalarOf(ctx, db, "SELECT indexdef FROM pg_indexes WHERE indexname = 'pulls_updated_at'")).To(ContainSubstring("(org_id, updated_at)"))
+		Expect(scalarOf(ctx, db, "SELECT indexdef FROM pg_indexes WHERE indexname = 'pulls_owner_idx'")).To(ContainSubstring("(org_id, user_id)"))
+		Expect(scalarOf(ctx, db, "SELECT confrelid::regclass::text FROM pg_constraint WHERE conname = 'pulls_user_id_fkey'")).To(Equal("users"))
+		Expect(scalarOf(ctx, db, "SELECT org_id || ' ' || provider || ' ' || number FROM pulls")).To(Equal("1 github 7"))
+	})
 })

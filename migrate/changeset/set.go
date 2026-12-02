@@ -197,14 +197,25 @@ func (s *Set) lookup(source schema.Change, table *schema.Table) ([]string, error
 // modification implements; the rewrite keeps the original's column or key.
 // PostgreSQL's planner copies every ModifyColumn, and names the copy, with no
 // table, as the source of the statements that create or drop a serial
-// column's sequence; it splits a ModifyPrimaryKey into a drop of the old key
-// and an add of the new one.
+// column's sequence; it splits a ModifyIndex or ModifyPrimaryKey into a drop
+// of the old index or key and an add of the new one.
 func (s *Set) rewritten(source schema.Change) (string, bool) {
 	for c, id := range s.sources {
 		switch original := c.(type) {
 		case *schema.ModifyColumn:
 			if copied, ok := source.(*schema.ModifyColumn); ok && copied.To == original.To {
 				return id, true
+			}
+		case *schema.ModifyIndex:
+			switch split := source.(type) {
+			case *schema.DropIndex:
+				if split.I == original.From {
+					return id, true
+				}
+			case *schema.AddIndex:
+				if split.I == original.To {
+					return id, true
+				}
 			}
 		case *schema.ModifyPrimaryKey:
 			switch split := source.(type) {
