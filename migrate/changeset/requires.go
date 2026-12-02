@@ -34,8 +34,12 @@ func (s *Set) requiresMembers(diff []schema.Change, modify *schema.ModifyTable) 
 			s.requireReferenced(id, modify.T, c.F)
 		case *schema.AddIndex:
 			s.requireColumns(id, modify.T, partColumns(c.I)...)
+		case *schema.ModifyIndex:
+			s.requireColumns(id, modify.T, partColumns(c.To)...)
 		case *schema.AddPrimaryKey:
 			s.requireColumns(id, modify.T, partColumns(c.P)...)
+		case *schema.ModifyPrimaryKey:
+			s.requireColumns(id, modify.T, partColumns(c.To)...)
 		case *schema.DropColumn:
 			s.requireUnreferenced(id, diff, modify.T, c.C)
 		}

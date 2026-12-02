@@ -179,17 +179,18 @@ func (p *planDiff) groupStatements(planned []*atlas.Change, nonTransactional boo
 // statementSource is the change a statement implements. Atlas names no change
 // for the `DROP INDEX name` its SQLite planner emits for an index dropped from
 // an altered table, and its PostgreSQL planner names the whole table
-// modification for the `DROP INDEX` of an index that is no constraint; either
-// would leave the drop with no op of its own (or an op of a sibling change), so
-// the statement resolves to the DropIndex it names.
+// modification for the `DROP INDEX` and `CREATE INDEX` of an index that is no
+// constraint; either would leave the statement with no op of its own (or an op
+// of a sibling change, ordered with the table's other statements), so the
+// statement resolves to the index change it names.
 func (p *planDiff) statementSource(c *atlas.Change, rebuilt map[string][]string) schema.Change {
 	switch src := c.Source.(type) {
 	case nil:
-		return p.dropIndexSource(c.Cmd, p.tableMembers())
+		return p.indexSource(c.Cmd, p.tableMembers())
 	case *schema.ModifyTable:
 		if rebuilt[src.T.Name] == nil {
-			if drop := p.dropIndexSource(c.Cmd, src.Changes); drop != nil {
-				return drop
+			if index := p.indexSource(c.Cmd, src.Changes); index != nil {
+				return index
 			}
 		}
 	}
@@ -207,20 +208,57 @@ func (p *planDiff) tableMembers() []schema.Change {
 	return out
 }
 
-// dropIndexSource finds, among candidates, the DropIndex a `DROP INDEX name`
-// statement (the name possibly quoted and schema-qualified) implements.
-func (p *planDiff) dropIndexSource(cmd string, candidates []schema.Change) schema.Change {
-	rest, ok := strings.CutPrefix(cmd, "DROP INDEX ")
-	if !ok {
+// indexSource finds, among candidates, the index change a `DROP INDEX name`
+// or `CREATE [UNIQUE] INDEX name ON ...` statement (the name possibly quoted
+// and schema-qualified) implements: a dropped or added index, or the drop or
+// the add of a modified index, which is rebuilt as both.
+func (p *planDiff) indexSource(cmd string, candidates []schema.Change) schema.Change {
+	name, drops := indexStatement(cmd)
+	if name == "" {
 		return nil
 	}
-	name := strings.NewReplacer("`", "", `"`, "").Replace(rest)
+	named := func(index *schema.Index) bool {
+		return name == index.Name || strings.HasSuffix(name, "."+index.Name)
+	}
 	for _, c := range candidates {
-		if drop, ok := c.(*schema.DropIndex); ok && (name == drop.I.Name || strings.HasSuffix(name, "."+drop.I.Name)) {
-			return drop
+		switch c := c.(type) {
+		case *schema.DropIndex:
+			if drops && named(c.I) {
+				return c
+			}
+		case *schema.AddIndex:
+			if !drops && named(c.I) {
+				return c
+			}
+		case *schema.ModifyIndex:
+			if drops && named(c.From) {
+				return &schema.DropIndex{I: c.From}
+			}
+			if !drops && named(c.To) {
+				return &schema.AddIndex{I: c.To}
+			}
 		}
 	}
 	return nil
+}
+
+// indexStatement is the unquoted name of the index a `DROP INDEX` or
+// `CREATE [UNIQUE] INDEX` statement names, and whether it drops it; the name
+// is empty for any other statement.
+func indexStatement(cmd string) (name string, drops bool) {
+	unquote := strings.NewReplacer("`", "", `"`, "").Replace
+	if rest, ok := strings.CutPrefix(cmd, "DROP INDEX "); ok {
+		return unquote(rest), true
+	}
+	rest, ok := strings.CutPrefix(cmd, "CREATE ")
+	if !ok {
+		return "", false
+	}
+	if rest, ok = strings.CutPrefix(strings.TrimPrefix(rest, "UNIQUE "), "INDEX "); !ok {
+		return "", false
+	}
+	name, _, _ = strings.Cut(rest, " ON ")
+	return unquote(name), false
 }
 
 // rebuiltTables maps each table the planner rebuilds (a table-level change in
@@ -352,17 +390,19 @@ func hasOp(ops map[string]*engine.Op, id string) bool {
 	return false
 }
 
-// finish keeps the planner's order where the engine's phase sort would invert
-// it: an op the planner placed before an earlier-phase op on the same object,
-// on a type object such as an enum, or of a change the later op's change
-// requires (the table a foreign key added after both CREATE TABLEs references,
-// or after the CREATE TABLE in the same ALTER TABLE as a column of an existing
-// table) is required by it.
+// finish makes each op require the ops the planner placed before it that it
+// depends on: those of a change one of its changes requires (the table a
+// foreign key references, the column an index or key is rebuilt over), and,
+// where the engine's phase sort would invert the planner's order, those on the
+// same object or on a type object such as an enum. A requirement also puts
+// both ops in one unit, so a unit that starts early cannot run an op before
+// what it depends on. Every requirement points to an op placed earlier, so
+// they form no cycle, even among tables that reference each other.
 func (p *planDiff) finish(list []*engine.Op, order map[string]int, runs map[string][]string) []engine.Op {
 	slices.SortStableFunc(list, func(a, b *engine.Op) int { return order[a.ID] - order[b.ID] })
 	for j, later := range list {
 		for _, earlier := range list[:j] {
-			if phaseRank(earlier.Phase) > phaseRank(later.Phase) && p.related(earlier, later, runs) && !slices.Contains(later.Requires, earlier.ID) {
+			if p.dependsOn(later, earlier, runs) && !slices.Contains(later.Requires, earlier.ID) {
 				later.Requires = append(later.Requires, earlier.ID)
 			}
 		}
@@ -374,8 +414,9 @@ func (p *planDiff) finish(list []*engine.Op, order map[string]int, runs map[stri
 	return out
 }
 
-func (p *planDiff) related(earlier, later *engine.Op, runs map[string][]string) bool {
-	if earlier.Object == later.Object || p.isType(earlier.Change) || p.isType(later.Change) {
+func (p *planDiff) dependsOn(later, earlier *engine.Op, runs map[string][]string) bool {
+	if phaseRank(earlier.Phase) > phaseRank(later.Phase) &&
+		(earlier.Object == later.Object || p.isType(earlier.Change) || p.isType(later.Change)) {
 		return true
 	}
 	for _, id := range runs[later.ID] {

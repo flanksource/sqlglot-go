@@ -47,7 +47,10 @@ var _ = Describe("migration preview", func() {
 		Expect(preview.Warnings).NotTo(BeEmpty())
 		Expect(preview.Artifact).NotTo(BeNil())
 		Expect(preview.Advisory).To(Equal([]string{"SQL scripts require phased reviewed artifacts"}))
-		Expect(preview.Artifact.Units).To(HaveLen(2), "one unit per created table, the referenced one first")
+		Expect(preview.Artifact.Units).To(HaveLen(1), "a created table applies with the table it references")
+		ops := preview.Artifact.Units[0].Ops
+		Expect(ops).To(HaveLen(2))
+		Expect(ops[1].Requires).To(ContainElement(ops[0].ID), "the referencing table is created after the referenced one")
 		Expect(preview.Artifact.Scope.Mode).To(Equal(engine.ScopeDeclared))
 		var count int
 		Expect(db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type = 'table'").Scan(&count)).To(Succeed())
