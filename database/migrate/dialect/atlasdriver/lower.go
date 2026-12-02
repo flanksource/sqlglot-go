@@ -34,7 +34,8 @@ type group struct {
 	ids   []string
 	phase engine.Phase
 	stmts []engine.Statement
-	order int // position of its first statement in the planner's output
+	at    []int // position of each statement in the planner's output
+	order int   // position of its first statement in the planner's output
 }
 
 func (p *planDiff) lowerSelected(selection []string) ([]engine.Op, error) {
@@ -99,6 +100,7 @@ func (p *planDiff) objectGroups(objects []schema.Change) ([]*group, error) {
 		g := &group{ids: ids, phase: engine.PhaseAlter, order: i - len(objects)}
 		for _, planned := range plan.Changes {
 			g.stmts = append(g.stmts, engine.Statement{SQL: planned.Cmd, NonTransactional: !plan.Transactional})
+			g.at = append(g.at, g.order)
 		}
 		groups = append(groups, g)
 	}
@@ -154,7 +156,7 @@ func (p *planDiff) groupStatements(planned []*atlas.Change, nonTransactional boo
 			if last == nil {
 				return nil, fmt.Errorf("%s: statement %q has no source change", p.d.Name(), c.Cmd)
 			}
-			last.stmts = append(last.stmts, stmt)
+			last.stmts, last.at = append(last.stmts, stmt), append(last.at, i)
 			continue
 		}
 		ids, phase, err := p.classify(source, rebuilt)
@@ -168,7 +170,7 @@ func (p *planDiff) groupStatements(planned []*atlas.Change, nonTransactional boo
 			byKey[key] = g
 			groups = append(groups, g)
 		}
-		g.stmts = append(g.stmts, stmt)
+		g.stmts, g.at = append(g.stmts, stmt), append(g.at, i)
 		last = g
 	}
 	return groups, nil
@@ -275,6 +277,10 @@ func (p *planDiff) singleTable(ids []string) (string, bool) {
 func (p *planDiff) opsOf(groups []*group) ([]engine.Op, error) {
 	ops := map[string]*engine.Op{}
 	order := map[string]int{}
+	// runs maps each op to the changes whose statements it runs: the first op
+	// of a group runs the statements of every change in the group.
+	runs := map[string][]string{}
+	at := map[string][]int{}
 	var list []*engine.Op
 	add := func(id string, phase engine.Phase, at int) (*engine.Op, error) {
 		opID := id + "#" + string(phase)
@@ -286,7 +292,7 @@ func (p *planDiff) opsOf(groups []*group) ([]engine.Op, error) {
 			return nil, fmt.Errorf("%s: planned statement maps to unknown change %s", p.d.Name(), id)
 		}
 		op := &engine.Op{ID: opID, Change: id, Phase: phase, Object: c.Object}
-		ops[opID], order[opID] = op, at
+		ops[opID], order[opID], runs[opID] = op, at, []string{id}
 		list = append(list, op)
 		return op, nil
 	}
@@ -296,6 +302,12 @@ func (p *planDiff) opsOf(groups []*group) ([]engine.Op, error) {
 			return nil, err
 		}
 		first.Statements = append(first.Statements, g.stmts...)
+		at[first.ID] = append(at[first.ID], g.at...)
+		for _, id := range g.ids[1:] {
+			if !slices.Contains(runs[first.ID], id) {
+				runs[first.ID] = append(runs[first.ID], id)
+			}
+		}
 		for _, id := range g.ids[1:] {
 			if hasOp(ops, id) {
 				continue
@@ -307,7 +319,28 @@ func (p *planDiff) opsOf(groups []*group) ([]engine.Op, error) {
 			sibling.Requires = []string{first.ID}
 		}
 	}
-	return p.finish(list, order), nil
+	for _, op := range list {
+		inPlannerOrder(op.Statements, at[op.ID])
+	}
+	return p.finish(list, order, runs), nil
+}
+
+// inPlannerOrder orders an op's statements as the planner emitted them. An op
+// runs the statements of every group whose first change is its own, and those
+// groups can interleave: PostgreSQL's planner names the whole table
+// modification as the source of an index's DROP INDEX and CREATE INDEX, which
+// come before and after the ALTER TABLE that adds the column the index needs.
+func inPlannerOrder(statements []engine.Statement, at []int) {
+	positions := make([]int, len(statements))
+	for i := range positions {
+		positions[i] = i
+	}
+	slices.SortStableFunc(positions, func(a, b int) int { return at[a] - at[b] })
+	sorted := make([]engine.Statement, len(statements))
+	for i, position := range positions {
+		sorted[i] = statements[position]
+	}
+	copy(statements, sorted)
 }
 
 func hasOp(ops map[string]*engine.Op, id string) bool {
@@ -322,13 +355,14 @@ func hasOp(ops map[string]*engine.Op, id string) bool {
 // finish keeps the planner's order where the engine's phase sort would invert
 // it: an op the planner placed before an earlier-phase op on the same object,
 // on a type object such as an enum, or of a change the later op's change
-// requires (the table a foreign key added after both CREATE TABLEs references)
-// is required by it.
-func (p *planDiff) finish(list []*engine.Op, order map[string]int) []engine.Op {
+// requires (the table a foreign key added after both CREATE TABLEs references,
+// or after the CREATE TABLE in the same ALTER TABLE as a column of an existing
+// table) is required by it.
+func (p *planDiff) finish(list []*engine.Op, order map[string]int, runs map[string][]string) []engine.Op {
 	slices.SortStableFunc(list, func(a, b *engine.Op) int { return order[a.ID] - order[b.ID] })
 	for j, later := range list {
 		for _, earlier := range list[:j] {
-			if phaseRank(earlier.Phase) > phaseRank(later.Phase) && p.related(earlier, later) && !slices.Contains(later.Requires, earlier.ID) {
+			if phaseRank(earlier.Phase) > phaseRank(later.Phase) && p.related(earlier, later, runs) && !slices.Contains(later.Requires, earlier.ID) {
 				later.Requires = append(later.Requires, earlier.ID)
 			}
 		}
@@ -340,8 +374,18 @@ func (p *planDiff) finish(list []*engine.Op, order map[string]int) []engine.Op {
 	return out
 }
 
-func (p *planDiff) related(earlier, later *engine.Op) bool {
-	return earlier.Object == later.Object || p.isType(earlier.Change) || p.isType(later.Change) || p.requires(later.Change, earlier.Change)
+func (p *planDiff) related(earlier, later *engine.Op, runs map[string][]string) bool {
+	if earlier.Object == later.Object || p.isType(earlier.Change) || p.isType(later.Change) {
+		return true
+	}
+	for _, id := range runs[later.ID] {
+		for _, required := range runs[earlier.ID] {
+			if p.requires(id, required) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *planDiff) requires(id, required string) bool {

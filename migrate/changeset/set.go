@@ -172,6 +172,9 @@ func (s *Set) lookup(source schema.Change, table *schema.Table) ([]string, error
 	if id, ok := s.sources[source]; ok {
 		return []string{id}, nil
 	}
+	if id, ok := s.rewritten(source); ok {
+		return []string{id}, nil
+	}
 	change, err := s.dialect.describe(source, table)
 	if err != nil {
 		return nil, err
@@ -188,6 +191,35 @@ func (s *Set) lookup(source schema.Change, table *schema.Table) ([]string, error
 		return ids, nil
 	}
 	return nil, fmt.Errorf("%s: planned statement source %s maps to no described change", s.dialect.Name, change.ID)
+}
+
+// rewritten is the described change a planner's rewrite of a table member
+// modification implements; the rewrite keeps the original's column or key.
+// PostgreSQL's planner copies every ModifyColumn, and names the copy, with no
+// table, as the source of the statements that create or drop a serial
+// column's sequence; it splits a ModifyPrimaryKey into a drop of the old key
+// and an add of the new one.
+func (s *Set) rewritten(source schema.Change) (string, bool) {
+	for c, id := range s.sources {
+		switch original := c.(type) {
+		case *schema.ModifyColumn:
+			if copied, ok := source.(*schema.ModifyColumn); ok && copied.To == original.To {
+				return id, true
+			}
+		case *schema.ModifyPrimaryKey:
+			switch split := source.(type) {
+			case *schema.DropPrimaryKey:
+				if split.P == original.From {
+					return id, true
+				}
+			case *schema.AddPrimaryKey:
+				if split.P == original.To {
+					return id, true
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 func (s *Set) has(id string) bool {
