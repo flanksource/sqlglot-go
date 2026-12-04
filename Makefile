@@ -62,8 +62,7 @@ build: www/dist/index.html ## Build the sqlglot CLI, with the web UI, into .tmp/
 	go build -tags ui -o $(BINARY) ./cmd/sqlglot
 
 www/dist/index.html: $(UI_SOURCES)
-	pnpm -C www install --frozen-lockfile
-	pnpm -C www build
+	go generate -tags ui ./www
 
 ui: ## Rebuild the web UI into www/dist (needs node and pnpm)
 	@rm -f www/dist/index.html
