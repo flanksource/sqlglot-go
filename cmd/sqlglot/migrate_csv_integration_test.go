@@ -88,9 +88,33 @@ layers:
 	})
 })
 
+var _ = Describe("one-shot CSV deployment through the CLI", func() {
+	It("applies the selected phase and acknowledges its deletes with -y", func(ctx SpecContext) {
+		dsn := sqlservertest.DisposableDSN(ctx)
+		db, err := sql.Open("sqlserver", dsn)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(db.Close)
+		_, err = db.ExecContext(ctx, `CREATE TABLE dbo.ItemLabel (ID int NOT NULL PRIMARY KEY, Label nvarchar(100));
+INSERT INTO dbo.ItemLabel (ID, Label) VALUES (1, N'old');`)
+		Expect(err).NotTo(HaveOccurred())
+
+		dir := GinkgoT().TempDir()
+		GinkgoT().Chdir(dir)
+		Expect(os.WriteFile("labels.csv", []byte("ID,Label,$delete\n1,,true\n2,Pencil,false\n"), 0600)).To(Succeed())
+		Expect(os.WriteFile("labels.csv.yaml", []byte("version: 1\ntable: dbo.ItemLabel\nphase: post-rules\n"), 0600)).To(Succeed())
+		Expect(runCSVMigrationCLI(ctx, "apply", "-y", "--dsn", dsn, "--csv-root", dir, "--csv-phase", "post-rules")).To(Succeed())
+		Expect(defaultPlanPath).NotTo(BeAnExistingFile())
+
+		var labels string
+		Expect(db.QueryRowContext(ctx, "SELECT STRING_AGG(Label, ',') FROM dbo.ItemLabel").Scan(&labels)).To(Succeed())
+		Expect(labels).To(Equal("Pencil"))
+	})
+})
+
 func runCSVMigrationCLI(ctx context.Context, command string, args ...string) error {
 	arguments := append([]string{"migrate", command}, args...)
 	if binary := os.Getenv("SQLGLOT_TEST_BINARY"); binary != "" {
+		arguments = append([]string{"--history", historyPath}, arguments...)
 		output, err := exec.CommandContext(ctx, binary, arguments...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, output)

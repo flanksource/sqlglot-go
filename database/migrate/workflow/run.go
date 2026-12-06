@@ -20,6 +20,7 @@ type RunOptions struct {
 	Acks            []string
 	ArtifactContent json.RawMessage
 	LockTimeout     string
+	AutoApprove     bool
 }
 
 type RunResult struct {
@@ -36,7 +37,10 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	if opts.Mode != "plan" && opts.Mode != "apply" {
 		return payload, fmt.Errorf("unknown migration mode %q", opts.Mode)
 	}
-	if opts.Mode == "apply" && len(opts.ArtifactContent) == 0 {
+	if opts.AutoApprove && (opts.Mode != "apply" || len(opts.ArtifactContent) > 0 || opts.Plan.Source.Kind == "artifact" || len(opts.Acks) > 0) {
+		return payload, fmt.Errorf("automatic acknowledgement requires applying a new plan")
+	}
+	if opts.Mode == "apply" && len(opts.ArtifactContent) == 0 && !opts.AutoApprove {
 		return payload, fmt.Errorf("reviewed artifact is required for apply")
 	}
 	if opts.Mode == "plan" && (opts.Plan.Source.Kind == "artifact" || len(opts.ArtifactContent) > 0) {
@@ -98,6 +102,9 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	}
 	t.SetDescription("Applying reviewed SQL")
 	apply.Dialect, apply.Schema, apply.Artifact = conn.Dialect, conn.Schema, plan.Artifact
+	if opts.AutoApprove {
+		apply.Acks, payload.Acks = plan.Acks, plan.Acks
+	}
 	if plan.CSVPlan != nil {
 		apply.CSV, err = resolveCSV(planOpts)
 		if err != nil {
