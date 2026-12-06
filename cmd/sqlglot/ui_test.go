@@ -386,6 +386,7 @@ ignore: ['excluded.hcl']
 		Expect(inputs("/api/v1/migrate/plan")).To(ContainElement("target"))
 		Expect(inputs("/api/v1/migrate/sources")).To(ContainElements("config", "paths", "files"))
 		Expect(inputs("/api/v1/migrate/apply")).To(ContainElements("artifactContent", "ack"))
+		Expect(inputs("/api/v1/migrate/apply")).NotTo(ContainElement("yes"))
 	})
 
 	It("serves the SPA outside /api and 404s unknown API paths", func() {

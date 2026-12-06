@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	"github.com/flanksource/clicky/rpc"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
 )
@@ -13,6 +15,9 @@ func addContentOpenAPI(spec *rpc.OpenAPISpec) {
 			}
 			if path != apiPrefix+"/migrate/plan" && path != apiPrefix+"/migrate/apply" && path != apiPrefix+"/migrate/review" && path != apiPrefix+"/migrate/sources" && path != apiPrefix+"/render" {
 				continue
+			}
+			if path == apiPrefix+"/migrate/apply" {
+				op.Parameters = slices.DeleteFunc(op.Parameters, func(param rpc.OpenAPIParameter) bool { return param.Name == "yes" })
 			}
 			if op.RequestBody == nil {
 				op.RequestBody = &rpc.OpenAPIRequestBody{Content: map[string]rpc.OpenAPIMediaType{}}
@@ -33,7 +38,7 @@ func addContentOpenAPI(spec *rpc.OpenAPISpec) {
 				media.Schema.Properties["source"] = rpc.SchemaForStruct(workflow.Source{})
 				media.Schema.Properties["target"] = &rpc.OpenAPISchema{Type: "string", Description: "Alias from the server's local migration project. Use one of target or dsn."}
 				media.Schema.Properties["artifactContent"] = &rpc.OpenAPISchema{Type: "object", Description: "Unmodified reviewed artifact JSON"}
-				for _, key := range []string{"bundle", "desired", "artifact", "out", "connections-dir"} {
+				for _, key := range []string{"bundle", "desired", "artifact", "out", "connections-dir", "yes"} {
 					delete(media.Schema.Properties, key)
 				}
 			}

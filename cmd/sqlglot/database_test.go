@@ -143,4 +143,28 @@ var _ = Describe("standalone database commands", func() {
 		root.SetArgs([]string{"migrate", "apply", "--dsn", "missing.db"})
 		Expect(root.Execute()).To(MatchError(ContainSubstring("a plan file is required: sqlglot migrate apply .sqlglot-go/plan.json")))
 	})
+	It("plans and applies a project in one invocation with -y", func() {
+		dir := GinkgoT().TempDir()
+		GinkgoT().Chdir(dir)
+		db, err := sql.Open("sqlite", filepath.Join(dir, "target.db"))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(db.Close)
+		_, err = db.Exec("CREATE TABLE obsolete (id integer)")
+		Expect(err).NotTo(HaveOccurred())
+		config := "version: 1\nconnections: {local: ./target.db}\nmappings: [{match: 'schema.hcl'}]\n"
+		Expect(os.WriteFile(workflow.ProjectConfigName, []byte(config), 0600)).To(Succeed())
+		desired := "schema \"public\" {}\ntable \"items\" {\n schema = schema.public\n column \"id\" { type = integer }\n}"
+		Expect(os.WriteFile("schema.hcl", []byte(desired), 0600)).To(Succeed())
+
+		root := newRootCommand(strings.NewReader(""))
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"migrate", "apply", "-y", "--target", "local", "--allow-drops"})
+		Expect(root.Execute()).To(Succeed())
+		Expect(defaultPlanPath).NotTo(BeAnExistingFile())
+
+		var tables string
+		Expect(db.QueryRow("SELECT group_concat(name) FROM sqlite_schema WHERE name IN ('items', 'obsolete')").Scan(&tables)).To(Succeed())
+		Expect(tables).To(Equal("items"))
+	})
 })

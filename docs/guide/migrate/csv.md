@@ -52,11 +52,17 @@ sqlglot migrate apply --dsn connection://inventory-sqlserver --csv-root ./data .
 
 Apply with the same source root, layer filters, and phase used to plan. Apply revalidates the source files and relevant target rows. Verify the example with `SELECT ID, Label FROM dbo.ItemLabel ORDER BY ID;`. It returns `1, Hardcover notebook` and `2, Pencil`.
 
+For an automated deployment, `-y` plans and applies in one invocation and acknowledges any deletes allowed by the mapping.
+
+```sh
+sqlglot migrate apply -y --dsn connection://inventory-sqlserver --csv-root ./data
+```
+
 ## Review deletes and manage multiple files
 
 - The default `delete: explicit` deletes a row only when `$delete` is `true` for its key. Use `delete: disabled` to reject delete requests.
 - Table-level `delete: snapshot` removes target keys absent from the selected dataset. List exactly the untagged base CSVs in `snapshotFiles` and keep at least one effective row to insert or update. Review the resulting delete scope before applying.
-- For each table with deletes, pass `--ack 'csv-delete:<schema.table>:<total-delete-count>:<deleteHash>'`, using the sum of `explicitDeletes` and `snapshotDeletes` and the reviewed table's `deleteHash`.
+- When applying a saved plan, pass `--ack 'csv-delete:<schema.table>:<total-delete-count>:<deleteHash>'` for each table with deletes, using the sum of `explicitDeletes` and `snapshotDeletes` and the reviewed table's `deleteHash`.
 - For shared mappings, place `AS.csv.yaml` at the CSV root. It can declare defaults, per-table `sources` paths or globs, and named layers. Sidecar settings override table settings, which override defaults.
 - For declared layers, repeat `--layer NAME=FILTER` to select overlays. `none` includes untagged files, `*` selects all values, and `!value` excludes a value. More specific tagged rows override less specific rows with the same key. Ambiguous overlays fail planning.
 - Set table `phase` to `pre-rules` or `post-rules` and pass the matching `--csv-phase` to plan and apply one phase. With both phases selected, apply commits each separately in that order.

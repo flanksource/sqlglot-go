@@ -52,7 +52,7 @@ type MigrationOptions struct {
 	ForceStage      bool              `json:"forceStage,omitempty" flag:"force-stage" help:"Plan every script selected by the deployment stage"`
 	Desired         string            `json:"desired,omitempty" flag:"desired" help:"Desired HCL or snapshot JSON file (CLI only)"`
 	Output          string            `json:"out,omitempty" flag:"out" help:"Plan file to write (CLI only, default .sqlglot-go/plan.json)"`
-	Paths           []string          `json:"paths,omitempty" args:"true" split:"false" help:"Plan sources: SQL or HCL files and directories, each file detected by its content (plan); the plan file (apply, review). CLI only"`
+	Paths           []string          `json:"paths,omitempty" args:"true" split:"false" help:"SQL or HCL source files and directories (plan, apply -y) or a saved plan file (apply, review). CLI only"`
 	Acks            []string          `json:"ack,omitempty" flag:"ack" split:"false" help:"Acknowledged destructive change IDs, as listed in the plan's acks"`
 	LockTimeout     string            `json:"lock-timeout,omitempty" flag:"lock-timeout" default:"5s" help:"Maximum migration lock wait"`
 	Labels          []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select by label as key=pattern, !key=pattern or ?key=pattern (allows an absent label). Replaces project select"`
@@ -62,6 +62,7 @@ type MigrationOptions struct {
 	Source          workflow.Source   `json:"source" flag:"-"`
 	ArtifactContent json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
 	project         *workflow.Project
+	autoApprove     bool
 }
 
 // defaultPlanPath is where migrate plan writes its plan file without --out.
@@ -155,19 +156,31 @@ func newMigrationPlanCommand() *cobra.Command {
 
 func newMigrationApplyCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "migrate"}
+	var yes bool
 	cmd := clicky.AddNamedCommandWithContext("apply", parent, MigrationOptions{}, func(ctx context.Context, opts MigrationOptions) (ApplyOutput, error) {
-		opts, err := migrationInput(ctx, opts, pathIsApplyPlanFile)
+		role := pathIsApplyPlanFile
+		if _, served := rpc.RequestFromContext(ctx); yes && !served {
+			if opts.Output != "" || len(opts.Acks) > 0 {
+				return ApplyOutput{}, fmt.Errorf("--yes cannot be combined with --out or --ack")
+			}
+			role, opts.autoApprove = pathsAreSources, true
+		}
+		opts, err := migrationInput(ctx, opts, role)
 		if err != nil {
 			return ApplyOutput{}, err
 		}
-		if len(opts.ArtifactContent) == 0 {
+		if opts.autoApprove && opts.project == nil && opts.Source.Kind == "" && opts.CSVRoot == "" && opts.Bundle == "" {
+			return ApplyOutput{}, fmt.Errorf("--yes requires a migration source or a project with migration mappings")
+		}
+		if !opts.autoApprove && len(opts.ArtifactContent) == 0 {
 			return ApplyOutput{}, fmt.Errorf("a plan file is required: sqlglot migrate apply %s", defaultPlanPath)
 		}
 		payload, err := migrateRun(ctx, opts, "apply")
 		return ApplyOutput{Value: payload.Result}, err
 	})
-	cmd.Short = "Apply a plan file, refusing it when the target changed since the plan"
+	cmd.Short = "Apply a saved plan or plan and apply directly with --yes"
 	cmd.Long = migrationApplyHelp
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Plan and apply immediately, acknowledging all planned destructive changes (CLI only)")
 	jsonCLICommand(cmd)
 	return cmd
 }
@@ -341,7 +354,10 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 				defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
 				plan.Bundle = root.FS()
 			}
-			return workflow.Execute(ctx, workflow.RunOptions{Mode: mode, Target: dbtarget.OpenOptions{DSN: opts.DSN, Driver: opts.Driver, Schema: opts.Schema, ResolveConnection: connectionResolver(opts.ConnectionsDir)}, Plan: plan, Acks: opts.Acks, ArtifactContent: opts.ArtifactContent, LockTimeout: opts.LockTimeout}, record, t)
+			return workflow.Execute(ctx, workflow.RunOptions{
+				Mode: mode, Target: dbtarget.OpenOptions{DSN: opts.DSN, Driver: opts.Driver, Schema: opts.Schema, ResolveConnection: connectionResolver(opts.ConnectionsDir)},
+				Plan: plan, Acks: opts.Acks, ArtifactContent: opts.ArtifactContent, LockTimeout: opts.LockTimeout, AutoApprove: opts.autoApprove,
+			}, record, t)
 		})
 	})
 }

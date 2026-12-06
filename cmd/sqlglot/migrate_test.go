@@ -43,7 +43,7 @@ var _ = Describe("migration command help", func() {
 		}),
 		Entry("plan", []string{"plan"}, []string{"--out", ".sqlglot-go/plan.json", "stderr", "--csv-root", "sqlglot migrate --help"}),
 		Entry("review", []string{"review"}, []string{"offline", "sqlglot migrate review .sqlglot-go/plan.json", "sqlglot migrate --help"}),
-		Entry("apply", []string{"apply"}, []string{"sqlglot migrate apply --dsn connection://inventory .sqlglot-go/plan.json", "plan is stale", "drifted from the artifact baseline", "--ack", "--lock-timeout", "sqlglot migrate --help"}),
+		Entry("apply", []string{"apply"}, []string{"sqlglot migrate apply --dsn connection://inventory .sqlglot-go/plan.json", "sqlglot migrate apply -y --target dev --stage prepare-release", "--yes", "plan is stale", "drifted from the artifact baseline", "--ack", "--lock-timeout", "sqlglot migrate --help"}),
 	)
 
 	It("documents no reviewed-hash flag", func() {

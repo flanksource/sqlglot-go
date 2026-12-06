@@ -18,6 +18,14 @@ The plan file carries its own hash, which guards only its integrity: there is no
 
 A plan file written by an older version of sqlglot (a SQL Server artifact of version 1, or a PostgreSQL or SQLite artifact with HCL snapshots) is refused by `review` and `apply` with an error that says it must be re-planned. Plans are never converted: plan again against the live schema.
 
+## Plan and apply in one command
+
+Run `migrate apply -y` (`--yes`) with the source and target arguments you would pass to `migrate plan`. SQLGlot plans in memory and applies the result immediately, acknowledging all planned destructive changes. Apply still checks the observed inputs and target state before executing the plan. Use the saved-plan flow above when you want to inspect or retain the plan before applying it.
+
+```sh
+sqlglot migrate apply -y --dsn connection://inventory --bundle ./db
+```
+
 ## Migration sources
 
 Set `--dsn` to a connection string, SQLite file path, or `connection://NAME`. The default schemas are `public` on PostgreSQL, `main` on SQLite, and `dbo` on SQL Server. Choose one source.
@@ -127,7 +135,7 @@ sqlglot migrate plan --dsn connection://inventory --bundle ./db --stage finalize
 sqlglot migrate apply --dsn connection://inventory finalize.json
 ```
 
-The project can also define a shared ledger, import checksums from an existing history table, and render mapped SQL templates. Supply template values as repeatable `--param NAME=VALUE` arguments. Named stage plans apply explicit label selectors in addition to the project's default selection.
+For a pipeline, run `sqlglot migrate apply -y --target dev --stage prepare-release` from the project directory. The project can also define a shared ledger, import checksums from an existing history table, and render mapped SQL templates. Supply template values as repeatable `--param NAME=VALUE` arguments. Named stage plans apply explicit label selectors in addition to the project's default selection.
 
 ## SQL Server CSV imports
 
@@ -184,4 +192,11 @@ For the example above, after confirming the review shows zero deletes, run the f
 ```sh
 sqlglot migrate apply --dsn connection://warehouse-target --csv-root ./data \
   --layer 'country=none,ZA' --layer 'env=!dev' --csv-phase post-rules ./csv-review.json
+```
+
+To deploy CSV data directly, including any deletes allowed by the mapping, use the same selection with `-y`.
+
+```sh
+sqlglot migrate apply -y --dsn connection://warehouse-target --csv-root ./data \
+  --layer 'country=none,ZA' --layer 'env=!dev' --csv-phase post-rules
 ```
