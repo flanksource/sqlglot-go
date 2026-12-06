@@ -14,6 +14,32 @@ func TestCSVData(t *testing.T) {
 }
 
 var _ = Describe("CSV sources", func() {
+	DescribeTable("selects every layer value by default and honors configured or explicit filters", func(config string, filters map[string]string, expected []string) {
+		files := fstest.MapFS{
+			ConfigName: {Data: []byte(`version: 1
+defaults: {tablePattern: '(?P<table>Items)(_[A-Z]{2})?\.csv'}
+layers:
+  country:
+    values: [BW, KE]
+    match: ['**/*_${value}.csv']
+` + config)},
+			"Items.csv":    {Data: []byte("ID\n1\n")},
+			"Items_BW.csv": {Data: []byte("ID\n2\n")},
+			"Items_KE.csv": {Data: []byte("ID\n3\n")},
+		}
+		bundle, err := Load(files, "dbo", filters)
+		Expect(err).NotTo(HaveOccurred())
+		var paths []string
+		for _, file := range bundle.Files {
+			paths = append(paths, file.Path)
+		}
+		Expect(paths).To(Equal(expected))
+	},
+		Entry("omitted filters", "", map[string]string(nil), []string{"Items.csv", "Items_BW.csv", "Items_KE.csv"}),
+		Entry("configured selection", "    defaultFilter: none\n", map[string]string(nil), []string{"Items.csv"}),
+		Entry("CLI selection overrides YAML", "    defaultFilter: none\n", map[string]string{"country": "KE"}, []string{"Items_KE.csv"}),
+	)
+
 	It("routes table-named files and filters independent tags", func() {
 		files := fstest.MapFS{
 			"AS.csv.yaml": {Data: []byte(`version: 1

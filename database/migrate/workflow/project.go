@@ -61,6 +61,7 @@ type ProjectConfig struct {
 	Select        []string                `yaml:"select"`
 	Ignore        []string                `yaml:"ignore"`
 	Connections   map[string]string       `yaml:"connections" json:"-"`
+	CSVRoot       string                  `yaml:"csvRoot"`
 	Stages        map[string]ProjectStage `yaml:"stages"`
 	Groups        map[string][]string     `yaml:"groups"`
 	Ledger        string                  `yaml:"ledger"`
@@ -117,8 +118,14 @@ func ParseProjectConfig(data []byte) (ProjectConfig, error) {
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return cfg, fmt.Errorf("expected a single YAML document")
 	}
-	if cfg.Version != 1 || (len(cfg.Mappings) == 0 && len(cfg.Connections) == 0) {
-		return cfg, fmt.Errorf("version 1 and at least one mapping or connection are required")
+	if cfg.Version != 1 || (len(cfg.Mappings) == 0 && len(cfg.Connections) == 0 && cfg.CSVRoot == "") {
+		return cfg, fmt.Errorf("version 1 and at least one mapping, connection or csvRoot are required")
+	}
+	if cfg.CSVRoot != "" && cfg.CSVRoot != "." {
+		cfg.CSVRoot = strings.TrimPrefix(cfg.CSVRoot, "./")
+		if !validProjectPath(cfg.CSVRoot) || strings.TrimSpace(cfg.CSVRoot) == "" {
+			return cfg, fmt.Errorf("csvRoot must be a project-relative directory, got %q", cfg.CSVRoot)
+		}
 	}
 	for alias, dsn := range cfg.Connections {
 		if !projectAliasName.MatchString(alias) || strings.TrimSpace(dsn) == "" {

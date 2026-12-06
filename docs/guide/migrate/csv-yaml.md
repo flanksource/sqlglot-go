@@ -37,11 +37,9 @@ layers:
     values: [ZA, KE]
     match: ['**/*_${value}.csv']
     valuePattern: '[A-Z]{2}'
-    defaultFilter: none
   env:
     values: [dev, qa]
     match: ['overrides/${value}/**/*.csv']
-    defaultFilter: none
 ```
 
 In this example `ItemLabel.csv`, `ItemLabel_ZA.csv`, and `overrides/qa/ItemLabel_ZA.csv` all route to `dbo.ItemLabel`. Give those files the same `ID~Label` header. `status.csv` routes to `dbo.ItemStatus` and uses commas.
@@ -99,7 +97,7 @@ Quoted cells keep their text. For example, unquoted `\N` is SQL `NULL` by defaul
 | `values` | Required nonempty list of allowed tags. `none` is reserved for paths without a match. |
 | `match` | Required nonempty list of root-relative patterns. Each has one `${value}` capture. `*` and `?` match within one path segment, and `**/` matches zero or more directory levels. |
 | `valuePattern` | Optional full-match Go regular expression for tag spelling. Default `[A-Za-z0-9][A-Za-z0-9_-]*`. |
-| `defaultFilter` | Optional selection expression for this layer. Defaults to `none`. |
+| `defaultFilter` | Optional selection expression for this layer. Defaults to `*`, which selects all tags and untagged files. |
 
 Override a filter with repeatable `--layer NAME=FILTER`. A file must pass every layer. A filter can include `none`, specific tags, or `*` for all tags and untagged files. Commas combine terms. `!TAG` excludes a tag. With only exclusions, selection starts with all values. Unknown values and conflicting tags fail planning.
 

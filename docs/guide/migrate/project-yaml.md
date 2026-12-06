@@ -44,11 +44,14 @@ sqlglot migrate apply --target dev ./reviewed.json
 | `version` | Integer | Required. Must be `1`. |
 | `connections` | Map of alias to string | Each value is a nonempty DSN, SQLite `.db` path, or `connection://` reference. Alias names start with an ASCII letter or digit and may continue with letters, digits, `_`, `.`, or `-`. |
 | `mappings` | List of mapping rules | Selects the HCL and SQL sources. With mappings configured, only matched files enter the bundle. |
+| `csvRoot` | Directory path | Locates CSV files relative to `.sqlglot-go.yaml`. Supports `.` for the project directory. |
 | `ignore` | List of globs | Excludes matching files and directories, including companion files read by transforms. |
 
-Use one YAML document. Unknown keys fail validation. At least one mapping or connection is required. `--target` is mutually exclusive with `--dsn`. Relative SQLite `.db` paths in an alias are resolved beside this YAML file. `connection://` aliases use the normal saved connection layers.
+Use one YAML document. Unknown keys fail validation. Set at least one mapping, connection, or CSV root. `--target` is mutually exclusive with `--dsn`. Relative SQLite `.db` paths in an alias are resolved beside this YAML file. `connection://` aliases use the normal saved connection layers.
 
 Without a source argument, `migrate plan` searches the working directory first and the Git root second. `migrate plan DIR` and `migrate plan --bundle DIR` look for the file in `DIR`. An explicit `--desired` or `--csv-root` selects its own source, and can use `--target` for the database.
+
+With `csvRoot`, a CSV-only project or a project with named stages can run `sqlglot migrate apply -y --target dev` to apply CSV. `--stage NAME` selects a named SQL and HCL stage. A project with SQL or HCL mappings and no named stages uses those mappings by default and accepts `--csv-phase` or `--layer` to select CSV. `--csv-root` overrides the YAML directory. Keep `AS.csv.yaml` and any per-file mappings inside the CSV root.
 
 On SQL Server, define each deployment stage under `stages` and select it with `migrate plan --stage NAME`. Each stage accepts `select` label selectors and `schema: true` to reconcile its selected HCL after running its scripts. Stages share the configured `ledger` scope. Optional named `groups` list stages in the order a deployment caller runs them. An explicit `--label '?country=MW'` adds a filter that keeps shared sources and sources labelled `MW`.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -19,6 +20,57 @@ table "items" {
 `
 
 var _ = Describe("migration project discovery", func() {
+	DescribeTable("uses the CSV root relative to the project config from a subdirectory", func(role pathRole, input MigrationOptions) {
+		dir := GinkgoT().TempDir()
+		Expect(os.Mkdir(filepath.Join(dir, ".git"), 0700)).To(Succeed())
+		nested := filepath.Join(dir, "nested")
+		Expect(os.Mkdir(nested, 0700)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, ".sqlglot-go.yaml"), []byte("version: 1\ncsvRoot: ./data\n"), 0600)).To(Succeed())
+		GinkgoT().Chdir(nested)
+
+		opts, err := migrationInput(context.Background(), input, role)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(filepath.Join(opts.csvProjectDir, opts.CSVRoot)).To(Equal(filepath.Join(dir, "data")))
+	},
+		Entry("planning", pathsAreSources, MigrationOptions{}),
+		Entry("applying a saved CSV plan", pathIsApplyPlanFile, MigrationOptions{ArtifactContent: []byte(`{"kind":"csv-data","version":1}`)}),
+	)
+
+	DescribeTable("selects the requested source in a project with a CSV root and schema mappings", func(input MigrationOptions, staged bool, csvRoot string) {
+		dir := GinkgoT().TempDir()
+		GinkgoT().Chdir(dir)
+		config := "version: 1\ncsvRoot: data\nmappings: [{match: 'schema.hcl'}]\n"
+		if staged {
+			config += "stages: {prepare: {schema: true}}\n"
+		}
+		Expect(os.WriteFile(".sqlglot-go.yaml", []byte(config), 0600)).To(Succeed())
+		Expect(os.WriteFile("schema.hcl", []byte(localProjectSchema), 0600)).To(Succeed())
+
+		opts, err := migrationInput(context.Background(), input, pathsAreSources)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(opts.CSVRoot).To(Equal(csvRoot))
+		Expect(opts.project != nil).To(Equal(csvRoot == ""))
+	},
+		Entry("default project mappings", MigrationOptions{}, false, ""),
+		Entry("default CSV in a staged project", MigrationOptions{}, true, "data"),
+		Entry("configured stage", MigrationOptions{Stage: "prepare"}, true, ""),
+		Entry("CSV phase", MigrationOptions{CSVPhase: "post-rules"}, false, "data"),
+		Entry("CSV layer", MigrationOptions{Layer: []string{"region=*"}}, false, "data"),
+		Entry("explicit CSV directory", MigrationOptions{CSVRoot: "override"}, false, "override"),
+	)
+
+	It("refuses to open a configured CSV root that points outside the project", func() {
+		dir := GinkgoT().TempDir()
+		GinkgoT().Chdir(dir)
+		Expect(os.WriteFile(".sqlglot-go.yaml", []byte("version: 1\ncsvRoot: data\n"), 0600)).To(Succeed())
+		Expect(os.Symlink(GinkgoT().TempDir(), "data")).To(Succeed())
+		root := newRootCommand(strings.NewReader(""))
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"migrate", "apply", "-y"})
+		Expect(root.Execute()).To(MatchError(ContainSubstring("escapes from parent")))
+	})
+
 	It("prefers the current folder's config over the working tree root", func() {
 		dir := GinkgoT().TempDir()
 		Expect(os.Mkdir(filepath.Join(dir, ".git"), 0700)).To(Succeed())
