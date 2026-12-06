@@ -95,7 +95,7 @@ func (file PlanFile) options(ctx context.Context, db *sql.DB, cfg applyConfig) (
 		return Options{}, err
 	}
 	return prepare(ctx, Options{DB: db, Scope: file.Target.Scope, absorbed: file.Absorbed, Scripts: file.Bundle.Scripts, Functions: file.Bundle.Functions,
-		Schema: file.Bundle.Schema, Analysis: cfg.analysis, AnalysisTTL: cfg.analysisTTL})
+		Schema: file.Bundle.Schema, Stage: file.Bundle.Stage, History: file.Bundle.History, Analysis: cfg.analysis, AnalysisTTL: cfg.analysisTTL})
 }
 
 func retryable(err error) bool {

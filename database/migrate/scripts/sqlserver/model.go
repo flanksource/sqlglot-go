@@ -31,6 +31,8 @@ type Options struct {
 	AbsorbScopes func(scope string) bool
 	Scripts      []scripts.Script
 	Functions    []Function
+	Stage        *scripts.Stage
+	History      *HistoryImport
 	// Schema is the reviewed declared-schema reconciliation, an engine artifact
 	// of the "sqlserver" dialect, that runs between the pre and post scripts;
 	// nil when the bundle declares no objects.

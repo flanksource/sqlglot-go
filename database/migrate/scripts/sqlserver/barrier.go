@@ -20,6 +20,12 @@ type applyConfig struct {
 	progress           func(Progress)
 	primaryKeyWarnings bool
 	schemaLockTimeout  time.Duration
+	acknowledgements   []string
+}
+
+// WithAcknowledgements authorizes the destructive HCL changes of a phased plan.
+func WithAcknowledgements(acks []string) ApplyOption {
+	return func(c *applyConfig) { c.acknowledgements = acks }
 }
 
 // WithSchemaLockTimeout bounds how long each unit of the schema step waits for

@@ -20,6 +20,12 @@ import (
 // the target's schema not in the source is dropped, and each drop must be
 // acknowledged to apply. A bundle plans in declared scope unless AllowDrops.
 func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
+	if opts.Stage != "" {
+		if opts.Dialect != "sqlserver" || opts.CSV.Files != nil || opts.Source.Kind == "csv" ||
+			(opts.Bundle == nil && opts.Project == nil && opts.Source.Kind != "bundle") {
+			return PlanResult{}, fmt.Errorf("deployment stages require a SQL Server migration project")
+		}
+	}
 	if len(opts.Labels) > 0 && opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil {
 		return PlanResult{}, fmt.Errorf("label selectors require %s", ProjectConfigName)
 	}
@@ -133,6 +139,19 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	}
 	var options []bundle.Option
 	var sources []ProjectSource
+	if opts.Stage != "" {
+		resolved, stage, err := project.stage(opts.Stage, opts.Params, opts.ForceStage)
+		if err != nil {
+			return PlanResult{}, err
+		}
+		if !stage.Schema && (len(opts.Variables) > 0 || opts.AllowDrops) {
+			return PlanResult{}, fmt.Errorf("stage %q does not reconcile schema", opts.Stage)
+		}
+		project = resolved
+		options = append(options, bundle.WithDeploymentStage(stage))
+	} else if project != nil && len(project.config.Stages) > 0 {
+		return PlanResult{}, fmt.Errorf("select a stage defined in %s", ProjectConfigName)
+	}
 	if project != nil {
 		mapped, scripts, inventory, err := project.Bundle()
 		if err != nil {
@@ -187,6 +206,10 @@ func bundleProject(opts Options) (fs.FS, *Project, error) {
 	}
 	if project == nil {
 		return files, nil, nil
+	}
+	if opts.Stage != "" {
+		project, err := project.selectAdditional(opts.Labels)
+		return files, project, err
 	}
 	project, err := project.Select(opts.Labels)
 	return files, project, err

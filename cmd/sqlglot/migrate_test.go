@@ -115,6 +115,16 @@ var _ = Describe("CSV migration CLI flags", func() {
 	})
 })
 
+var _ = Describe("project deployment stage flags", func() {
+	It("rejects a stage on CSV planning before connecting", func() {
+		root := newRootCommand(strings.NewReader(""))
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"migrate", "plan", "--stage", "prepare", "--csv-root", "."})
+		Expect(root.Execute()).To(MatchError(ContainSubstring("--stage selects a project deployment stage")))
+	})
+})
+
 var _ = Describe("migration filesystem confinement", func() {
 	const desired = "schema \"public\" {}\ntable \"items\" {\n schema = schema.public\n column \"id\" { type = integer }\n}"
 	var dir, dbPath string

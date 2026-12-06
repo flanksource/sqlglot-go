@@ -17,6 +17,15 @@ const (
 // legacyVersion is the content-only ledger that recorded no inputs.
 const legacyVersion = 1
 
+// ImportedHistory identifies a matching checksum in a configured history table.
+const ImportedHistory = "imported-history"
+
+type Stage struct {
+	Name    string   `json:"name"`
+	Scripts []string `json:"scripts"`
+	Schema  bool     `json:"schema,omitempty"`
+}
+
 type Dependency struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
@@ -173,6 +182,7 @@ type Plan struct {
 }
 
 type PlanOptions struct {
+	Stage  *Stage
 	Target string
 	// Phase filters the plan to one phase; empty plans the whole bundle in
 	// one pass, pre scripts first.

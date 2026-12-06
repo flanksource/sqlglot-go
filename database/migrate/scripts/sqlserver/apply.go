@@ -53,6 +53,9 @@ func Apply(ctx context.Context, db *sql.DB, file PlanFile, options ...ApplyOptio
 	if err != nil {
 		return result, err
 	}
+	if err := file.ValidateAcknowledgements(cfg.acknowledgements); err != nil {
+		return result, err
+	}
 	s, err := open(ctx, opts)
 	if err != nil {
 		return result, err
@@ -68,6 +71,14 @@ func Apply(ctx context.Context, db *sql.DB, file PlanFile, options ...ApplyOptio
 
 func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Result, error) {
 	result := Result{Outcome: "failed", Applied: []string{}}
+	for _, item := range file.Actions {
+		if len(item.Blocked) > 0 {
+			result.Blocked = append(result.Blocked, item.Script.ID)
+			if file.Bundle.Stage != nil {
+				return result, fmt.Errorf("stage %s: script %s is blocked: %s", file.Bundle.Stage.Name, item.Script.ID, strings.Join(item.Blocked, "; "))
+			}
+		}
+	}
 	if err := cfg.report(ProgressCheck, "", func() error { return s.verify(ctx, file) }); err != nil {
 		return result, err
 	}
@@ -75,11 +86,6 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 		return result, err
 	}
 	run := applyRun{s: s, file: file, cfg: cfg, stale: map[string]bool{}, recorded: map[string]string{}, unmet: map[string]bool{}, values: map[string]*string{}}
-	for _, item := range file.Actions {
-		if len(item.Blocked) > 0 {
-			result.Blocked = append(result.Blocked, item.Script.ID)
-		}
-	}
 	if len(file.Selected()) > 0 {
 		if err := ensureStore(ctx, s.conn); err != nil {
 			return result, err
@@ -92,7 +98,11 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 			return result, err
 		}
 	}
-	if err := run.phase(ctx, &result, scripts.Pre); err != nil {
+	phase := scripts.Pre
+	if file.Bundle.Stage != nil {
+		phase = ""
+	}
+	if err := run.phase(ctx, &result, phase); err != nil {
 		return result, err
 	}
 	if len(run.failures) > 0 && (cfg.barrier != nil || file.Bundle.Schema != nil) {
@@ -106,8 +116,10 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 			return result, fmt.Errorf("barrier between pre and post scripts: %w", err)
 		}
 	}
-	if err := run.phase(ctx, &result, scripts.Post); err != nil {
-		return result, err
+	if file.Bundle.Stage == nil {
+		if err := run.phase(ctx, &result, scripts.Post); err != nil {
+			return result, err
+		}
 	}
 	if len(run.failures) > 0 {
 		return result, errors.Join(run.failures...)
@@ -179,7 +191,7 @@ func (r *applyRun) schema(ctx context.Context, result *Result) error {
 // phase runs the selected scripts of phase in plan order.
 func (r *applyRun) phase(ctx context.Context, result *Result, phase scripts.Phase) error {
 	for _, planned := range r.file.Actions {
-		if planned.Script.Phase != phase {
+		if phase != "" && planned.Script.Phase != phase {
 			continue
 		}
 		if planned.Script.NoStatements {

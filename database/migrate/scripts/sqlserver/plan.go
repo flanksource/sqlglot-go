@@ -22,6 +22,9 @@ func prepare(ctx context.Context, opts Options) (Options, error) {
 	if err := validateSchema(opts.Schema); err != nil {
 		return Options{}, err
 	}
+	if opts.Stage != nil && (opts.Stage.Name == "" || (!opts.Stage.Schema && opts.Schema != nil)) {
+		return Options{}, fmt.Errorf("invalid stage selection")
+	}
 	encoded, err := json.Marshal(struct {
 		Scripts   []scripts.Script
 		Functions []Function
@@ -131,8 +134,8 @@ func plan(ctx context.Context, q queryer, opts Options) (PlanFile, error) {
 	}
 	file := PlanFile{Kind: PlanFileKind, Version: PlanFileVersion, Ledger: target.states, Absorbed: opts.absorbed,
 		Target: PlanTarget{Server: target.server, Database: target.database, Scope: opts.Scope},
-		Bundle: PlanBundle{Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema}}
-	built, err := scripts.Build(scripts.PlanOptions{Target: file.Target.String(), Scripts: opts.Scripts, Recorded: target.states,
+		Bundle: PlanBundle{Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema, Stage: opts.Stage, History: opts.History}}
+	built, err := scripts.Build(scripts.PlanOptions{Target: file.Target.String(), Stage: opts.Stage, Scripts: opts.Scripts, Recorded: target.states,
 		Observations: target.observations, Modules: target.modules, SchemaWrites: schemaWrites(opts.Schema),
 		Reads: target.reads, UntrackedReads: target.untracked, Answers: target.answers})
 	if err != nil {
@@ -175,12 +178,12 @@ func planWarnings(file PlanFile, observed map[string][]string) []string {
 		if item.Script.NonTransactional {
 			out = append(out, fmt.Sprintf("script %s runs outside a transaction: a failure leaves it partial, blocked until reconciled", item.Script.ID))
 		}
-		if item.Script.Phase != scripts.Pre || item.Script.Effects == nil {
+		if (file.Bundle.Stage == nil && item.Script.Phase != scripts.Pre) || item.Script.Effects == nil {
 			continue
 		}
 		for _, object := range item.Script.Effects.Writes {
 			if slices.Contains(declared, object) {
-				out = append(out, fmt.Sprintf("pre script %s writes declared object %s: apply refuses the schema step if it changes it", item.Script.ID, object))
+				out = append(out, fmt.Sprintf("script %s writes declared object %s before reconciliation: apply refuses the schema step if it changes it", item.Script.ID, object))
 			}
 		}
 	}
@@ -208,6 +211,11 @@ func observeTarget(ctx context.Context, q queryer, opts Options) (observedTarget
 	}
 	if t.states, err = readStates(ctx, q, opts.ledger()); err != nil {
 		return t, err
+	}
+	if opts.History != nil {
+		if err := observeImportedHistory(ctx, q, *opts.History, opts.Scripts, t.states); err != nil {
+			return t, err
+		}
 	}
 	t.observations = map[string]map[string]scripts.Observation{}
 	t.warnings = map[string][]string{}

@@ -32,6 +32,7 @@ type options struct {
 	db            *sql.DB
 	scriptPolicy  *ScriptPolicy
 	scriptSources map[string]scripts.Source
+	stage         *DeploymentStage
 	reviewedPlan  bool
 	detectDrift   bool
 }

@@ -117,6 +117,18 @@ A SQL Server bundle with scripts plans as one plan file under `scriptPlan`: its 
 
 PostgreSQL phased SQL scripts and `role` or `permission` declarations produce advisory previews. `migrate apply` requires an executable schema, CSV or script plan.
 
+For SQL Server deployments with an application step between migration stages, define the named stages in `.sqlglot-go.yaml`. Each stage selects sources by label and can reconcile its selected HCL after its scripts run. Plan a later stage against the resulting database. It requires its declared prerequisites from other stages to be current. Review and acknowledge destructive HCL changes with `--ack`.
+
+```sh
+sqlglot migrate plan --dsn connection://inventory --bundle ./db --stage prepare-release --out prepare.json
+sqlglot migrate apply --dsn connection://inventory prepare.json
+# Deploy the application.
+sqlglot migrate plan --dsn connection://inventory --bundle ./db --stage finalize-release --out finalize.json
+sqlglot migrate apply --dsn connection://inventory finalize.json
+```
+
+The project can also define a shared ledger, import checksums from an existing history table, and render mapped SQL templates. Supply template values as repeatable `--param NAME=VALUE` arguments. Named stage plans apply explicit label selectors in addition to the project's default selection.
+
 ## SQL Server CSV imports
 
 ### Map CSV files with YAML

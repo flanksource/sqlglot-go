@@ -1,0 +1,45 @@
+version: 1
+ledger: mission-control-oipa
+history:
+  table: dbo.RsPostDeploymentHistory
+  column: FileChecksum
+  algorithm: sha1
+  select: [stage=finalize-release]
+requireMapped: ['scripts/{[Pp][Rr][Ee]*,[Pp][Oo][Ss][Tt]*}/SQLData.xml']
+rejectHeaders: ['if:', 'applies:']
+stages:
+  prepare-release:
+    select: [stage=prepare-release]
+    schema: true
+  deployment-metadata:
+    select: [stage=deployment-metadata]
+  finalize-release:
+    select: [stage=finalize-release]
+groups:
+  before-rules: [prepare-release, deployment-metadata]
+  after-rules: [finalize-release]
+mappings:
+  - match: 'scripts/[Pp][Rr][Ee]*/data.xml'
+    always: true
+    transform: &deploymentDescriptor >-
+      {
+        "sql": read(xmlpath(file.content, "/root/entry[@name='SQLDATA']/@file")),
+        "id": xmlpath(file.content, "/root/entry[@name='SQLSCRIPTGUID']").trim().lower(),
+        "name": xmlpath(file.content, "/root/entry[@name='SCRIPTNAME']").trim(),
+        "labels": {
+          "stage": [file.path.lower().startsWith("scripts/pre") ? "prepare-release" : "finalize-release"],
+          "country": file.path.upperAscii().find(r"(_(BW|MW|ZW|UG|SZ|KE))+/DATA\.XML$")
+            .trimSuffix("/DATA.XML").split("_").filter(code, code != "")
+        }
+      }
+  - match: 'scripts/[Pp][Oo][Ss][Tt]*/data.xml'
+    transform: *deploymentDescriptor
+  - match: 'deployment/environment.sql'
+    template: true
+    always: true
+    labels: {stage: [deployment-metadata]}
+  - match: 'schema/tenant/**/*.hcl'
+    labels: {scope: [tenant], stage: [prepare-release]}
+  - match: 'schema/vendor/**/*.hcl'
+    labels: {scope: [vendor], stage: [prepare-release]}
+select: ['!scope=vendor']

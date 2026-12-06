@@ -3,16 +3,27 @@ package migrate
 import (
 	"database/sql"
 	"fmt"
-	"slices"
-
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"slices"
 )
 
 type ScriptPolicy struct {
 	Functions            []backend.Function
 	Dependencies         map[string][]scripts.Dependency
 	ExplicitDependencies []string
+}
+
+type DeploymentStage struct {
+	scripts.Stage
+	Ledger  string
+	History *backend.HistoryImport
+	Force   bool
+}
+
+// WithDeploymentStage limits the reviewed migration to a project-defined stage.
+func WithDeploymentStage(stage DeploymentStage) Option {
+	return func(o *options) { o.stage = &stage }
 }
 
 // WithScriptPolicy enables SQL Server dependency tracking for named script paths.
@@ -30,6 +41,17 @@ func refuseScriptPolicy(cfg options, dialect string) error {
 func scriptOptions(db *sql.DB, bundle sqlServerBundle, cfg options) (backend.Options, error) {
 	items := bundle.scripts
 	opts := backend.Options{DB: db, Scope: migrationScope(sqlServerSchema, cfg.name), Scripts: items}
+	if cfg.stage != nil {
+		opts.Stage, opts.History = &cfg.stage.Stage, cfg.stage.History
+		if cfg.stage.Ledger != "" {
+			opts.Scope = cfg.stage.Ledger
+		}
+		for i, item := range items {
+			if cfg.stage.Force && slices.Contains(cfg.stage.Scripts, item.ID) {
+				items[i].Always = true
+			}
+		}
+	}
 	if cfg.scriptPolicy == nil {
 		return opts, nil
 	}

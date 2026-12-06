@@ -14,6 +14,85 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+var _ = It("reconciles a configured stage and waits for its prerequisites before running another", func(ctx SpecContext) {
+	project, err := workflow.LoadProject(fstest.MapFS{
+		workflow.ProjectConfigName: {Data: []byte(`version: 1
+select: ['!scope=vendor']
+ledger: fixture-deployment
+stages:
+  prepare-release: {select: ['task=prepare-release'], schema: true}
+  finalize-release: {select: ['task=finalize-release']}
+mappings:
+  - match: 'scripts/prepare.sql'
+    labels: {task: [prepare-release]}
+    template: true
+  - match: 'scripts/finalize.sql'
+    labels: {task: [finalize-release]}
+  - match: 'schema/tenant/*.hcl'
+    labels: {scope: [tenant], task: [prepare-release]}
+  - match: 'schema/vendor/*.hcl'
+    labels: {scope: [vendor], task: [prepare-release]}
+`)},
+		"scripts/prepare.sql":  {Data: []byte("CREATE TABLE dbo.before_deploy(label nvarchar(100));\nGO\nINSERT INTO dbo.before_deploy(label) VALUES({{.label}});")},
+		"scripts/finalize.sql": {Data: []byte("-- dependsOn: scripts/prepare.sql\nINSERT INTO dbo.tenant_fixture(id) VALUES(7);")},
+		"schema/tenant/table.hcl": {Data: []byte(`schema "dbo" {}
+table "tenant_fixture" {
+  schema = schema.dbo
+  column "id" {
+    type = int
+    null = false
+  }
+}
+`)},
+		"schema/vendor/table.hcl": {Data: []byte(`schema "dbo" {}
+table "vendor_fixture" {
+  schema = schema.dbo
+  column "id" {
+    type = int
+    null = false
+  }
+}
+`)},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	db := sqlservertest.OpenDisposable(ctx)
+	const label = "O'Neill"
+	plan := func(stage string) workflow.PlanResult {
+		result, err := workflow.Plan(ctx, db, workflow.Options{Dialect: "sqlserver", Schema: "dbo", Project: project,
+			Stage: stage, Params: map[string]string{"label": label}, Labels: []string{"?country=MW"}})
+		Expect(err).NotTo(HaveOccurred())
+		return result
+	}
+	postBeforePre := plan("finalize-release")
+	Expect(postBeforePre.ScriptPlan.Actions[0].Blocked).To(ContainElement("pending prerequisite outside stage finalize-release: scripts/prepare.sql"))
+	_, err = backend.Apply(ctx, db, *postBeforePre.ScriptPlan)
+	Expect(err).To(MatchError(ContainSubstring("pending prerequisite outside stage")))
+
+	before := plan("prepare-release")
+	Expect(before.ScriptPlan.Selected()).To(Equal([]string{"scripts/prepare.sql"}))
+	Expect(before.ScriptPlan.Target.Scope).To(Equal("fixture-deployment"))
+	Expect(before.ScriptPlan.Bundle.Schema).NotTo(BeNil())
+	_, err = backend.Apply(ctx, db, *before.ScriptPlan)
+	Expect(err).NotTo(HaveOccurred())
+	var count int
+	Expect(db.QueryRowContext(ctx, "SELECT count(*) FROM dbo.tenant_fixture").Scan(&count)).To(Succeed())
+	Expect(count).To(BeZero())
+	Expect(db.QueryRowContext(ctx, "SELECT count(*) FROM sys.tables WHERE name = 'vendor_fixture'").Scan(&count)).To(Succeed())
+	Expect(count).To(BeZero())
+	var recorded string
+	Expect(db.QueryRowContext(ctx, "SELECT label FROM dbo.before_deploy").Scan(&recorded)).To(Succeed())
+	Expect(recorded).To(Equal(label))
+
+	after := plan("finalize-release")
+	Expect(after.ScriptPlan.Selected()).To(Equal([]string{"scripts/finalize.sql"}))
+	Expect(after.ScriptPlan.Bundle.Schema).To(BeNil())
+	_, err = backend.Apply(ctx, db, *after.ScriptPlan)
+	Expect(err).NotTo(HaveOccurred())
+	var id int
+	Expect(db.QueryRowContext(ctx, "SELECT id FROM dbo.tenant_fixture").Scan(&id)).To(Succeed())
+	Expect(id).To(Equal(7))
+})
+
 var _ = It("plans a script-only mapped project on disposable SQL Server", func(ctx SpecContext) {
 	const source = "steps/install.xml"
 	const statement = "SELECT 1;\r\n"

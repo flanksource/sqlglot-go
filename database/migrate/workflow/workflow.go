@@ -35,6 +35,9 @@ type Options struct {
 	Routines   string
 	AllowDrops bool
 	CSV        csvdata.Options
+	Stage      string
+	Params     map[string]string
+	ForceStage bool
 }
 
 // Step is one statement of the plan, in execution order.

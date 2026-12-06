@@ -22,9 +22,13 @@ type sqlServerBundle struct {
 
 // loadSQLServerBundle loads the realm and the scripts for SQL Server planning.
 func loadSQLServerBundle(schemaFS fs.FS, cfg options) (sqlServerBundle, error) {
-	realm, err := sqlServerDesired(schemaFS, cfg)
-	if err != nil {
-		return sqlServerBundle{}, err
+	realm := schema.NewRealm(schema.New(sqlServerSchema))
+	if cfg.stage == nil || cfg.stage.Schema {
+		var err error
+		realm, err = sqlServerDesired(schemaFS, cfg)
+		if err != nil {
+			return sqlServerBundle{}, err
+		}
 	}
 	items, err := scripts.Load(scripts.LoadOptions{
 		FS: schemaFS, Dir: cfg.dir, Skip: []string{cfg.routines}, Sources: cfg.scriptSources, AllowEmpty: true,
@@ -38,7 +42,7 @@ func loadSQLServerBundle(schemaFS fs.FS, cfg options) (sqlServerBundle, error) {
 		}
 	}
 	target := realm.Schemas[0]
-	if len(target.Tables)+len(target.Procs)+len(target.Funcs)+len(items) == 0 {
+	if cfg.stage == nil && len(target.Tables)+len(target.Procs)+len(target.Funcs)+len(items) == 0 {
 		return sqlServerBundle{}, fmt.Errorf("SQL Server migration bundle %q declares no tables, routines or scripts", cfg.name)
 	}
 	return sqlServerBundle{realm: realm, scripts: items}, nil

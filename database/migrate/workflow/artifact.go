@@ -48,7 +48,10 @@ func Validate(opts ApplyOptions) error {
 	}
 	switch {
 	case pf.script != nil:
-		return pf.script.Verify()
+		if err := pf.script.Verify(); err != nil {
+			return err
+		}
+		return pf.script.ValidateAcknowledgements(opts.Acks)
 	case pf.csv != nil:
 		return pf.csv.Validate(pf.csv.Hash, opts.Acks)
 	}
@@ -81,7 +84,7 @@ func Apply(ctx context.Context, db *sql.DB, opts ApplyOptions) (any, error) {
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("script plans require SQL Server")
 		}
-		return scriptplan.Apply(ctx, db, *pf.script)
+		return scriptplan.Apply(ctx, db, *pf.script, scriptplan.WithAcknowledgements(opts.Acks))
 	case pf.csv != nil:
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("CSV migrations require SQL Server")
