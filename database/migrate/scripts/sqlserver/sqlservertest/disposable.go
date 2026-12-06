@@ -21,6 +21,14 @@ import (
 
 func OpenDisposable(ctx context.Context) *sql.DB {
 	ginkgo.GinkgoHelper()
+	db, err := sql.Open("sqlserver", DisposableDSN(ctx))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	ginkgo.DeferCleanup(db.Close)
+	return db
+}
+
+func DisposableDSN(ctx context.Context) string {
+	ginkgo.GinkgoHelper()
 	endpoint, err := exec.CommandContext(ctx, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "resolve the Docker context for disposable SQL Server")
 	host := "127.0.0.1"
@@ -64,8 +72,5 @@ func OpenDisposable(ctx context.Context) *sql.DB {
 	_, err = db.ExecContext(ctx, "CREATE DATABASE script_dependencies")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	dsn.RawQuery = "database=script_dependencies&encrypt=disable"
-	target, err := sql.Open("sqlserver", dsn.String())
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	ginkgo.DeferCleanup(target.Close)
-	return target
+	return dsn.String()
 }

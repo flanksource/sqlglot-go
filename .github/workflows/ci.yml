@@ -24,7 +24,7 @@ jobs:
           - database: postgres
             args: --extra-args=-count=1 ./database/migrate/dialect/postgres
           - database: sqlserver
-            args: --extra-args=-count=1 ./database/migrate/scripts/sqlserver/integration ./database/migrate/csvdata/integration
+            args: --extra-args=-count=1 ./database/migrate/scripts/sqlserver/integration ./database/migrate/csvdata/integration ./cmd/sqlglot
     services:
       postgres:
         image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:latest' || '' }}
