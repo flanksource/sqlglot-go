@@ -259,8 +259,9 @@ func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
 func deploymentBody(name string) bool {
 	root, rest, ok := strings.Cut(name, "/")
 	folder, file, nested := strings.Cut(rest, "/")
+	folder = strings.ToLower(folder)
 	return ok && nested && root == "scripts" && strings.EqualFold(file, "SQLData.xml") &&
-		(strings.HasPrefix(folder, "Pre") || strings.HasPrefix(folder, "Post"))
+		(strings.HasPrefix(folder, "pre") || strings.HasPrefix(folder, "post"))
 }
 
 func uncoveredBodies(paths []string, files []ProjectFile) []string {

@@ -1,0 +1,19 @@
+version: 1
+mappings:
+  - match: 'scripts/{[Pp][Rr][Ee]*,[Pp][Oo][Ss][Tt]*}/data.xml'
+    transform: >-
+      {
+        "sql": read(xmlpath(file.content, "/root/entry[@name='SQLDATA']/@file")),
+        "id": xmlpath(file.content, "/root/entry[@name='SQLSCRIPTGUID']").trim().lower(),
+        "name": xmlpath(file.content, "/root/entry[@name='SCRIPTNAME']").trim(),
+        "phase": file.path.lower().startsWith("scripts/pre") ? "pre" : "post",
+        "labels": {
+          "country": file.path.upperAscii().find(r"(_(BW|MW|ZW|UG|SZ|KE))+/DATA\.XML$")
+            .trimSuffix("/DATA.XML").split("_").filter(code, code != "")
+        }
+      }
+  - match: 'schema/tenant/**/*.hcl'
+    labels: {scope: [tenant]}
+  - match: 'schema/vendor/**/*.hcl'
+    labels: {scope: [vendor]}
+select: ['!scope=vendor']

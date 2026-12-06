@@ -52,6 +52,8 @@ Without a source argument, `migrate plan` searches the working directory first a
 
 SQL Server can plan pre scripts and HCL together with `--script-phase pre`. After applying that plan and deploying the application, plan the post scripts with `--script-phase post`. An explicit `--label '?country=MW'` includes sources without a country label and sources labelled `MW`. Pair it with `--label '!scope=vendor'` when vendor schema belongs to a separate review.
 
+The [OIPA example](https://github.com/flanksource/sqlglot-go/tree/main/examples/oipa-deployment) covers the legacy pre- and post-deployment folder variants, uses descriptor GUIDs as script IDs, and selects tenant HCL by default. Carry the checkout's existing `ignore` entries when adopting the example.
+
 ## Mapping fields
 
 | Field | Type | Rule |

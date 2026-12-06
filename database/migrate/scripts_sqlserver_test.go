@@ -9,6 +9,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+var _ = DescribeTable("detects legacy OIPA guards before SQL execution",
+	func(source string, guarded bool) {
+		Expect(legacyOIPAGuard(source)).To(Equal(guarded))
+	},
+	Entry("nested comments before a guard", "/* header /* note */ end */\n/* applies: SELECT 1 */\nSELECT 1;", true),
+	Entry("a guard inside the body", "SELECT 1;\n/* if: an example */", false),
+)
+
 var _ = Describe("SQL Server script batches", func() {
 	DescribeTable("split at GO the way sqlcmd does",
 		func(content string, want []string) {

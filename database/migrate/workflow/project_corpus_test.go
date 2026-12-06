@@ -66,6 +66,25 @@ var _ = It("maps the OIPA v2 checkout without changing SQL payload hashes", func
 	Expect(batchProblems).To(BeEmpty(), strings.Join(batchProblems, "\n"))
 })
 
+var _ = It("maps every legacy pre and post SQL body with the OIPA deployment example", func() {
+	root, err := os.OpenRoot(os.Getenv("SQLGLOT_PROJECT_CORPUS"))
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(root.Close)
+	fsys := root.FS()
+	data, err := os.ReadFile("../../../examples/oipa-deployment/.sqlglot-go.yaml")
+	Expect(err).NotTo(HaveOccurred())
+	config, err := ParseProjectConfig(data)
+	Expect(err).NotTo(HaveOccurred())
+	current, err := ReadProjectConfig(fsys)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(current).NotTo(BeNil())
+	config.Ignore = current.Ignore
+	project, err := config.Load(fsys)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(project.unmappedDeployment).To(BeEmpty())
+	AddReportEntry("mapped sources", len(project.Files()))
+})
+
 var _ = It("previews the uploaded OIPA project without sending unrelated files", func() {
 	root, err := os.OpenRoot(os.Getenv("SQLGLOT_PROJECT_CORPUS"))
 	Expect(err).NotTo(HaveOccurred())

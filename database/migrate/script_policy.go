@@ -87,11 +87,27 @@ func legacyOIPAGuard(sql string) bool {
 		if !ok {
 			return false
 		}
-		comment, rest, _ := strings.Cut(content, "*/")
-		comment = strings.TrimSpace(comment)
-		if strings.HasPrefix(comment, "if:") || strings.HasPrefix(comment, "applies:") {
+		if body := strings.TrimSpace(content); strings.HasPrefix(body, "if:") || strings.HasPrefix(body, "applies:") {
 			return true
 		}
-		sql = rest
+		sql = afterBlockComment(content)
 	}
+}
+
+func afterBlockComment(comment string) string {
+	depth := 1
+	for i := 0; i+1 < len(comment); i++ {
+		switch comment[i : i+2] {
+		case "/*":
+			depth++
+			i++
+		case "*/":
+			depth--
+			if depth == 0 {
+				return comment[i+2:]
+			}
+			i++
+		}
+	}
+	return ""
 }
