@@ -12,7 +12,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/flanksource/sqlglot-go/database/migrate/oipa"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/database/target"
 	"github.com/lib/pq"
@@ -33,8 +32,7 @@ type options struct {
 	db            *sql.DB
 	scriptPolicy  *ScriptPolicy
 	scriptSources map[string]scripts.Source
-	scriptPhase   scripts.Phase
-	oipaDeploy    *oipa.Deployment
+	stage         *DeploymentStage
 	reviewedPlan  bool
 	detectDrift   bool
 }
@@ -51,17 +49,6 @@ func WithDir(dir string) Option {
 // It should be stable and unique for each migration bundle sharing a database.
 func WithName(name string) Option {
 	return func(o *options) { o.name = strings.TrimSpace(name) }
-}
-
-// WithScriptPhase limits a reviewed SQL Server plan to pre scripts and schema,
-// or to post scripts. Both plans use the same migration ledger.
-func WithScriptPhase(phase scripts.Phase) Option {
-	return func(o *options) { o.scriptPhase = phase }
-}
-
-// WithOIPADeployment uses the OIPA rules ledger and records reviewed deployment metadata.
-func WithOIPADeployment(deployment oipa.Deployment) Option {
-	return func(o *options) { o.oipaDeploy = &deployment }
 }
 
 // WithSchema selects the PostgreSQL schema used for the complete migration lifecycle.

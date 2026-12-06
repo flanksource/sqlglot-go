@@ -36,11 +36,11 @@ func (t PlanTarget) String() string { return t.Server + "/" + t.Database + "/" +
 // the prepared scripts with their SQL and effects, the registered functions
 // and the declared-schema step, a reviewed engine artifact.
 type PlanBundle struct {
-	Scripts     []scripts.Script `json:"scripts"`
-	Functions   []Function       `json:"functions,omitempty"`
-	Schema      *engine.Artifact `json:"schema,omitempty"`
-	Phase       scripts.Phase    `json:"phase,omitempty"`
-	OIPAHistory bool             `json:"oipaHistory,omitempty"`
+	Scripts   []scripts.Script `json:"scripts"`
+	Functions []Function       `json:"functions,omitempty"`
+	Schema    *engine.Artifact `json:"schema,omitempty"`
+	Stage     *scripts.Stage   `json:"stage,omitempty"`
+	History   *HistoryImport   `json:"history,omitempty"`
 }
 
 // PlanFile is a self-contained, terraform-style plan: what the target looked
@@ -133,7 +133,7 @@ func (p PlanFile) Verify() error {
 }
 
 func (p PlanFile) ValidateAcknowledgements(acks []string) error {
-	if p.Bundle.Phase == "" {
+	if p.Bundle.Stage == nil {
 		return nil
 	}
 	if p.Bundle.Schema != nil {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"testing/fstest"
 
-	"github.com/flanksource/sqlglot-go/database/migrate/oipa"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver/sqlservertest"
@@ -15,19 +14,27 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = It("reconciles tenant HCL after pre scripts and waits for the post-deployment plan", func(ctx SpecContext) {
+var _ = It("reconciles a configured stage and waits for its prerequisites before running another", func(ctx SpecContext) {
 	project, err := workflow.LoadProject(fstest.MapFS{
 		workflow.ProjectConfigName: {Data: []byte(`version: 1
 select: ['!scope=vendor']
+ledger: fixture-deployment
+stages:
+  prepare-release: {select: ['task=prepare-release'], schema: true}
+  finalize-release: {select: ['task=finalize-release']}
 mappings:
-  - match: 'scripts/*.sql'
+  - match: 'scripts/prepare.sql'
+    labels: {task: [prepare-release]}
+    template: true
+  - match: 'scripts/finalize.sql'
+    labels: {task: [finalize-release]}
   - match: 'schema/tenant/*.hcl'
-    labels: {scope: [tenant]}
+    labels: {scope: [tenant], task: [prepare-release]}
   - match: 'schema/vendor/*.hcl'
-    labels: {scope: [vendor]}
+    labels: {scope: [vendor], task: [prepare-release]}
 `)},
-		"scripts/pre.sql":  {Data: []byte("-- phase: pre\nCREATE TABLE dbo.before_deploy(id int NOT NULL);")},
-		"scripts/post.sql": {Data: []byte("-- dependsOn: scripts/pre.sql\nINSERT INTO dbo.tenant_fixture(id) VALUES(7);")},
+		"scripts/prepare.sql":  {Data: []byte("CREATE TABLE dbo.before_deploy(label nvarchar(100));\nGO\nINSERT INTO dbo.before_deploy(label) VALUES({{.label}});")},
+		"scripts/finalize.sql": {Data: []byte("-- dependsOn: scripts/prepare.sql\nINSERT INTO dbo.tenant_fixture(id) VALUES(7);")},
 		"schema/tenant/table.hcl": {Data: []byte(`schema "dbo" {}
 table "tenant_fixture" {
   schema = schema.dbo
@@ -49,20 +56,21 @@ table "vendor_fixture" {
 	})
 	Expect(err).NotTo(HaveOccurred())
 	db := sqlservertest.OpenDisposable(ctx)
-	deployment := oipa.Deployment{Environment: "fixture_MAL_DEV", Country: "MW", Revision: "0123456789abcdef0123456789abcdef01234567"}
-	plan := func(phase scripts.Phase) workflow.PlanResult {
-		result, err := workflow.Plan(ctx, db, workflow.Options{Dialect: "sqlserver", Schema: "dbo", Project: project, ScriptPhase: phase, OIPADeploy: &deployment})
+	const label = "O'Neill"
+	plan := func(stage string) workflow.PlanResult {
+		result, err := workflow.Plan(ctx, db, workflow.Options{Dialect: "sqlserver", Schema: "dbo", Project: project,
+			Stage: stage, Params: map[string]string{"label": label}, Labels: []string{"?country=MW"}})
 		Expect(err).NotTo(HaveOccurred())
 		return result
 	}
-	postBeforePre := plan(scripts.Post)
-	Expect(postBeforePre.ScriptPlan.Actions[0].Blocked).To(ContainElement("pending pre-deployment prerequisite scripts/pre.sql"))
+	postBeforePre := plan("finalize-release")
+	Expect(postBeforePre.ScriptPlan.Actions[0].Blocked).To(ContainElement("pending prerequisite outside stage finalize-release: scripts/prepare.sql"))
 	_, err = backend.Apply(ctx, db, *postBeforePre.ScriptPlan)
-	Expect(err).To(MatchError(ContainSubstring("pending pre-deployment prerequisite")))
+	Expect(err).To(MatchError(ContainSubstring("pending prerequisite outside stage")))
 
-	before := plan(scripts.Pre)
-	Expect(before.ScriptPlan.Selected()).To(Equal([]string{"scripts/pre.sql", "oipa-deployment/current-environment"}))
-	Expect(before.ScriptPlan.Target.Scope).To(Equal(oipa.LedgerScope))
+	before := plan("prepare-release")
+	Expect(before.ScriptPlan.Selected()).To(Equal([]string{"scripts/prepare.sql"}))
+	Expect(before.ScriptPlan.Target.Scope).To(Equal("fixture-deployment"))
 	Expect(before.ScriptPlan.Bundle.Schema).NotTo(BeNil())
 	_, err = backend.Apply(ctx, db, *before.ScriptPlan)
 	Expect(err).NotTo(HaveOccurred())
@@ -71,13 +79,12 @@ table "vendor_fixture" {
 	Expect(count).To(BeZero())
 	Expect(db.QueryRowContext(ctx, "SELECT count(*) FROM sys.tables WHERE name = 'vendor_fixture'").Scan(&count)).To(Succeed())
 	Expect(count).To(BeZero())
-	var environment, country, revision string
-	Expect(db.QueryRowContext(ctx, "SELECT Environment, CountryCodeOrdinal, Sha FROM dbo.AsEnv WHERE EnvKey='current'").
-		Scan(&environment, &country, &revision)).To(Succeed())
-	Expect([]string{environment, country, revision}).To(Equal([]string{deployment.Environment, deployment.Country, deployment.Revision}))
+	var recorded string
+	Expect(db.QueryRowContext(ctx, "SELECT label FROM dbo.before_deploy").Scan(&recorded)).To(Succeed())
+	Expect(recorded).To(Equal(label))
 
-	after := plan(scripts.Post)
-	Expect(after.ScriptPlan.Selected()).To(Equal([]string{"scripts/post.sql"}))
+	after := plan("finalize-release")
+	Expect(after.ScriptPlan.Selected()).To(Equal([]string{"scripts/finalize.sql"}))
 	Expect(after.ScriptPlan.Bundle.Schema).To(BeNil())
 	_, err = backend.Apply(ctx, db, *after.ScriptPlan)
 	Expect(err).NotTo(HaveOccurred())

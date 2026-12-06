@@ -11,14 +11,48 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = It("reports OIPA SQL bodies outside the project mapping before planning", func() {
+var _ = It("reads arbitrary deployment stage names from project YAML", func() {
+	cfg, err := ParseProjectConfig([]byte(`version: 1
+mappings:
+  - match: 'scripts/*.sql'
+stages:
+  prepare-release:
+    select: ['stage=prepare']
+    schema: true
+  finish-release:
+    select: ['stage=finish']
+`))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(cfg.Stages).To(HaveKey("prepare-release"))
+	Expect(cfg.Stages).To(HaveKey("finish-release"))
+})
+
+var _ = It("loads the deployment example's metadata as parameterized project SQL", func() {
+	project, err := LoadProject(os.DirFS("../../../examples/oipa-deployment"))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(project.config.Groups["before-rules"]).To(Equal([]string{"prepare-release", "deployment-metadata"}))
+	resolved, stage, err := project.stage("deployment-metadata", map[string]string{
+		"country":     "MW",
+		"environment": "Example's test",
+		"revision":    "0123456789abcdef0123456789abcdef01234567",
+	}, false)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(stage.Scripts).To(Equal([]string{"deployment/environment.sql"}))
+	Expect(stage.Ledger).To(Equal(project.config.Ledger))
+	Expect(resolved.Files()).To(HaveLen(1))
+	Expect(resolved.Files()[0].Content).To(ContainSubstring("N'Example''s test'"))
+})
+
+var _ = It("reports required SQL bodies outside the project mapping before planning", func() {
 	project, err := LoadProject(fstest.MapFS{
 		ProjectConfigName: {Data: []byte(`version: 1
 mappings:
   - match: 'scripts/{PreDeployment_*,PostDeployment_*}/data.xml'
     transform: '{"sql": read("SQLData.xml")}'
+requireMapped: ['scripts/*/SQLData.xml']
 ignore:
   - 'scripts/PostDeployment_ignored/data.xml'
+  - 'scripts/PostDeployment_ignored/SQLData.xml'
 `)},
 		"scripts/PreDeployment_mapped/data.xml":       {Data: []byte("<root/>")},
 		"scripts/PreDeployment_mapped/SQLData.xml":    {Data: []byte("SELECT 1;")},
@@ -26,7 +60,7 @@ ignore:
 		"scripts/PostDeployment_unmapped/SQLData.xml": {Data: []byte("SELECT 3;")},
 	})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(project.unmappedDeployment).To(Equal([]string{"scripts/PostDeployment_unmapped/SQLData.xml"}))
+	Expect(project.unmapped).To(Equal([]string{"scripts/PostDeployment_unmapped/SQLData.xml"}))
 })
 
 var _ = Describe("migration project source mapping", func() {

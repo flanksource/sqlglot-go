@@ -22,7 +22,6 @@ var _ = It("maps the OIPA v2 checkout without changing SQL payload hashes", func
 	project, err := LoadProject(fsys)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(project).NotTo(BeNil())
-	AddReportEntry("unmapped deployment SQL", project.unmappedDeployment)
 	descriptors, err := fs.Glob(fsys, "scripts/*/data.xml")
 	Expect(err).NotTo(HaveOccurred())
 	want := map[string]string{}
@@ -79,9 +78,14 @@ var _ = It("maps every legacy pre and post SQL body with the OIPA deployment exa
 	Expect(err).NotTo(HaveOccurred())
 	Expect(current).NotTo(BeNil())
 	config.Ignore = current.Ignore
+	for _, pattern := range current.Ignore {
+		if strings.HasSuffix(pattern, "/data.xml") {
+			config.Ignore = append(config.Ignore, path.Join(path.Dir(pattern), "SQLData.xml"))
+		}
+	}
 	project, err := config.Load(fsys)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(project.unmappedDeployment).To(BeEmpty())
+	Expect(project.unmapped).To(BeEmpty())
 	AddReportEntry("mapped sources", len(project.Files()))
 })
 

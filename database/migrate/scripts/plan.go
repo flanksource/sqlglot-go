@@ -3,6 +3,7 @@ package scripts
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -28,14 +29,17 @@ func Build(opts PlanOptions) (Plan, error) {
 		if !script.NoStatements && strings.TrimSpace(script.SQL) == "" {
 			return Plan{}, fmt.Errorf("script requires nonempty SQL: %q", script.Path)
 		}
-		if script.Phase == Post && !schemaWritten {
+		if opts.Stage == nil && script.Phase == Post && !schemaWritten {
 			walk.write(SchemaWriter, opts.SchemaWrites)
 			schemaWritten = true
 		}
 		item := pending(script, opts, current)
-		walk.visit(&item)
+		inStage := opts.Stage == nil || slices.Contains(opts.Stage.Scripts, script.ID)
+		if inStage {
+			walk.visit(&item)
+		}
 		current[script.ID] = item
-		if opts.Phase == "" || opts.Phase == script.Phase {
+		if inStage && (opts.Phase == "" || opts.Phase == script.Phase) {
 			plan.Scripts = append(plan.Scripts, item)
 			if item.Selected && len(item.EffectsUnknown) > 0 {
 				plan.Warnings = append(plan.Warnings, unknownWarning(item))
@@ -113,9 +117,14 @@ func pending(script Script, opts PlanOptions, current map[string]Pending) Pendin
 		if len(input.Blocked) > 0 {
 			item.Blocked = append(item.Blocked, "blocked prerequisite "+dep)
 		}
-		if opts.Phase == Post && input.Script.Phase == Pre && input.Selected &&
+		outsideStage := opts.Stage != nil && !slices.Contains(opts.Stage.Scripts, dep)
+		if ((opts.Phase == Post && input.Script.Phase == Pre) || outsideStage) && input.Selected &&
 			(len(input.Reasons) != 1 || input.Reasons[0] != "always") {
-			item.Blocked = append(item.Blocked, "pending pre-deployment prerequisite "+dep)
+			reason := "pending pre-deployment prerequisite "
+			if outsideStage {
+				reason = "pending prerequisite outside stage " + opts.Stage.Name + ": "
+			}
+			item.Blocked = append(item.Blocked, reason+dep)
 		}
 		hash := input.State.Hash
 		if recorded := opts.Recorded[dep]; !input.Selected && !input.Script.NoStatements && len(input.Blocked) == 0 && recorded.Version != legacyVersion && recorded.Hash != "" {
@@ -157,7 +166,7 @@ func pending(script Script, opts PlanOptions, current map[string]Pending) Pendin
 	if script.Always {
 		item.Reasons = append(item.Reasons, "always")
 	}
-	if old.Outcome == LegacyPostDeployment && !script.Always {
+	if old.Outcome == ImportedHistory && !script.Always {
 		item.Reasons = nil
 	}
 	if script.NoStatements {

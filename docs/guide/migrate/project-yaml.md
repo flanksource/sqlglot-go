@@ -50,9 +50,13 @@ Use one YAML document. Unknown keys fail validation. At least one mapping or con
 
 Without a source argument, `migrate plan` searches the working directory first and the Git root second. `migrate plan DIR` and `migrate plan --bundle DIR` look for the file in `DIR`. An explicit `--desired` or `--csv-root` selects its own source, and can use `--target` for the database.
 
-SQL Server can plan pre scripts and HCL together with `--script-phase pre`. After applying that plan and deploying the application, plan the post scripts with `--script-phase post`. An explicit `--label '?country=MW'` includes sources without a country label and sources labelled `MW`. Pair it with `--label '!scope=vendor'` when vendor schema belongs to a separate review.
+On SQL Server, define each deployment stage under `stages` and select it with `migrate plan --stage NAME`. Each stage accepts `select` label selectors and `schema: true` to reconcile its selected HCL after running its scripts. Stages share the configured `ledger` scope. Optional named `groups` list stages in the order a deployment caller runs them. An explicit `--label '?country=MW'` adds a filter that keeps shared sources and sources labelled `MW`.
 
-The [OIPA example](https://github.com/flanksource/sqlglot-go/tree/main/examples/oipa-deployment) covers the legacy pre- and post-deployment folder variants, uses descriptor GUIDs as script IDs, and selects tenant HCL by default. Carry the checkout's existing `ignore` entries when adopting the example.
+Set `history` to import exact source matches from an existing SQL Server checksum table. Supply its schema-qualified `table`, checksum `column`, `algorithm` (`sha1` or `sha256`), and optional `select` labels. SQLGlot uses a matching checksum only when it has no native record of the script.
+
+Set `always: true` on a SQL mapping to run it every time its stage applies. A mapping with `template: true` takes values from repeatable `--param NAME=VALUE` arguments. Use `{{.NAME}}` as a SQL expression. SQLGlot renders each value as a quoted string literal in the reviewed artifact. Supply values for mapped templates when planning a stage. The optional `requireMapped` globs name source files a mapping or transform must account for, and `rejectHeaders` lists unsupported leading SQL comment prefixes.
+
+The [OIPA example](https://github.com/flanksource/sqlglot-go/tree/main/examples/oipa-deployment) defines the native stages, legacy mappings, and deployment metadata SQL. Carry the checkout's existing `ignore` entries, including ignored companion files, when adopting it.
 
 ## Mapping fields
 

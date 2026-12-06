@@ -115,13 +115,13 @@ var _ = Describe("CSV migration CLI flags", func() {
 	})
 })
 
-var _ = Describe("SQL Server deployment phase flags", func() {
-	It("rejects an invalid script phase before connecting", func() {
+var _ = Describe("project deployment stage flags", func() {
+	It("rejects a stage on CSV planning before connecting", func() {
 		root := newRootCommand(strings.NewReader(""))
 		root.SetOut(&bytes.Buffer{})
 		root.SetErr(&bytes.Buffer{})
-		root.SetArgs([]string{"migrate", "plan", "--script-phase", "during"})
-		Expect(root.Execute()).To(MatchError(ContainSubstring(`invalid script phase "during"`)))
+		root.SetArgs([]string{"migrate", "plan", "--stage", "prepare", "--csv-root", "."})
+		Expect(root.Execute()).To(MatchError(ContainSubstring("--stage selects a project deployment stage")))
 	})
 })
 

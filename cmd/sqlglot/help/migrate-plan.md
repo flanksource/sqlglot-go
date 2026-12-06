@@ -6,7 +6,7 @@ Source paths are files and directories whose content decides how they are read: 
 
 `--label SELECTOR` (repeatable) replaces the `select` list of `.sqlglot-go.yaml`. Use `key=pattern` to require a matching value, `!key=pattern` to exclude one, or `?key=pattern` to keep sources with a matching or absent label. Patterns may start or end with `*`. Includes for one key are alternatives, and every exclude applies. Planning fails when nothing is selected or the project configuration is missing.
 
-For SQL Server, `--script-phase pre` plans pre scripts and HCL, and `--script-phase post` plans post scripts. The resulting plan file carries the phase through apply.
+For SQL Server, `--stage NAME` selects a deployment stage defined in `.sqlglot-go.yaml`. Its configuration selects scripts and determines whether to reconcile HCL. The saved plan carries the selected stage through apply.
 
 ```sh
 sqlglot migrate plan --dsn connection://inventory --bundle ./db

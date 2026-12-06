@@ -10,7 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("OIPA post-deployment history", func() {
+var _ = Describe("configured script history", func() {
 	It("recognizes the original bytes when there is no native script record", func(ctx SpecContext) {
 		db, mock, err := sqlmock.New()
 		Expect(err).NotTo(HaveOccurred())
@@ -18,7 +18,7 @@ var _ = Describe("OIPA post-deployment history", func() {
 			Expect(db.Close()).To(Succeed())
 			Expect(mock.ExpectationsWereMet()).To(Succeed())
 		})
-		mock.ExpectQuery("IF OBJECT_ID.*RsPostDeploymentHistory").
+		mock.ExpectQuery("IF OBJECT_ID.*checksum_history").WithArgs("dbo.checksum_history").
 			WillReturnRows(sqlmock.NewRows([]string{"FileChecksum"}).AddRow("846232a64e09061f027f77c2ffe3468703687597"))
 		mock.ExpectClose()
 		items := []scripts.Script{
@@ -26,7 +26,8 @@ var _ = Describe("OIPA post-deployment history", func() {
 			{ID: "changed", Phase: scripts.Post, SQL: "SELECT 2;\n"},
 		}
 		states := map[string]scripts.State{}
-		Expect(observeOIPAHistory(ctx, db, items, states)).To(Succeed())
+		Expect(observeImportedHistory(ctx, db, HistoryImport{Table: "dbo.checksum_history", Column: "hash",
+			Algorithm: "sha1", Scripts: []string{"previously-run", "changed"}}, items, states)).To(Succeed())
 		Expect(states).To(HaveKey("previously-run"))
 		Expect(states).NotTo(HaveKey("changed"))
 		plan, err := scripts.Build(scripts.PlanOptions{Target: "example/disposable", Scripts: items, Recorded: states})

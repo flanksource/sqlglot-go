@@ -56,6 +56,10 @@ func (mapping ProjectMapping) resolve(fsys fs.FS, name string, ignored func(stri
 	if file.Kind == "" {
 		return file, fmt.Errorf("cannot infer kind from file extension, set kind or return hcl or sql from a transform")
 	}
+	if (mapping.Always || mapping.Template) && file.Kind != SQLContent {
+		return file, fmt.Errorf("always and template require a SQL source")
+	}
+	file.Always, file.Template = mapping.Always, mapping.Template
 	file.BundlePath = strings.TrimSuffix(name, path.Ext(name)) + "." + string(file.Kind)
 	if file.ID == "" {
 		file.ID = file.BundlePath

@@ -24,6 +24,7 @@ type Source struct {
 	Path   string
 	Phase  Phase
 	Labels map[string][]string
+	Always bool
 }
 
 func Load(opts LoadOptions) ([]Script, error) {
@@ -59,6 +60,7 @@ func Load(opts LoadOptions) ([]Script, error) {
 		}
 		if mapped {
 			s.Path, s.ID, s.Name, s.Labels = source.Path, source.ID, source.Name, source.Labels
+			s.Always = s.Always || source.Always
 			if source.Phase != "" {
 				if s.HeaderPhase != "" && s.HeaderPhase != source.Phase {
 					return fmt.Errorf("script %s: SQL header phase %q conflicts with mapped phase %q", s.Path, s.HeaderPhase, source.Phase)

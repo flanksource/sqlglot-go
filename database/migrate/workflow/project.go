@@ -24,11 +24,12 @@ const ProjectConfigName = ".sqlglot-go.yaml"
 // selectors keep; all holds every mapped file so an explicit Select replaces
 // the config's default selection instead of narrowing it.
 type Project struct {
-	all                []ProjectFile
-	files              []ProjectFile
-	ignored            int
-	selectors          []string
-	unmappedDeployment []string
+	all       []ProjectFile
+	files     []ProjectFile
+	ignored   int
+	selectors []string
+	config    ProjectConfig
+	unmapped  []string
 }
 
 type ProjectSource struct {
@@ -46,6 +47,8 @@ type ProjectFile struct {
 	ProjectSource
 	BundlePath string
 	Content    string
+	Always     bool
+	Template   bool
 	// Inputs are the project-relative paths whose bytes went into Content: the
 	// mapped file first, then each file its transform read, sorted and listed once.
 	Inputs []string `json:"inputs,omitempty"`
@@ -55,9 +58,15 @@ type ProjectConfig struct {
 	Version  int              `yaml:"version"`
 	Mappings []ProjectMapping `yaml:"mappings"`
 	// Select is the default label selector, used when no explicit selectors are given.
-	Select      []string          `yaml:"select"`
-	Ignore      []string          `yaml:"ignore"`
-	Connections map[string]string `yaml:"connections" json:"-"`
+	Select        []string                `yaml:"select"`
+	Ignore        []string                `yaml:"ignore"`
+	Connections   map[string]string       `yaml:"connections" json:"-"`
+	Stages        map[string]ProjectStage `yaml:"stages"`
+	Groups        map[string][]string     `yaml:"groups"`
+	Ledger        string                  `yaml:"ledger"`
+	History       *ProjectHistory         `yaml:"history"`
+	RequireMapped []string                `yaml:"requireMapped"`
+	RejectHeaders []string                `yaml:"rejectHeaders"`
 }
 
 type ProjectMapping struct {
@@ -65,6 +74,8 @@ type ProjectMapping struct {
 	Kind      ContentKind         `yaml:"kind"`
 	Labels    map[string][]string `yaml:"labels"`
 	Transform string              `yaml:"transform"`
+	Always    bool                `yaml:"always"`
+	Template  bool                `yaml:"template"`
 }
 
 // LoadProject resolves the configured project sources. A nil project means the
@@ -139,7 +150,7 @@ func ParseProjectConfig(data []byte) (ProjectConfig, error) {
 	if _, err := parseLabelSelectors(cfg.Select); err != nil {
 		return cfg, fmt.Errorf("select: %w", err)
 	}
-	return cfg, nil
+	return cfg, cfg.validateStages()
 }
 
 func validProjectPath(name string) bool {
@@ -199,7 +210,7 @@ func (cfg ProjectConfig) Load(fsys fs.FS) (*Project, error) {
 }
 
 func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
-	project := &Project{}
+	project := &Project{config: cfg}
 	ids, paths := map[string]string{}, map[string]string{}
 	var deploymentBodies []string
 	err := fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
@@ -215,7 +226,7 @@ func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
 		if entry.IsDir() {
 			return nil
 		}
-		if deploymentBody(name) && !cfg.ignored(name) && !cfg.ignored(path.Join(path.Dir(name), "data.xml")) {
+		if !cfg.ignored(name) && matchesAny(cfg.RequireMapped, name) {
 			deploymentBodies = append(deploymentBodies, name)
 		}
 		if cfg.ignored(name) {
@@ -249,19 +260,15 @@ func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ProjectConfigName, err)
 	}
-	project.unmappedDeployment = uncoveredBodies(deploymentBodies, project.all)
+	project.unmapped = uncoveredBodies(deploymentBodies, project.all)
 	if len(project.all) == 0 {
 		return nil, fmt.Errorf("%s selects no migration sources", ProjectConfigName)
 	}
 	return project, nil
 }
 
-func deploymentBody(name string) bool {
-	root, rest, ok := strings.Cut(name, "/")
-	folder, file, nested := strings.Cut(rest, "/")
-	folder = strings.ToLower(folder)
-	return ok && nested && root == "scripts" && strings.EqualFold(file, "SQLData.xml") &&
-		(strings.HasPrefix(folder, "pre") || strings.HasPrefix(folder, "post"))
+func matchesAny(patterns []string, name string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool { return doublestar.MatchUnvalidated(pattern, name) })
 }
 
 func uncoveredBodies(paths []string, files []ProjectFile) []string {
@@ -299,7 +306,8 @@ func (project *Project) Bundle() (fs.FS, map[string]scripts.Source, []ProjectSou
 		files = append(files, File{Path: file.BundlePath, Content: file.Content})
 		sources = append(sources, file.ProjectSource)
 		if file.Kind == SQLContent {
-			sql[file.BundlePath] = scripts.Source{ID: file.ID, Name: cmp.Or(file.Name, file.ID), Path: file.Path, Phase: scripts.Phase(file.Phase), Labels: cloneLabels(file.Labels)}
+			sql[file.BundlePath] = scripts.Source{ID: file.ID, Name: cmp.Or(file.Name, file.ID), Path: file.Path,
+				Phase: scripts.Phase(file.Phase), Labels: cloneLabels(file.Labels), Always: file.Always}
 		}
 	}
 	fsys, err := BundleFiles(files)
@@ -336,7 +344,7 @@ func (project *Project) withSelectors(selectors []string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	selected := &Project{all: project.all, ignored: project.ignored, selectors: selectors, unmappedDeployment: project.unmappedDeployment}
+	selected := &Project{all: project.all, ignored: project.ignored, selectors: selectors, config: project.config, unmapped: project.unmapped}
 	for _, file := range project.all {
 		if parsed.keep(file.Labels) {
 			selected.files = append(selected.files, file)

@@ -11,7 +11,6 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
-	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -21,16 +20,10 @@ import (
 // the target's schema not in the source is dropped, and each drop must be
 // acknowledged to apply. A bundle plans in declared scope unless AllowDrops.
 func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
-	if opts.OIPADeploy != nil && opts.ScriptPhase == "" {
-		return PlanResult{}, fmt.Errorf("OIPA deployment context requires a script phase")
-	}
-	if opts.ScriptPhase != "" {
+	if opts.Stage != "" {
 		if opts.Dialect != "sqlserver" || opts.CSV.Files != nil || opts.Source.Kind == "csv" ||
 			(opts.Bundle == nil && opts.Project == nil && opts.Source.Kind != "bundle") {
-			return PlanResult{}, fmt.Errorf("script phases require a SQL Server migration bundle")
-		}
-		if opts.ScriptPhase == scripts.Post && (len(opts.Variables) > 0 || opts.AllowDrops) {
-			return PlanResult{}, fmt.Errorf("HCL variables and allow-drops belong to the pre-deployment plan")
+			return PlanResult{}, fmt.Errorf("deployment stages require a SQL Server migration project")
 		}
 	}
 	if len(opts.Labels) > 0 && opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil {
@@ -144,16 +137,21 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if err != nil {
 		return PlanResult{}, err
 	}
-	if opts.OIPADeploy != nil {
-		if project == nil {
-			return PlanResult{}, fmt.Errorf("OIPA deployment requires mappings in %s", ProjectConfigName)
-		}
-		if len(project.unmappedDeployment) > 0 {
-			return PlanResult{}, fmt.Errorf("unmapped OIPA deployment SQL: %s", strings.Join(project.unmappedDeployment, ", "))
-		}
-	}
 	var options []bundle.Option
 	var sources []ProjectSource
+	if opts.Stage != "" {
+		resolved, stage, err := project.stage(opts.Stage, opts.Params, opts.ForceStage)
+		if err != nil {
+			return PlanResult{}, err
+		}
+		if !stage.Schema && (len(opts.Variables) > 0 || opts.AllowDrops) {
+			return PlanResult{}, fmt.Errorf("stage %q does not reconcile schema", opts.Stage)
+		}
+		project = resolved
+		options = append(options, bundle.WithDeploymentStage(stage))
+	} else if project != nil && len(project.config.Stages) > 0 {
+		return PlanResult{}, fmt.Errorf("select a stage defined in %s", ProjectConfigName)
+	}
 	if project != nil {
 		mapped, scripts, inventory, err := project.Bundle()
 		if err != nil {
@@ -167,12 +165,6 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 		return PlanResult{}, err
 	}
 	options = append(options, bundle.WithVariables(variables), bundle.WithReviewedPlan())
-	if opts.ScriptPhase != "" {
-		options = append(options, bundle.WithScriptPhase(opts.ScriptPhase))
-	}
-	if opts.OIPADeploy != nil {
-		options = append(options, bundle.WithOIPADeployment(*opts.OIPADeploy))
-	}
 	if opts.Schema != "main" {
 		options = append(options, bundle.WithSchema(opts.Schema))
 	}
@@ -214,6 +206,10 @@ func bundleProject(opts Options) (fs.FS, *Project, error) {
 	}
 	if project == nil {
 		return files, nil, nil
+	}
+	if opts.Stage != "" {
+		project, err := project.selectAdditional(opts.Labels)
+		return files, project, err
 	}
 	project, err := project.Select(opts.Labels)
 	return files, project, err

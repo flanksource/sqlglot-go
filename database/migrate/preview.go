@@ -40,8 +40,8 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		return result, fmt.Errorf("schema filesystem is nil")
 	}
 	cfg := resolveOptions(opts)
-	if cfg.scriptPhase != "" && dialect != "sqlserver" {
-		return result, fmt.Errorf("script phases require a SQL Server bundle")
+	if cfg.stage != nil && dialect != "sqlserver" {
+		return result, fmt.Errorf("deployment stages require a SQL Server bundle")
 	}
 	if dialect != "sqlserver" {
 		if err := refuseScriptPolicy(cfg, dialect); err != nil {
@@ -61,7 +61,7 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 			result.Warnings = append(result.Warnings, fmt.Sprintf("pre-script %s is %s; preview uses the current database without executing it", s.path, a.Kind))
 		}
 	}
-	if dialect == "sqlserver" && (len(scripts) > 0 || cfg.scriptPolicy != nil || cfg.scriptPhase != "") {
+	if dialect == "sqlserver" && (len(scripts) > 0 || cfg.scriptPolicy != nil || cfg.stage != nil) {
 		plan, warnings, err := planSQLServer(ctx, db, files, cfg)
 		if err != nil {
 			return result, err

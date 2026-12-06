@@ -18,8 +18,6 @@ import (
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
-	"github.com/flanksource/sqlglot-go/database/migrate/oipa"
-	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
 	"github.com/flanksource/sqlglot-go/database/operation"
 	dbtarget "github.com/flanksource/sqlglot-go/database/target"
@@ -49,8 +47,9 @@ type MigrationOptions struct {
 	Layer           []string          `json:"layer,omitempty" flag:"layer" split:"false" help:"Filter a CSV layer as NAME=FILTER (repeatable)"`
 	LayerFilters    map[string]string `json:"layerFilters,omitempty" flag:"-"`
 	CSVPhase        string            `json:"csvPhase,omitempty" flag:"csv-phase" help:"Select pre-rules or post-rules CSV tables (both by default)"`
-	ScriptPhase     string            `json:"scriptPhase,omitempty" flag:"script-phase" help:"Plan pre scripts and schema, or post scripts (SQL Server)"`
-	OIPAContext     string            `json:"oipaContext,omitempty" flag:"oipa-context" help:"OIPA deployment context as JSON with environment, country and revision"`
+	Stage           string            `json:"stage,omitempty" flag:"stage" help:"Deployment stage defined in .sqlglot-go.yaml"`
+	Params          []string          `json:"params,omitempty" flag:"param" split:"false" help:"SQL template parameter as name=value (repeatable)"`
+	ForceStage      bool              `json:"forceStage,omitempty" flag:"force-stage" help:"Plan every script selected by the deployment stage"`
 	Desired         string            `json:"desired,omitempty" flag:"desired" help:"Desired HCL or snapshot JSON file (CLI only)"`
 	Output          string            `json:"out,omitempty" flag:"out" help:"Plan file to write (CLI only, default .sqlglot-go/plan.json)"`
 	Paths           []string          `json:"paths,omitempty" args:"true" split:"false" help:"Plan sources: SQL or HCL files and directories, each file detected by its content (plan); the plan file (apply, review). CLI only"`
@@ -209,7 +208,7 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 		if err := decodeRequest(request, &opts); err != nil {
 			return opts, err
 		}
-		if err := validateScriptPhase(opts, role); err != nil {
+		if err := validateStage(opts, role); err != nil {
 			return opts, entity.NewStatusError(http.StatusBadRequest, "invalid_input", err.Error())
 		}
 		if opts.Bundle != "" || opts.CSVRoot != "" || opts.Desired != "" || len(opts.Paths) > 0 || opts.Output != "" || opts.ConnectionsDir != "" {
@@ -221,7 +220,7 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 		err := loadHTTPMigrationProject(&opts, role, request)
 		return opts, err
 	}
-	if err := validateScriptPhase(opts, role); err != nil {
+	if err := validateStage(opts, role); err != nil {
 		return opts, err
 	}
 	if opts.DSN != "" && opts.Target != "" {
@@ -284,35 +283,41 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 	return opts, nil
 }
 
-func validateScriptPhase(opts MigrationOptions, role pathRole) error {
-	switch scripts.Phase(opts.ScriptPhase) {
-	case "":
-		if opts.OIPAContext != "" {
-			return fmt.Errorf("--oipa-context requires --script-phase")
-		}
-		return nil
-	case scripts.Pre, scripts.Post:
-		if role != pathsAreSources || opts.CSVRoot != "" || opts.Desired != "" || opts.Source.Kind == "csv" || opts.Source.Kind == "artifact" {
-			return fmt.Errorf("--script-phase selects a SQL Server bundle stage when planning")
-		}
-		return nil
-	default:
-		return fmt.Errorf("invalid script phase %q: expected pre or post", opts.ScriptPhase)
+func validateStage(opts MigrationOptions, role pathRole) error {
+	if opts.Stage == "" && (len(opts.Params) > 0 || opts.ForceStage) {
+		return fmt.Errorf("--param and --force-stage require --stage")
 	}
+	if opts.Stage != "" && (role != pathsAreSources || opts.CSVRoot != "" || opts.Desired != "" ||
+		opts.Source.Kind == "csv" || opts.Source.Kind == "artifact") {
+		return fmt.Errorf("--stage selects a project deployment stage when planning")
+	}
+	return nil
+}
+
+func stageParams(args []string) (map[string]string, error) {
+	params := make(map[string]string, len(args))
+	for _, arg := range args {
+		name, value, ok := strings.Cut(arg, "=")
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("--param requires name=value")
+		}
+		if _, exists := params[name]; exists {
+			return nil, fmt.Errorf("duplicate stage parameter %q", name)
+		}
+		params[name] = value
+	}
+	return params, nil
 }
 
 func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workflow.RunResult, error) {
 	return withHistory(func(store *history.Store) (workflow.RunResult, error) {
 		return operation.Run(ctx, operation.Options{Run: opts.Run, Parent: opts.Parent, Kind: history.KindMigration, Target: opts.DSN, Name: "Migration " + mode, Store: store}, func(ctx context.Context, record *history.Record, t *task.Task) (result workflow.RunResult, returnErr error) {
-			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables,
-				Routines: opts.Routines, AllowDrops: opts.AllowDrops, ScriptPhase: scripts.Phase(opts.ScriptPhase)}
-			if opts.OIPAContext != "" {
-				var deployment oipa.Deployment
-				if err := workflow.Decode([]byte(opts.OIPAContext), &deployment); err != nil {
-					return workflow.RunResult{}, fmt.Errorf("decode --oipa-context: %w", err)
-				}
-				plan.OIPADeploy = &deployment
+			params, err := stageParams(opts.Params)
+			if err != nil {
+				return workflow.RunResult{}, err
 			}
+			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables,
+				Routines: opts.Routines, AllowDrops: opts.AllowDrops, Stage: opts.Stage, Params: params, ForceStage: opts.ForceStage}
 			filters, err := migrationLayerFilters(opts)
 			if err != nil {
 				return workflow.RunResult{}, err

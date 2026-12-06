@@ -49,7 +49,7 @@ func reviewScriptPlan(data []byte, file *scriptplan.PlanFile, warnings []string,
 		if err := result.addSchemaArtifact(*file.Bundle.Schema); err != nil {
 			return PlanResult{}, err
 		}
-		if file.Bundle.Phase != "" {
+		if file.Bundle.Stage != nil {
 			result.Acks = engine.Acknowledgements(*file.Bundle.Schema)
 		}
 	}
