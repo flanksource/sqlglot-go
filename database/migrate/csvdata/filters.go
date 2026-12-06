@@ -46,7 +46,7 @@ func compileLayers(layers map[string]layer, filters map[string]string) (map[stri
 			current.match = append(current.match, pattern)
 		}
 		if cfg.DefaultFilter == "" {
-			cfg.DefaultFilter = "none"
+			cfg.DefaultFilter = "*"
 		}
 		current.selected, err = filterValues(current.values, cfg.DefaultFilter)
 		if err != nil {

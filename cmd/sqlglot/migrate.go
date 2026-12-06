@@ -62,6 +62,7 @@ type MigrationOptions struct {
 	Source          workflow.Source   `json:"source" flag:"-"`
 	ArtifactContent json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
 	project         *workflow.Project
+	csvProjectDir   string
 	autoApprove     bool
 }
 
@@ -257,10 +258,17 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 	if role != pathsAreSources && len(opts.Paths) > 1 {
 		return opts, fmt.Errorf("expected one plan file, got %d paths", len(opts.Paths))
 	}
+	if role != pathsAreSources && len(opts.Paths) == 1 {
+		data, err := os.ReadFile(opts.Paths[0])
+		if err != nil {
+			return opts, err
+		}
+		opts.ArtifactContent = data
+	}
 	if err := loadCLIMigrationProject(&opts, role); err != nil || opts.project != nil {
 		return opts, err
 	}
-	if role == pathsAreSources && len(opts.Paths) > 0 {
+	if role == pathsAreSources && len(opts.Paths) > 0 && opts.CSVRoot == "" {
 		files, err := readBundleSources(opts.Paths, os.Stderr)
 		if err != nil {
 			return opts, err
@@ -275,22 +283,6 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 		opts.Source = workflow.Source{Kind: "hcl", Content: string(data)}
 		if json.Valid(data) {
 			opts.Source.Kind = "snapshot"
-		}
-	}
-	if role != pathsAreSources && len(opts.Paths) == 1 {
-		data, err := os.ReadFile(opts.Paths[0])
-		if err != nil {
-			return opts, err
-		}
-		opts.ArtifactContent = data
-		if role == pathIsApplyPlanFile && opts.CSVRoot != "" {
-			plan, err := workflow.Review(data, opts.Driver, opts.Schema)
-			if err != nil {
-				return opts, err
-			}
-			if plan.CSVPlan == nil {
-				return opts, fmt.Errorf("--csv-root requires a reviewed CSV plan")
-			}
 		}
 	}
 	return opts, nil
@@ -337,7 +329,16 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 			}
 			plan.CSV = csvdata.Options{Filters: filters, Phase: opts.CSVPhase}
 			if opts.CSVRoot != "" {
-				root, err := os.OpenRoot(opts.CSVRoot)
+				openRoot := os.OpenRoot
+				if opts.csvProjectDir != "" {
+					projectRoot, err := os.OpenRoot(opts.csvProjectDir)
+					if err != nil {
+						return workflow.RunResult{}, err
+					}
+					defer func() { returnErr = errors.Join(returnErr, projectRoot.Close()) }()
+					openRoot = projectRoot.OpenRoot
+				}
+				root, err := openRoot(filepath.FromSlash(opts.CSVRoot))
 				if err != nil {
 					return workflow.RunResult{}, err
 				}

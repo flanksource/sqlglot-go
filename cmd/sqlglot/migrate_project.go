@@ -126,6 +126,17 @@ func explicitMigrationDirectory(opts MigrationOptions) (string, error) {
 func loadCLIMigrationProject(opts *MigrationOptions, role pathRole) error {
 	var project *localMigrationProject
 	var err error
+	var csvPlan bool
+	if role == pathIsApplyPlanFile && len(opts.ArtifactContent) != 0 {
+		csvPlan, err = workflow.IsCSVPlan(opts.ArtifactContent)
+		if err != nil {
+			return err
+		}
+		if opts.CSVRoot != "" && !csvPlan {
+			return fmt.Errorf("--csv-root requires a reviewed CSV plan")
+		}
+	}
+	needsCSVRoot := csvPlan && opts.CSVRoot == ""
 	var explicit string
 	if role == pathsAreSources {
 		explicit, err = explicitMigrationDirectory(*opts)
@@ -141,7 +152,7 @@ func loadCLIMigrationProject(opts *MigrationOptions, role pathRole) error {
 	}
 	implicit := role == pathsAreSources && explicit == "" && opts.Desired == "" && opts.CSVRoot == "" && len(opts.Paths) == 0
 	mapped := project != nil || implicit
-	if project == nil && (implicit || opts.Target != "") {
+	if project == nil && (implicit || opts.Target != "" || needsCSVRoot) {
 		cwd, err := os.Getwd()
 		if err != nil {
 			return err
@@ -154,10 +165,28 @@ func loadCLIMigrationProject(opts *MigrationOptions, role pathRole) error {
 	if err := project.resolveAlias(opts); err != nil {
 		return err
 	}
-	if project != nil && mapped {
-		opts.project, err = project.sources()
+	if needsCSVRoot && (project == nil || project.config.CSVRoot == "") {
+		return fmt.Errorf("applying a CSV plan requires --csv-root or csvRoot in %s", workflow.ProjectConfigName)
 	}
-	return err
+	if project == nil {
+		return nil
+	}
+	return project.configureCLISources(opts, mapped, needsCSVRoot)
+}
+
+func (project *localMigrationProject) configureCLISources(opts *MigrationOptions, mapped, needsCSVRoot bool) error {
+	selectsCSV := mapped && opts.Bundle == "" && opts.Stage == "" &&
+		(len(project.config.Mappings) == 0 || len(project.config.Stages) > 0 || opts.CSVPhase != "" || len(opts.Layer) > 0)
+	if project.config.CSVRoot != "" && (needsCSVRoot || selectsCSV) {
+		opts.CSVRoot, opts.csvProjectDir = project.config.CSVRoot, project.dir
+		return nil
+	}
+	if mapped {
+		var err error
+		opts.project, err = project.sources()
+		return err
+	}
+	return nil
 }
 
 func loadHTTPMigrationProject(opts *MigrationOptions, role pathRole, request *http.Request) error {

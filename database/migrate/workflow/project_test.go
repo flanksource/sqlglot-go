@@ -27,6 +27,16 @@ stages:
 	Expect(cfg.Stages).To(HaveKey("finish-release"))
 })
 
+var _ = DescribeTable("rejects a CSV root outside the project",
+	func(root string) {
+		_, err := ParseProjectConfig(fmt.Appendf(nil, "version: 1\ncsvRoot: %q\n", root))
+		Expect(err).To(MatchError(ContainSubstring("csvRoot must be a project-relative directory")))
+	},
+	Entry("absolute", "/data"),
+	Entry("parent traversal", "../data"),
+	Entry("Windows drive", `C:\data`),
+)
+
 var _ = It("loads the deployment example's metadata as parameterized project SQL", func() {
 	project, err := LoadProject(os.DirFS("../../../examples/oipa-deployment"))
 	Expect(err).NotTo(HaveOccurred())

@@ -43,6 +43,12 @@ type planFile struct {
 	schema *engine.Artifact
 }
 
+// IsCSVPlan identifies a saved plan that needs its original CSV sources to apply.
+func IsCSVPlan(data []byte) (bool, error) {
+	pf, err := readPlanFile(data)
+	return pf.csv != nil, err
+}
+
 func readPlanFile(data []byte) (planFile, error) {
 	pf := planFile{original: data}
 	if err := json.Unmarshal(data, &pf.envelope); err != nil {

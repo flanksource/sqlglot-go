@@ -70,7 +70,10 @@ layers:
 		Expect(run("apply", apply...)).To(MatchError(ContainSubstring("row state changed")))
 		_, err = db.ExecContext(ctx, "UPDATE dbo.AsCode SET Label=N'remove' WHERE ID=2")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(run("apply", apply...)).To(Succeed())
+		GinkgoT().Chdir(directory)
+		Expect(os.WriteFile(".sqlglot-go.yaml", []byte("version: 1\ncsvRoot: .\n"), 0600)).To(Succeed())
+		configuredArgs := []string{"--dsn", dsn}
+		Expect(run("apply", slices.Concat(configuredArgs, selection, []string{planFile, "--ack", plan.Acknowledgements()[0]})...)).To(Succeed())
 		var after string
 		Expect(db.QueryRowContext(ctx, "SELECT Label FROM dbo.AsCode WHERE ID=1").Scan(&after)).To(Succeed())
 		Expect(after).To(Equal("regional"))
@@ -78,7 +81,7 @@ layers:
 		Expect(db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dbo.AsCode").Scan(&remaining)).To(Succeed())
 		Expect(remaining).To(Equal(1))
 		secondPlan := filepath.Join(GinkgoT().TempDir(), "second.json")
-		Expect(run("plan", slices.Concat(args, selection, []string{"--out", secondPlan})...)).To(Succeed())
+		Expect(run("plan", slices.Concat(configuredArgs, selection, []string{"--out", secondPlan})...)).To(Succeed())
 		second, err := os.ReadFile(secondPlan)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(json.Unmarshal(second, &plan)).To(Succeed())
@@ -89,25 +92,41 @@ layers:
 })
 
 var _ = Describe("one-shot CSV deployment through the CLI", func() {
-	It("applies the selected phase and acknowledges its deletes with -y", func(ctx SpecContext) {
+	It("applies every layer and phase with -y when no filter is given", func(ctx SpecContext) {
 		dsn := sqlservertest.DisposableDSN(ctx)
 		db, err := sql.Open("sqlserver", dsn)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(db.Close)
-		_, err = db.ExecContext(ctx, `CREATE TABLE dbo.ItemLabel (ID int NOT NULL PRIMARY KEY, Label nvarchar(100));
+		_, err = db.ExecContext(ctx, `CREATE TABLE dbo.ItemType (ID int NOT NULL PRIMARY KEY, Label nvarchar(100));
+CREATE TABLE dbo.ItemLabel (ID int NOT NULL PRIMARY KEY, Label nvarchar(100), TypeID int REFERENCES dbo.ItemType(ID));
 INSERT INTO dbo.ItemLabel (ID, Label) VALUES (1, N'old');`)
 		Expect(err).NotTo(HaveOccurred())
 
 		dir := GinkgoT().TempDir()
 		GinkgoT().Chdir(dir)
-		Expect(os.WriteFile("labels.csv", []byte("ID,Label,$delete\n1,,true\n2,Pencil,false\n"), 0600)).To(Succeed())
-		Expect(os.WriteFile("labels.csv.yaml", []byte("version: 1\ntable: dbo.ItemLabel\nphase: post-rules\n"), 0600)).To(Succeed())
-		Expect(runCSVMigrationCLI(ctx, "apply", "-y", "--dsn", dsn, "--csv-root", dir, "--csv-phase", "post-rules")).To(Succeed())
+		Expect(os.Mkdir("data", 0700)).To(Succeed())
+		config := fmt.Appendf(nil, "version: 1\ncsvRoot: data\nconnections: {dev: %q}\nmappings: [{match: 'schema.hcl'}]\nstages: {prepare: {schema: true}}\n", dsn)
+		Expect(os.WriteFile(".sqlglot-go.yaml", config, 0600)).To(Succeed())
+		Expect(os.WriteFile("schema.hcl", []byte(localProjectSchema), 0600)).To(Succeed())
+		mapping := `version: 1
+layers:
+  region: {values: [east, west], match: ['**/*_${value}.csv']}
+tables:
+  dbo.ItemType: {sources: ['types_east.csv'], phase: pre-rules}
+  dbo.ItemLabel: {sources: ['labels_west.csv'], phase: post-rules}
+`
+		Expect(os.WriteFile("data/AS.csv.yaml", []byte(mapping), 0600)).To(Succeed())
+		Expect(os.WriteFile("data/types_east.csv", []byte("ID,Label\n7,Stationery\n"), 0600)).To(Succeed())
+		Expect(os.WriteFile("data/labels_west.csv", []byte("ID,Label,TypeID,$delete\n1,,,true\n2,Pencil,7,false\n"), 0600)).To(Succeed())
+		Expect(runCSVMigrationCLI(ctx, "apply", "-y", "--target", "dev")).To(Succeed())
 		Expect(defaultPlanPath).NotTo(BeAnExistingFile())
 
 		var labels string
 		Expect(db.QueryRowContext(ctx, "SELECT STRING_AGG(Label, ',') FROM dbo.ItemLabel").Scan(&labels)).To(Succeed())
 		Expect(labels).To(Equal("Pencil"))
+		var types string
+		Expect(db.QueryRowContext(ctx, "SELECT STRING_AGG(Label, ',') FROM dbo.ItemType").Scan(&types)).To(Succeed())
+		Expect(types).To(Equal("Stationery"))
 	})
 })
 

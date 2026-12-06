@@ -139,9 +139,24 @@ For a pipeline, run `sqlglot migrate apply -y --target dev --stage prepare-relea
 
 ## SQL Server CSV imports
 
+Set `csvRoot` in `.sqlglot-go.yaml` to locate CSV files relative to the project configuration.
+
+```yaml
+version: 1
+connections:
+  dev: 'connection://inventory-dev'
+csvRoot: data
+```
+
+```sh
+sqlglot migrate apply -y --target dev
+```
+
+In a project with named stages, this command selects CSV and `--stage NAME` selects the SQL and HCL for that stage. A project with SQL or HCL mappings and no named stages uses those mappings by default. Use `--csv-phase` or `--layer` to select CSV there. `--csv-root` overrides the configured directory. Applying a saved CSV plan can also use `csvRoot`.
+
 ### Map CSV files with YAML
 
-Place `AS.csv.yaml` at the root passed to `--csv-root`. This example maps `ItemLabel.csv`, `ItemLabel_ZA.csv`, and overlays such as `overrides/qa/ItemLabel_ZA.csv` to the existing `dbo.ItemLabel` table. Use UTF-8 CSV with a header such as `ID~Label` and data rows such as `1~Notebook`.
+Place `AS.csv.yaml` at the CSV root. This example maps `ItemLabel.csv`, `ItemLabel_ZA.csv`, and overlays such as `overrides/qa/ItemLabel_ZA.csv` to the existing `dbo.ItemLabel` table. Use UTF-8 CSV with a header such as `ID~Label` and data rows such as `1~Notebook`.
 
 ```yaml
 version: 1
@@ -171,7 +186,7 @@ tables:
 
 ### Layer and phase selection
 
-Use repeatable `--layer NAME=FILTER` with a name declared under `layers`. Each `match` pattern captures `${value}` from a relative path. `values` lists permitted tags, `valuePattern` constrains their spelling, and `defaultFilter` defaults to `none`. A file must pass every layer. `none` selects untagged files, `*` selects all values, and `!value` excludes a value. Commas combine selections in a layer. For the same key, an overlay supersedes a row when it matches all of that row's tags and adds at least one more. Duplicate rows with identical tags or competing overlays without a single most specific row fail planning.
+Use repeatable `--layer NAME=FILTER` with a name declared under `layers`. Each `match` pattern captures `${value}` from a relative path. `values` lists permitted tags and `valuePattern` constrains their spelling. With neither a CLI filter nor a configured `defaultFilter`, a layer includes every value and untagged files. A file must pass every layer. `none` selects untagged files, `*` selects all values, and `!value` excludes a value. Commas combine selections in a layer. For the same key, an overlay supersedes a row when it matches all of that row's tags and adds at least one more. Duplicate rows with identical tags or competing overlays without a single most specific row fail planning.
 
 `--csv-phase pre-rules` or `--csv-phase post-rules` selects CSV tables assigned to that phase in YAML. A table's selected files must agree on `phase`, which defaults to `pre-rules`. Omit the flag to include both phases. Apply runs `pre-rules` first, then `post-rules`, and commits each phase separately. To run rule deployment between them, plan and apply each phase separately around your rule deployment step. Pass the same phase to `apply` that you used for `plan`.
 
