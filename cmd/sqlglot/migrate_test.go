@@ -65,6 +65,16 @@ var _ = Describe("migration command help", func() {
 })
 
 var _ = Describe("CSV migration CLI flags", func() {
+	It("opens the reviewed plan file when applying with a CSV root", func() {
+		directory := GinkgoT().TempDir()
+		plan := filepath.Join(directory, "missing-plan.json")
+		root := newRootCommand(strings.NewReader(""))
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"migrate", "apply", "--csv-root", directory, plan})
+		Expect(root.Execute()).To(MatchError(ContainSubstring(plan)))
+	})
+
 	DescribeTable("validates layer flags before opening the target", func(flags []string, message string) {
 		root := newRootCommand(strings.NewReader(""))
 		root.SetOut(&bytes.Buffer{})

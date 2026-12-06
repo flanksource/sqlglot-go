@@ -72,6 +72,13 @@ func (p PlanOutput) Pretty() api.Text {
 	if p.ScriptPlan != nil {
 		return p.ScriptPlan.Pretty()
 	}
+	if p.CSVPlan != nil {
+		out := clicky.Text("CSV plan for "+p.CSVPlan.Database+" ("+p.CSVPlan.Phase+")", "font-bold")
+		for _, ack := range p.Acks {
+			out = out.NewLine().Append("  ! Review and pass --ack "+ack, "text-red-600")
+		}
+		return out
+	}
 	out := clicky.Text("Plan for "+p.Dialect+" schema "+p.Schema, "font-bold")
 	destructive := 0
 	for _, step := range p.Steps {
@@ -142,7 +149,7 @@ func newMigrationPlanCommand() *cobra.Command {
 func newMigrationApplyCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "migrate"}
 	cmd := clicky.AddNamedCommandWithContext("apply", parent, MigrationOptions{}, func(ctx context.Context, opts MigrationOptions) (ApplyOutput, error) {
-		opts, err := migrationInput(ctx, opts, pathIsPlanFile)
+		opts, err := migrationInput(ctx, opts, pathIsApplyPlanFile)
 		if err != nil {
 			return ApplyOutput{}, err
 		}
@@ -183,8 +190,10 @@ type pathRole int
 const (
 	// pathsAreSources: migrate plan's SQL and HCL files and directories.
 	pathsAreSources pathRole = iota
-	// pathIsPlanFile: the one plan file migrate apply and review read.
+	// pathIsPlanFile: review reads only the plan file.
 	pathIsPlanFile
+	// pathIsApplyPlanFile: apply can also reopen the reviewed CSV source root.
+	pathIsApplyPlanFile
 )
 
 func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (MigrationOptions, error) {
@@ -213,13 +222,13 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 	if sources > 1 {
 		return opts, fmt.Errorf("select exactly one migration source: source paths, --bundle, --desired or --csv-root")
 	}
-	if role == pathIsPlanFile && (opts.Bundle != "" || opts.Desired != "" || opts.CSVRoot != "") {
+	if role != pathsAreSources && (opts.Bundle != "" || opts.Desired != "" || (opts.CSVRoot != "" && role != pathIsApplyPlanFile)) {
 		return opts, fmt.Errorf("apply and review read their sources from the plan file; pass only the plan file")
 	}
-	if role == pathIsPlanFile && len(opts.Labels) > 0 {
+	if role != pathsAreSources && len(opts.Labels) > 0 {
 		return opts, fmt.Errorf("--label selects sources when planning; a plan file already holds its selection")
 	}
-	if role == pathIsPlanFile && len(opts.Paths) > 1 {
+	if role != pathsAreSources && len(opts.Paths) > 1 {
 		return opts, fmt.Errorf("expected one plan file, got %d paths", len(opts.Paths))
 	}
 	if err := loadCLIMigrationProject(&opts, role); err != nil || opts.project != nil {
@@ -242,12 +251,21 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 			opts.Source.Kind = "snapshot"
 		}
 	}
-	if role == pathIsPlanFile && len(opts.Paths) == 1 {
+	if role != pathsAreSources && len(opts.Paths) == 1 {
 		data, err := os.ReadFile(opts.Paths[0])
 		if err != nil {
 			return opts, err
 		}
 		opts.ArtifactContent = data
+		if role == pathIsApplyPlanFile && opts.CSVRoot != "" {
+			plan, err := workflow.Review(data, opts.Driver, opts.Schema)
+			if err != nil {
+				return opts, err
+			}
+			if plan.CSVPlan == nil {
+				return opts, fmt.Errorf("--csv-root requires a reviewed CSV plan")
+			}
+		}
 	}
 	return opts, nil
 }
