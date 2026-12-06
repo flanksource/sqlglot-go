@@ -22,6 +22,12 @@ func prepare(ctx context.Context, opts Options) (Options, error) {
 	if err := validateSchema(opts.Schema); err != nil {
 		return Options{}, err
 	}
+	if opts.Phase != "" && opts.Phase != scripts.Pre && opts.Phase != scripts.Post {
+		return Options{}, fmt.Errorf("invalid script phase %q", opts.Phase)
+	}
+	if opts.Phase == scripts.Post && opts.Schema != nil {
+		return Options{}, fmt.Errorf("post-deployment plans cannot reconcile schema")
+	}
 	encoded, err := json.Marshal(struct {
 		Scripts   []scripts.Script
 		Functions []Function
@@ -131,8 +137,8 @@ func plan(ctx context.Context, q queryer, opts Options) (PlanFile, error) {
 	}
 	file := PlanFile{Kind: PlanFileKind, Version: PlanFileVersion, Ledger: target.states, Absorbed: opts.absorbed,
 		Target: PlanTarget{Server: target.server, Database: target.database, Scope: opts.Scope},
-		Bundle: PlanBundle{Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema}}
-	built, err := scripts.Build(scripts.PlanOptions{Target: file.Target.String(), Scripts: opts.Scripts, Recorded: target.states,
+		Bundle: PlanBundle{Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema, Phase: opts.Phase, OIPAHistory: opts.OIPAHistory}}
+	built, err := scripts.Build(scripts.PlanOptions{Target: file.Target.String(), Phase: opts.Phase, Scripts: opts.Scripts, Recorded: target.states,
 		Observations: target.observations, Modules: target.modules, SchemaWrites: schemaWrites(opts.Schema),
 		Reads: target.reads, UntrackedReads: target.untracked, Answers: target.answers})
 	if err != nil {
@@ -208,6 +214,11 @@ func observeTarget(ctx context.Context, q queryer, opts Options) (observedTarget
 	}
 	if t.states, err = readStates(ctx, q, opts.ledger()); err != nil {
 		return t, err
+	}
+	if opts.OIPAHistory {
+		if err := observeOIPAHistory(ctx, q, opts.Scripts, t.states); err != nil {
+			return t, err
+		}
 	}
 	t.observations = map[string]map[string]scripts.Observation{}
 	t.warnings = map[string][]string{}

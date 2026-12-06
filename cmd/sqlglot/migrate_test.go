@@ -115,6 +115,16 @@ var _ = Describe("CSV migration CLI flags", func() {
 	})
 })
 
+var _ = Describe("SQL Server deployment phase flags", func() {
+	It("rejects an invalid script phase before connecting", func() {
+		root := newRootCommand(strings.NewReader(""))
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"migrate", "plan", "--script-phase", "during"})
+		Expect(root.Execute()).To(MatchError(ContainSubstring(`invalid script phase "during"`)))
+	})
+})
+
 var _ = Describe("migration filesystem confinement", func() {
 	const desired = "schema \"public\" {}\ntable \"items\" {\n schema = schema.public\n column \"id\" { type = integer }\n}"
 	var dir, dbPath string

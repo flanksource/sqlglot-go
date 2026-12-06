@@ -11,6 +11,7 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -20,6 +21,18 @@ import (
 // the target's schema not in the source is dropped, and each drop must be
 // acknowledged to apply. A bundle plans in declared scope unless AllowDrops.
 func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
+	if opts.OIPADeploy != nil && opts.ScriptPhase == "" {
+		return PlanResult{}, fmt.Errorf("OIPA deployment context requires a script phase")
+	}
+	if opts.ScriptPhase != "" {
+		if opts.Dialect != "sqlserver" || opts.CSV.Files != nil || opts.Source.Kind == "csv" ||
+			(opts.Bundle == nil && opts.Project == nil && opts.Source.Kind != "bundle") {
+			return PlanResult{}, fmt.Errorf("script phases require a SQL Server migration bundle")
+		}
+		if opts.ScriptPhase == scripts.Post && (len(opts.Variables) > 0 || opts.AllowDrops) {
+			return PlanResult{}, fmt.Errorf("HCL variables and allow-drops belong to the pre-deployment plan")
+		}
+	}
 	if len(opts.Labels) > 0 && opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil {
 		return PlanResult{}, fmt.Errorf("label selectors require %s", ProjectConfigName)
 	}
@@ -131,6 +144,14 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if err != nil {
 		return PlanResult{}, err
 	}
+	if opts.OIPADeploy != nil {
+		if project == nil {
+			return PlanResult{}, fmt.Errorf("OIPA deployment requires mappings in %s", ProjectConfigName)
+		}
+		if len(project.unmappedDeployment) > 0 {
+			return PlanResult{}, fmt.Errorf("unmapped OIPA deployment SQL: %s", strings.Join(project.unmappedDeployment, ", "))
+		}
+	}
 	var options []bundle.Option
 	var sources []ProjectSource
 	if project != nil {
@@ -146,6 +167,12 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 		return PlanResult{}, err
 	}
 	options = append(options, bundle.WithVariables(variables), bundle.WithReviewedPlan())
+	if opts.ScriptPhase != "" {
+		options = append(options, bundle.WithScriptPhase(opts.ScriptPhase))
+	}
+	if opts.OIPADeploy != nil {
+		options = append(options, bundle.WithOIPADeployment(*opts.OIPADeploy))
+	}
 	if opts.Schema != "main" {
 		options = append(options, bundle.WithSchema(opts.Schema))
 	}

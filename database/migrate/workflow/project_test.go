@@ -11,6 +11,24 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+var _ = It("reports OIPA SQL bodies outside the project mapping before planning", func() {
+	project, err := LoadProject(fstest.MapFS{
+		ProjectConfigName: {Data: []byte(`version: 1
+mappings:
+  - match: 'scripts/{PreDeployment_*,PostDeployment_*}/data.xml'
+    transform: '{"sql": read("SQLData.xml")}'
+ignore:
+  - 'scripts/PostDeployment_ignored/data.xml'
+`)},
+		"scripts/PreDeployment_mapped/data.xml":       {Data: []byte("<root/>")},
+		"scripts/PreDeployment_mapped/SQLData.xml":    {Data: []byte("SELECT 1;")},
+		"scripts/PostDeployment_ignored/SQLData.xml":  {Data: []byte("SELECT 2;")},
+		"scripts/PostDeployment_unmapped/SQLData.xml": {Data: []byte("SELECT 3;")},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(project.unmappedDeployment).To(Equal([]string{"scripts/PostDeployment_unmapped/SQLData.xml"}))
+})
+
 var _ = Describe("migration project source mapping", func() {
 	It("infers direct and transformed kinds, merges labels and ignores matching sources", func() {
 		project, err := LoadProject(fstest.MapFS{

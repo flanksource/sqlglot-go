@@ -157,6 +157,9 @@ func pending(script Script, opts PlanOptions, current map[string]Pending) Pendin
 	if script.Always {
 		item.Reasons = append(item.Reasons, "always")
 	}
+	if old.Outcome == LegacyPostDeployment && !script.Always {
+		item.Reasons = nil
+	}
 	if script.NoStatements {
 		item.Reasons = nil
 	}

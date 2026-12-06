@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
+	"github.com/flanksource/sqlglot-go/database/migrate/oipa"
+	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	scriptplan "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
@@ -30,11 +32,13 @@ type Options struct {
 	Project *Project
 	// Labels select the project sources to plan (see Project.Select); they replace
 	// the select of .sqlglot-go.yaml.
-	Labels     []string
-	Variables  []string
-	Routines   string
-	AllowDrops bool
-	CSV        csvdata.Options
+	Labels      []string
+	Variables   []string
+	Routines    string
+	AllowDrops  bool
+	CSV         csvdata.Options
+	ScriptPhase scripts.Phase
+	OIPADeploy  *oipa.Deployment
 }
 
 // Step is one statement of the plan, in execution order.

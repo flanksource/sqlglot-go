@@ -17,6 +17,10 @@ const (
 // legacyVersion is the content-only ledger that recorded no inputs.
 const legacyVersion = 1
 
+// LegacyPostDeployment is an exact match in the OIPA deployment history.
+// The original execution did not record native SQLGlot observations.
+const LegacyPostDeployment = "legacy-post-deployment"
+
 type Dependency struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`

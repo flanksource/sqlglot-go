@@ -24,10 +24,11 @@ const ProjectConfigName = ".sqlglot-go.yaml"
 // selectors keep; all holds every mapped file so an explicit Select replaces
 // the config's default selection instead of narrowing it.
 type Project struct {
-	all       []ProjectFile
-	files     []ProjectFile
-	ignored   int
-	selectors []string
+	all                []ProjectFile
+	files              []ProjectFile
+	ignored            int
+	selectors          []string
+	unmappedDeployment []string
 }
 
 type ProjectSource struct {
@@ -200,6 +201,7 @@ func (cfg ProjectConfig) Load(fsys fs.FS) (*Project, error) {
 func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
 	project := &Project{}
 	ids, paths := map[string]string{}, map[string]string{}
+	var deploymentBodies []string
 	err := fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
@@ -212,6 +214,9 @@ func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
 		}
 		if entry.IsDir() {
 			return nil
+		}
+		if deploymentBody(name) && !cfg.ignored(name) && !cfg.ignored(path.Join(path.Dir(name), "data.xml")) {
+			deploymentBodies = append(deploymentBodies, name)
 		}
 		if cfg.ignored(name) {
 			if cfg.matches(name) {
@@ -244,10 +249,30 @@ func (cfg ProjectConfig) mapFiles(fsys fs.FS) (*Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ProjectConfigName, err)
 	}
+	project.unmappedDeployment = uncoveredBodies(deploymentBodies, project.all)
 	if len(project.all) == 0 {
 		return nil, fmt.Errorf("%s selects no migration sources", ProjectConfigName)
 	}
 	return project, nil
+}
+
+func deploymentBody(name string) bool {
+	root, rest, ok := strings.Cut(name, "/")
+	folder, file, nested := strings.Cut(rest, "/")
+	return ok && nested && root == "scripts" && strings.EqualFold(file, "SQLData.xml") &&
+		(strings.HasPrefix(folder, "Pre") || strings.HasPrefix(folder, "Post"))
+}
+
+func uncoveredBodies(paths []string, files []ProjectFile) []string {
+	covered := map[string]bool{}
+	for _, file := range files {
+		if file.Kind == SQLContent {
+			for _, input := range file.Inputs {
+				covered[input] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(paths, func(name string) bool { return covered[name] })
 }
 
 // Files lists the selected sources in path order. The result is a copy.
@@ -310,7 +335,7 @@ func (project *Project) withSelectors(selectors []string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	selected := &Project{all: project.all, ignored: project.ignored, selectors: selectors}
+	selected := &Project{all: project.all, ignored: project.ignored, selectors: selectors, unmappedDeployment: project.unmappedDeployment}
 	for _, file := range project.all {
 		if parsed.keep(file.Labels) {
 			selected.files = append(selected.files, file)
@@ -336,8 +361,8 @@ func (project *Project) requireSources() error {
 type labelSelectors map[string]*keySelectors
 
 type keySelectors struct {
-	patterns []string
-	includes bool
+	patterns      []string
+	requiresLabel bool
 }
 
 // parseLabelSelectors reads "key=pattern" includes and "!key=pattern"
@@ -347,11 +372,15 @@ func parseLabelSelectors(entries []string) (labelSelectors, error) {
 	parsed := labelSelectors{}
 	for _, entry := range entries {
 		exclude := strings.HasPrefix(entry, "!")
-		key, pattern, ok := strings.Cut(strings.TrimPrefix(entry, "!"), "=")
+		optional := strings.HasPrefix(entry, "?")
+		key, pattern, ok := strings.Cut(entry, "=")
+		if exclude || optional {
+			key = key[1:]
+		}
 		key, pattern = strings.TrimSpace(key), strings.TrimSpace(pattern)
 		switch {
-		case !ok || key == "" || pattern == "":
-			return nil, fmt.Errorf("invalid label selector %q: expected key=pattern or !key=pattern", entry)
+		case !ok || key == "" || pattern == "" || strings.HasPrefix(key, "!") || strings.HasPrefix(key, "?"):
+			return nil, fmt.Errorf("invalid label selector %q: expected key=pattern, !key=pattern or ?key=pattern", entry)
 		case strings.ContainsAny(pattern, ",%") || strings.Contains(strings.Trim(pattern, "*"), "*"):
 			return nil, fmt.Errorf("invalid label selector %q: a pattern is one value, optionally starting or ending with *", entry)
 		}
@@ -362,8 +391,8 @@ func parseLabelSelectors(entries []string) (labelSelectors, error) {
 		}
 		if exclude {
 			pattern = "!" + pattern
-		} else {
-			current.includes = true
+		} else if !optional {
+			current.requiresLabel = true
 		}
 		current.patterns = append(current.patterns, pattern)
 	}
@@ -372,13 +401,13 @@ func parseLabelSelectors(entries []string) (labelSelectors, error) {
 
 // keep reports whether labels satisfy every key's selectors: none of the
 // key's values matches an exclude and, when the key has includes, one value
-// matches an include. A source without the key fails includes and passes
-// excludes.
+// matches an include. A source without the key fails required inclusions
+// and passes exclusions and optional inclusions.
 func (selectors labelSelectors) keep(labels map[string][]string) bool {
 	for key, selector := range selectors {
 		values := labels[key]
 		if len(values) == 0 {
-			if selector.includes {
+			if selector.requiresLabel {
 				return false
 			}
 			continue

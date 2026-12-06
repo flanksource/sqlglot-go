@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	scriptplan "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
 // scriptPlanOf reads the SQL Server plan file data holds, bare or in a bundle
@@ -47,6 +48,9 @@ func reviewScriptPlan(data []byte, file *scriptplan.PlanFile, warnings []string,
 	if file.Bundle.Schema != nil {
 		if err := result.addSchemaArtifact(*file.Bundle.Schema); err != nil {
 			return PlanResult{}, err
+		}
+		if file.Bundle.Phase != "" {
+			result.Acks = engine.Acknowledgements(*file.Bundle.Schema)
 		}
 	}
 	return result, result.complete()

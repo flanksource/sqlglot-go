@@ -4,7 +4,9 @@ A single directory source or `--bundle DIR` reads `.sqlglot-go.yaml` at its root
 
 Source paths are files and directories whose content decides how they are read: a file that parses as an HCL body is schema, a file whose first statement past comments is SQL is a script, and `.sql` / `.hcl` names are taken at their word. A directory contributes every such file under it (hidden entries skipped), named relative to it, and lists on stderr the files it skips because they hold neither. A file argument that holds neither is an error. A script found under another extension is named by its kind, so `PostDeployment_Seed/SQLData.xml` plans as the script `PostDeployment_Seed/SQLData.sql`.
 
-`--label SELECTOR` (repeatable) plans only the project sources whose labels match, and replaces the `select` list of `.sqlglot-go.yaml` entirely. `key=pattern` keeps sources with a matching value, `!key=pattern` drops sources with one, and a pattern may start or end with `*`. Entries for one key are alternatives for includes, and every exclude applies. A source with no value for a key passes excludes and fails includes. It fails when nothing is selected, or when there is no project configuration.
+`--label SELECTOR` (repeatable) replaces the `select` list of `.sqlglot-go.yaml`. Use `key=pattern` to require a matching value, `!key=pattern` to exclude one, or `?key=pattern` to keep sources with a matching or absent label. Patterns may start or end with `*`. Includes for one key are alternatives, and every exclude applies. Planning fails when nothing is selected or the project configuration is missing.
+
+For SQL Server, `--script-phase pre` plans pre scripts and HCL, and `--script-phase post` plans post scripts. The resulting plan file carries the phase through apply.
 
 ```sh
 sqlglot migrate plan --dsn connection://inventory --bundle ./db

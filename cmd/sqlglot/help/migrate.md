@@ -117,6 +117,18 @@ A SQL Server bundle with scripts plans as one plan file under `scriptPlan`: its 
 
 PostgreSQL phased SQL scripts and `role` or `permission` declarations produce advisory previews. `migrate apply` requires an executable schema, CSV or script plan.
 
+For SQL Server deployments with an application step between pre and post, plan and apply `--script-phase pre` first. It runs pre scripts, then reconciles the declared HCL schema. Run the application deployment and plan `--script-phase post` against the resulting database. The post plan runs only post scripts and requires their pre-deployment prerequisites to be current. Both phases share the same ledger. Review and acknowledge destructive HCL changes with `--ack`.
+
+```sh
+sqlglot migrate plan --dsn connection://inventory --bundle ./db --script-phase pre --out pre.json
+sqlglot migrate apply --dsn connection://inventory pre.json
+# Deploy the application.
+sqlglot migrate plan --dsn connection://inventory --bundle ./db --script-phase post --out post.json
+sqlglot migrate apply --dsn connection://inventory post.json
+```
+
+For an OIPA project, pass `--oipa-context` when planning both phases. The JSON object supplies the database environment label, country ordinal (empty for a shared environment), full Git revision, and optional `forcePost`. SQLGlot records the context in `dbo.AsEnv` during pre-deployment, uses the OIPA ledger, and recognizes unchanged post scripts recorded by the previous deployer. Use selectors such as `!scope=vendor` and `?country=MW` to keep shared sources and exclude other countries.
+
 ## SQL Server CSV imports
 
 ### Map CSV files with YAML

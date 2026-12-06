@@ -53,6 +53,9 @@ func Apply(ctx context.Context, db *sql.DB, file PlanFile, options ...ApplyOptio
 	if err != nil {
 		return result, err
 	}
+	if err := file.ValidateAcknowledgements(cfg.acknowledgements); err != nil {
+		return result, err
+	}
 	s, err := open(ctx, opts)
 	if err != nil {
 		return result, err
@@ -68,6 +71,14 @@ func Apply(ctx context.Context, db *sql.DB, file PlanFile, options ...ApplyOptio
 
 func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Result, error) {
 	result := Result{Outcome: "failed", Applied: []string{}}
+	for _, item := range file.Actions {
+		if len(item.Blocked) > 0 {
+			result.Blocked = append(result.Blocked, item.Script.ID)
+			if file.Bundle.Phase != "" {
+				return result, fmt.Errorf("%s deployment script %s is blocked: %s", file.Bundle.Phase, item.Script.ID, strings.Join(item.Blocked, "; "))
+			}
+		}
+	}
 	if err := cfg.report(ProgressCheck, "", func() error { return s.verify(ctx, file) }); err != nil {
 		return result, err
 	}
@@ -75,11 +86,6 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 		return result, err
 	}
 	run := applyRun{s: s, file: file, cfg: cfg, stale: map[string]bool{}, recorded: map[string]string{}, unmet: map[string]bool{}, values: map[string]*string{}}
-	for _, item := range file.Actions {
-		if len(item.Blocked) > 0 {
-			result.Blocked = append(result.Blocked, item.Script.ID)
-		}
-	}
 	if len(file.Selected()) > 0 {
 		if err := ensureStore(ctx, s.conn); err != nil {
 			return result, err

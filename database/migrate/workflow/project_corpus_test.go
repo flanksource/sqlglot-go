@@ -22,6 +22,7 @@ var _ = It("maps the OIPA v2 checkout without changing SQL payload hashes", func
 	project, err := LoadProject(fsys)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(project).NotTo(BeNil())
+	AddReportEntry("unmapped deployment SQL", project.unmappedDeployment)
 	descriptors, err := fs.Glob(fsys, "scripts/*/data.xml")
 	Expect(err).NotTo(HaveOccurred())
 	want := map[string]string{}

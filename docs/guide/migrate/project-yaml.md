@@ -50,6 +50,8 @@ Use one YAML document. Unknown keys fail validation. At least one mapping or con
 
 Without a source argument, `migrate plan` searches the working directory first and the Git root second. `migrate plan DIR` and `migrate plan --bundle DIR` look for the file in `DIR`. An explicit `--desired` or `--csv-root` selects its own source, and can use `--target` for the database.
 
+SQL Server can plan pre scripts and HCL together with `--script-phase pre`. After applying that plan and deploying the application, plan the post scripts with `--script-phase post`. An explicit `--label '?country=MW'` includes sources without a country label and sources labelled `MW`. Pair it with `--label '!scope=vendor'` when vendor schema belongs to a separate review.
+
 ## Mapping fields
 
 | Field | Type | Rule |

@@ -62,6 +62,8 @@ var _ = Describe("project label selection", func() {
 		Entry("an exclude of an absent key passes the source lacking it", []string{"!country=ZW"}, "a.sql", "c.sql", "t.hcl", "v.hcl"),
 		Entry("an exclude beats an include of the same key", []string{"scope=tenant", "!scope=vendor"}, "a.sql", "t.hcl"),
 		Entry("values match case-insensitively", []string{"scope=Tenant"}, "a.sql", "m.sql", "t.hcl"),
+		Entry("keeps shared sources and the selected country, including multi-country scripts",
+			[]string{"?country=MW"}, "c.sql", "m.sql", "t.hcl", "v.hcl"),
 	)
 
 	DescribeTable("rejects an invalid selector naming the entry", func(entry string) {

@@ -18,6 +18,8 @@ import (
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
+	"github.com/flanksource/sqlglot-go/database/migrate/oipa"
+	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
 	"github.com/flanksource/sqlglot-go/database/operation"
 	dbtarget "github.com/flanksource/sqlglot-go/database/target"
@@ -47,12 +49,14 @@ type MigrationOptions struct {
 	Layer           []string          `json:"layer,omitempty" flag:"layer" split:"false" help:"Filter a CSV layer as NAME=FILTER (repeatable)"`
 	LayerFilters    map[string]string `json:"layerFilters,omitempty" flag:"-"`
 	CSVPhase        string            `json:"csvPhase,omitempty" flag:"csv-phase" help:"Select pre-rules or post-rules CSV tables (both by default)"`
+	ScriptPhase     string            `json:"scriptPhase,omitempty" flag:"script-phase" help:"Plan pre scripts and schema, or post scripts (SQL Server)"`
+	OIPAContext     string            `json:"oipaContext,omitempty" flag:"oipa-context" help:"OIPA deployment context as JSON with environment, country and revision"`
 	Desired         string            `json:"desired,omitempty" flag:"desired" help:"Desired HCL or snapshot JSON file (CLI only)"`
 	Output          string            `json:"out,omitempty" flag:"out" help:"Plan file to write (CLI only, default .sqlglot-go/plan.json)"`
 	Paths           []string          `json:"paths,omitempty" args:"true" split:"false" help:"Plan sources: SQL or HCL files and directories, each file detected by its content (plan); the plan file (apply, review). CLI only"`
 	Acks            []string          `json:"ack,omitempty" flag:"ack" split:"false" help:"Acknowledged destructive change IDs, as listed in the plan's acks"`
 	LockTimeout     string            `json:"lock-timeout,omitempty" flag:"lock-timeout" default:"5s" help:"Maximum migration lock wait"`
-	Labels          []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select project sources by label as key=pattern or !key=pattern (repeatable, replaces the project select)"`
+	Labels          []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select by label as key=pattern, !key=pattern or ?key=pattern (allows an absent label). Replaces project select"`
 	Variables       []string          `json:"var,omitempty" flag:"var" split:"false" help:"Bundle variable as name=HCL-literal"`
 	Routines        string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
 	AllowDrops      bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Include omitted objects as removals in a bundle"`
@@ -70,7 +74,11 @@ type PlanOutput struct{ workflow.PlanResult }
 // file renders it, any other artifact as its steps.
 func (p PlanOutput) Pretty() api.Text {
 	if p.ScriptPlan != nil {
-		return p.ScriptPlan.Pretty()
+		out := p.ScriptPlan.Pretty()
+		for _, ack := range p.Acks {
+			out = out.NewLine().Append("  ! Review and pass --ack "+ack, "text-red-600")
+		}
+		return out
 	}
 	if p.CSVPlan != nil {
 		out := clicky.Text("CSV plan for "+p.CSVPlan.Database+" ("+p.CSVPlan.Phase+")", "font-bold")
@@ -201,6 +209,9 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 		if err := decodeRequest(request, &opts); err != nil {
 			return opts, err
 		}
+		if err := validateScriptPhase(opts, role); err != nil {
+			return opts, entity.NewStatusError(http.StatusBadRequest, "invalid_input", err.Error())
+		}
 		if opts.Bundle != "" || opts.CSVRoot != "" || opts.Desired != "" || len(opts.Paths) > 0 || opts.Output != "" || opts.ConnectionsDir != "" {
 			return opts, entity.NewStatusError(http.StatusBadRequest, "invalid_input", "HTTP requests require uploaded content, not server paths")
 		}
@@ -208,6 +219,9 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 			return opts, entity.NewStatusError(http.StatusBadRequest, "invalid_input", "select either --dsn or --target")
 		}
 		err := loadHTTPMigrationProject(&opts, role, request)
+		return opts, err
+	}
+	if err := validateScriptPhase(opts, role); err != nil {
 		return opts, err
 	}
 	if opts.DSN != "" && opts.Target != "" {
@@ -270,10 +284,35 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 	return opts, nil
 }
 
+func validateScriptPhase(opts MigrationOptions, role pathRole) error {
+	switch scripts.Phase(opts.ScriptPhase) {
+	case "":
+		if opts.OIPAContext != "" {
+			return fmt.Errorf("--oipa-context requires --script-phase")
+		}
+		return nil
+	case scripts.Pre, scripts.Post:
+		if role != pathsAreSources || opts.CSVRoot != "" || opts.Desired != "" || opts.Source.Kind == "csv" || opts.Source.Kind == "artifact" {
+			return fmt.Errorf("--script-phase selects a SQL Server bundle stage when planning")
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid script phase %q: expected pre or post", opts.ScriptPhase)
+	}
+}
+
 func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workflow.RunResult, error) {
 	return withHistory(func(store *history.Store) (workflow.RunResult, error) {
 		return operation.Run(ctx, operation.Options{Run: opts.Run, Parent: opts.Parent, Kind: history.KindMigration, Target: opts.DSN, Name: "Migration " + mode, Store: store}, func(ctx context.Context, record *history.Record, t *task.Task) (result workflow.RunResult, returnErr error) {
-			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables, Routines: opts.Routines, AllowDrops: opts.AllowDrops}
+			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables,
+				Routines: opts.Routines, AllowDrops: opts.AllowDrops, ScriptPhase: scripts.Phase(opts.ScriptPhase)}
+			if opts.OIPAContext != "" {
+				var deployment oipa.Deployment
+				if err := workflow.Decode([]byte(opts.OIPAContext), &deployment); err != nil {
+					return workflow.RunResult{}, fmt.Errorf("decode --oipa-context: %w", err)
+				}
+				plan.OIPADeploy = &deployment
+			}
 			filters, err := migrationLayerFilters(opts)
 			if err != nil {
 				return workflow.RunResult{}, err

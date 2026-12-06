@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/flanksource/sqlglot-go/database/migrate/oipa"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 )
@@ -29,7 +31,27 @@ func refuseScriptPolicy(cfg options, dialect string) error {
 
 func scriptOptions(db *sql.DB, bundle sqlServerBundle, cfg options) (backend.Options, error) {
 	items := bundle.scripts
-	opts := backend.Options{DB: db, Scope: migrationScope(sqlServerSchema, cfg.name), Scripts: items}
+	opts := backend.Options{DB: db, Scope: migrationScope(sqlServerSchema, cfg.name), Scripts: items, Phase: cfg.scriptPhase}
+	if cfg.oipaDeploy != nil {
+		context, err := cfg.oipaDeploy.Script()
+		if err != nil {
+			return opts, err
+		}
+		for i, item := range items {
+			if legacyOIPAGuard(item.SQL) {
+				return opts, fmt.Errorf("%s uses a Java dataset guard; convert it to a native SQL migration before deploying it", item.Path)
+			}
+			if item.Phase == scripts.Pre {
+				context.DependsOn = append(context.DependsOn, item.ID)
+				items[i].Always = true
+			} else if cfg.oipaDeploy.ForcePost {
+				items[i].Always = true
+			}
+		}
+		opts.Scope, opts.OIPAHistory = oipa.LedgerScope, true
+		items = append(items, context)
+		opts.Scripts = items
+	}
 	if cfg.scriptPolicy == nil {
 		return opts, nil
 	}
@@ -52,4 +74,24 @@ func scriptOptions(db *sql.DB, bundle sqlServerBundle, cfg options) (backend.Opt
 		}
 	}
 	return opts, nil
+}
+
+func legacyOIPAGuard(sql string) bool {
+	for {
+		sql = strings.TrimSpace(strings.TrimPrefix(sql, "\ufeff"))
+		if strings.HasPrefix(sql, "--") {
+			_, sql, _ = strings.Cut(sql, "\n")
+			continue
+		}
+		content, ok := strings.CutPrefix(sql, "/*")
+		if !ok {
+			return false
+		}
+		comment, rest, _ := strings.Cut(content, "*/")
+		comment = strings.TrimSpace(comment)
+		if strings.HasPrefix(comment, "if:") || strings.HasPrefix(comment, "applies:") {
+			return true
+		}
+		sql = rest
+	}
 }

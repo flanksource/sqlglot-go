@@ -36,9 +36,11 @@ func (t PlanTarget) String() string { return t.Server + "/" + t.Database + "/" +
 // the prepared scripts with their SQL and effects, the registered functions
 // and the declared-schema step, a reviewed engine artifact.
 type PlanBundle struct {
-	Scripts   []scripts.Script `json:"scripts"`
-	Functions []Function       `json:"functions,omitempty"`
-	Schema    *engine.Artifact `json:"schema,omitempty"`
+	Scripts     []scripts.Script `json:"scripts"`
+	Functions   []Function       `json:"functions,omitempty"`
+	Schema      *engine.Artifact `json:"schema,omitempty"`
+	Phase       scripts.Phase    `json:"phase,omitempty"`
+	OIPAHistory bool             `json:"oipaHistory,omitempty"`
 }
 
 // PlanFile is a self-contained, terraform-style plan: what the target looked
@@ -126,6 +128,19 @@ func (p PlanFile) Verify() error {
 	}
 	if p.Hash == "" || hash != p.Hash {
 		return fmt.Errorf("plan file integrity check failed: hash %q does not match its content", p.Hash)
+	}
+	return nil
+}
+
+func (p PlanFile) ValidateAcknowledgements(acks []string) error {
+	if p.Bundle.Phase == "" {
+		return nil
+	}
+	if p.Bundle.Schema != nil {
+		return engine.ValidateAcknowledgements(*p.Bundle.Schema, acks)
+	}
+	if len(acks) != 0 {
+		return fmt.Errorf("this deployment phase has no schema changes to acknowledge")
 	}
 	return nil
 }
