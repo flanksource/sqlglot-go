@@ -85,6 +85,33 @@ var _ = Describe("Change requirements", func() {
 		Expect(requires(set)[id("add", "index", "orders", "idx_note")]).To(Equal([]string{id("add", "column", "orders", "note")}))
 	})
 
+	It("makes a new foreign key require the unique index or primary key that gives its referenced columns their key", func() {
+		connections := table("connections", "id", "org_id")
+		connectionID, _ := connections.Column("id")
+		orgID, _ := connections.Column("org_id")
+		unique := schema.NewUniqueIndex("connections_org_id_id_key").AddColumns(orgID, connectionID)
+		plain := schema.NewIndex("connections_org_id").AddColumns(orgID)
+		primary := schema.NewPrimaryKey(connectionID)
+		repos := table("repos", "org_id")
+		repoOrg, _ := repos.Column("org_id")
+		connectionColumn := schema.NewIntColumn("connection_id", "int")
+		byOrg := schema.NewForeignKey("repos_org_connection_fkey").SetTable(repos).AddColumns(repoOrg, connectionColumn).SetRefTable(connections).AddRefColumns(connectionID, orgID)
+		byID := schema.NewForeignKey("repos_connection_id_fkey").SetTable(repos).AddColumns(connectionColumn).SetRefTable(connections).AddRefColumns(connectionID)
+		diff := []schema.Change{
+			&schema.ModifyTable{T: connections, Changes: []schema.Change{&schema.AddIndex{I: unique}, &schema.AddIndex{I: plain}, &schema.AddPrimaryKey{P: primary}}},
+			&schema.ModifyTable{T: repos, Changes: []schema.Change{&schema.AddColumn{C: connectionColumn}, &schema.AddForeignKey{F: byOrg}, &schema.AddForeignKey{F: byID}}},
+		}
+		set, err := changeset.Describe(diff, dialect)
+		Expect(err).NotTo(HaveOccurred())
+		edges := requires(set)
+		Expect(edges[id("add", "foreign-key", "repos", "repos_org_connection_fkey")]).To(Equal([]string{
+			id("add", "column", "repos", "connection_id"), id("add", "index", "connections", "connections_org_id_id_key"),
+		}), "the unique index over the same columns, in any order, but not the plain index")
+		Expect(edges[id("add", "foreign-key", "repos", "repos_connection_id_fkey")]).To(Equal([]string{
+			id("add", "column", "repos", "connection_id"), id("add", "primary-key", "connections", ""),
+		}))
+	})
+
 	It("makes a change that rebuilds its table require every sibling, but not the other way round", func() {
 		orders := table("orders", "id", "legacy")
 		legacy, _ := orders.Column("legacy")
