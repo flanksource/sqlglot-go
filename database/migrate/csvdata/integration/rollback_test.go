@@ -71,7 +71,7 @@ layers:
   country: {values: [MW], match: ['**/*.${value}.csv']}
 tables:
   dbo.CsvOptional:
-    sources: [data.csv, 'data.*.csv']
+    sources: [data.csv, data-extra.csv, 'data.*.csv']
     delete: snapshot-if-base
     snapshotFiles: [data.csv]
 `)},
@@ -87,10 +87,10 @@ tables:
 		snapshot, err := csvdata.Plan(ctx, db, options)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(snapshot.Tables).To(ConsistOf(MatchFieldsForCounts(0, 0, 0, 1, 2)))
-		files["data.unexpected.csv"] = &fstest.MapFile{Data: []byte("ID\n4\n")}
+		files["data-extra.csv"] = &fstest.MapFile{Data: []byte("ID\n4\n")}
 		_, err = csvdata.Plan(ctx, db, options)
 		Expect(err).To(MatchError(ContainSubstring("exactly the declared base files")))
-		delete(files, "data.unexpected.csv")
+		delete(files, "data-extra.csv")
 		delete(files, "data.MW.csv")
 		files["data.csv"] = &fstest.MapFile{Data: []byte("ID\n")}
 		_, err = csvdata.Plan(ctx, db, options)

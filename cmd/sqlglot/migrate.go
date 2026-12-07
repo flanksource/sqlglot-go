@@ -16,6 +16,7 @@ import (
 	"github.com/flanksource/clicky/entity"
 	"github.com/flanksource/clicky/rpc"
 	"github.com/flanksource/clicky/task"
+	"github.com/flanksource/sqlglot-go/cmd/sqlglot/internal/csvsource"
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
@@ -346,7 +347,7 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 					return workflow.RunResult{}, err
 				}
 				defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
-				plan.CSV.Files = csvdata.Directory(root)
+				plan.CSV.Files = csvsource.Directory(root)
 			} else if opts.Source.Kind != "csv" && (len(filters) != 0 || opts.CSVPhase != "") {
 				return workflow.RunResult{}, fmt.Errorf("layer filters and phase require a CSV migration source")
 			}
