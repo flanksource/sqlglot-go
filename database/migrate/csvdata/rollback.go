@@ -87,7 +87,7 @@ func applyTable(ctx context.Context, conn *sql.Conn, expected tableWork) (reject
 	if err != nil {
 		return nil, err
 	}
-	if err := work.inspect(ctx, tx); err != nil {
+	if err := work.stageForReview(ctx, tx); err != nil {
 		return nil, err
 	}
 	if work.plan != expected.plan {
@@ -97,12 +97,15 @@ func applyTable(ctx context.Context, conn *sql.Conn, expected tableWork) (reject
 		if !work.hasChanges(deleting) {
 			continue
 		}
-		if err := work.execute(ctx, tx, deleting); err != nil {
+		if err := work.executeStaged(ctx, tx, deleting); err != nil {
 			if ctx.Err() == nil && isTableRejection(err) {
 				return err, nil
 			}
 			return nil, err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, "DROP TABLE "+staging); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("CSV commit for %s could not be confirmed: %w", work.meta.Name, err)

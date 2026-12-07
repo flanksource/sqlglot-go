@@ -46,3 +46,27 @@ var _ = Describe("CSV rollback options", func() {
 		Entry("requires phase rollback for interleaved writes and deletes", TablePlan{Table: "dbo.Parent", Inserts: 1, SnapshotDeletes: 1}, TablePlan{Table: "dbo.Child", Inserts: 1, SnapshotDeletes: 1}, nil),
 	)
 })
+
+var _ = Describe("CSV snapshot selection", func() {
+	const base = "labels.csv"
+	var declared = []string{base}
+	var baseline = File{Path: base, Table: "dbo.Labels"}
+	var overlay = File{Path: "labels.MW.csv", Table: baseline.Table, Tags: map[string]string{"country": "MW"}}
+	var unexpected = File{Path: "extra.csv", Table: baseline.Table}
+
+	DescribeTable("requires the complete base for omission deletes", func(policy string, files []File, expectSnapshot, expectError bool) {
+		selected, err := snapshotSelected(files, declared, policy)
+		if expectError {
+			Expect(err).To(MatchError(ContainSubstring("exactly the declared base files")))
+		} else {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(selected).To(Equal(expectSnapshot))
+	},
+		Entry("optional base with an overlay", "snapshot-if-base", []File{baseline, overlay}, true, false),
+		Entry("optional overlay alone", "snapshot-if-base", []File{overlay}, false, false),
+		Entry("optional base with an unexpected file", "snapshot-if-base", []File{baseline, unexpected}, false, true),
+		Entry("strict overlay alone", "snapshot", []File{overlay}, false, true),
+		Entry("explicit regardless of input", "explicit", []File{baseline, overlay}, false, false),
+	)
+})

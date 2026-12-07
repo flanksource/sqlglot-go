@@ -47,7 +47,7 @@ INSERT INTO dbo.CsvDependent VALUES (2);`)
 		Expect(err).NotTo(HaveOccurred())
 		applied, err := csvdata.Apply(ctx, db, request)
 		Expect(err).To(MatchError(ContainSubstring("dbo.CsvBlocked: CSV delete rejected")))
-		Expect(applied).To(HaveLen(committed))
+		Expect(applied).To(HaveLen(committed), "apply error was %v", err)
 		if committed != 0 {
 			Expect(err.Error()).To(ContainSubstring("dbo.CsvIndependent"))
 			Expect(applied[0].Table).To(Equal("dbo.CsvIndependent"))
