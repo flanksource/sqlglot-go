@@ -35,6 +35,8 @@ type tableWork struct {
 	changes   []change
 	snapshot  bool
 	hasUpsert bool
+	files     []File
+	baseFiles []string
 }
 
 func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, snapshotFiles []string) (tableWork, error) {
@@ -42,7 +44,7 @@ func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, sn
 	if err != nil {
 		return tableWork{}, err
 	}
-	work := tableWork{meta: meta, plan: TablePlan{Table: meta.Name, Phase: files[0].settings.Phase}, snapshot: files[0].settings.Delete == "snapshot"}
+	work := tableWork{meta: meta, plan: TablePlan{Table: meta.Name, Phase: files[0].settings.Phase}, files: files, baseFiles: snapshotFiles}
 	columns := make(map[string]column, len(meta.Columns))
 	for _, column := range meta.Columns {
 		fold := strings.ToLower(column.Name)
@@ -55,16 +57,20 @@ func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, sn
 	if err != nil {
 		return work, err
 	}
-	if work.snapshot {
-		if err := checkSnapshot(files, snapshotFiles); err != nil {
-			return work, err
-		}
+	policy := files[0].settings.Delete
+	work.snapshot, err = snapshotSelected(files, snapshotFiles, policy)
+	if err != nil {
+		return work, err
 	}
 	fieldSet := map[string]bool{}
 	for _, file := range files {
 		key, err := resolveKey(columns, file.settings.Key)
-		if err != nil || !slices.Equal(key, work.key) || file.settings.Phase != work.plan.Phase || (file.settings.Delete == "snapshot") != work.snapshot {
+		if err != nil || !slices.Equal(key, work.key) || file.settings.Phase != work.plan.Phase ||
+			((snapshotPolicy(file.settings.Delete) || snapshotPolicy(policy)) && file.settings.Delete != policy) {
 			return work, fmt.Errorf("%s: conflicting key, phase or snapshot settings", file.Path)
+		}
+		if work.snapshot && policy == "snapshot-if-base" {
+			file.settings.Delete = "disabled"
 		}
 		records, err := fileRecords(file, columns, work.key, fieldSet)
 		if err != nil {
@@ -108,20 +114,30 @@ func resolveKey(columns map[string]column, configured []string) ([]string, error
 	return key, nil
 }
 
-func checkSnapshot(files []File, expected []string) error {
+func snapshotPolicy(policy string) bool {
+	return policy == "snapshot" || policy == "snapshot-if-base"
+}
+
+func snapshotSelected(files []File, expected []string, policy string) (bool, error) {
+	if !snapshotPolicy(policy) {
+		return false, nil
+	}
 	var base []string
 	for _, file := range files {
 		if file.untagged() {
 			base = append(base, file.Path)
 		}
 	}
+	if len(base) == 0 && policy == "snapshot-if-base" {
+		return false, nil
+	}
 	slices.Sort(base)
 	required := slices.Clone(expected)
 	slices.Sort(required)
 	if !slices.Equal(base, required) {
-		return fmt.Errorf("%s: snapshot requires exactly the declared base files", files[0].Table)
+		return false, fmt.Errorf("%s: snapshot requires exactly the declared base files", files[0].Table)
 	}
-	return nil
+	return true, nil
 }
 
 func fileRecords(file File, columns map[string]column, key []string, fields map[string]bool) ([]inputRow, error) {

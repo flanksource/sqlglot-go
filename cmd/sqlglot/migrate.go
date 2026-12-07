@@ -83,6 +83,9 @@ func (p PlanOutput) Pretty() api.Text {
 	}
 	if p.CSVPlan != nil {
 		out := clicky.Text("CSV plan for "+p.CSVPlan.Database+" ("+p.CSVPlan.Phase+")", "font-bold")
+		if p.CSVPlan.RollbackOptions != nil {
+			out = out.NewLine().Append("  Rollback scope " + p.CSVPlan.RollbackOptions.Scope)
+		}
 		for _, ack := range p.Acks {
 			out = out.NewLine().Append("  ! Review and pass --ack "+ack, "text-red-600")
 		}
@@ -343,7 +346,7 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 					return workflow.RunResult{}, err
 				}
 				defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
-				plan.CSV.Files = root.FS()
+				plan.CSV.Files = csvdata.Directory(root)
 			} else if opts.Source.Kind != "csv" && (len(filters) != 0 || opts.CSVPhase != "") {
 				return workflow.RunResult{}, fmt.Errorf("layer filters and phase require a CSV migration source")
 			}

@@ -5,7 +5,9 @@ description: Reference for AS.csv.yaml, per-file sidecars, row keys, value decod
 
 # CSV mapping YAML reference
 
-CSV migrations target existing SQL Server tables. Pass a directory to `--csv-root`. Put the optional `AS.csv.yaml` at its root and file-specific settings in `NAME.csv.yaml` beside `NAME.csv`. Each YAML file uses a single document with `version: 1`. Unknown keys, nested root configs, symbolic links, and sidecars without a corresponding CSV fail validation. Paths below are relative to the CSV root and use `/`.
+CSV migrations target existing SQL Server tables. Pass a directory to `--csv-root`. Put the optional `AS.csv.yaml` at its root and file-specific settings in `NAME.csv.yaml` beside `NAME.csv`. Each YAML file uses a single document with `version: 1`. The loader validates these mappings before reading CSV data. Unknown keys, nested root configs, and sidecars without a corresponding CSV fail validation. Paths below are relative to the CSV root and use `/`.
+
+In a Git checkout, discovery includes tracked and unignored files. A CSV or YAML file can be a symbolic link to a regular file within its Git checkout, or within the CSV root when there is no checkout. Discovery walks real directories and treats directory links as individual entries.
 
 ## Root config and routing
 
@@ -47,12 +49,13 @@ In this example `ItemLabel.csv`, `ItemLabel_ZA.csv`, and `overrides/qa/ItemLabel
 | Root field | Meaning |
 | --- | --- |
 | `version` | Required integer `1`. |
+| `rollbackOptions.scope` | `phase` by default. Set `table` to use one transaction per table. |
 | `defaults` | Shared [file settings](#file-settings), plus `schema` and `tablePattern` for inferred routing. |
 | `defaults.schema` | Schema for inferred tables. Defaults to the selected target schema, normally `dbo`. |
 | `defaults.tablePattern` | Optional Go regular expression matching the entire root-relative CSV path. It must contain exactly one named capture, `(?P<table>...)`. The captured identifier becomes the table name. |
 | `tables` | Map keyed by qualified table name, such as `dbo.ItemLabel`. Each entry can set file options, `sources`, and `snapshotFiles`. |
 | `tables.<schema.table>.sources` | List of explicit source paths or globs. `**` can match nested directories. A match in more than one table is an error. |
-| `tables.<schema.table>.snapshotFiles` | Exact untagged base CSV paths for `delete: snapshot`. Required for that mode and valid only with it. Globs are rejected. |
+| `tables.<schema.table>.snapshotFiles` | Exact untagged base CSV paths for `delete: snapshot` and `delete: snapshot-if-base`. Both modes require these paths. Globs are rejected. |
 | `layers` | Map of named [file selection layers](#layers-and-filters). |
 
 Explicit `sources` and a sidecar `table` can route the same file when they agree. The regex is used when neither gives a target. Unmapped CSV paths appear in the review's `unmatched` list. A sidecar can omit `table` if the root config already routes its CSV to a table.
@@ -74,7 +77,7 @@ delimiter: ','
 | `delimiter` | `,` | A single CSV separator character, for example `~`, `;`, or `"\t"`. |
 | `ignoreColumns` | Empty list | Header names to ignore, matched case-insensitively. Key columns and `$delete` must remain usable. |
 | `phase` | `pre-rules` | `pre-rules` or `post-rules`. All selected files for one table must agree. |
-| `delete` | `explicit` | `disabled`, `explicit`, or `snapshot`. Set `snapshot` only on a table. |
+| `delete` | `explicit` | `disabled`, `explicit`, `snapshot`, or `snapshot-if-base`. Set snapshot policies only on a table. |
 | `values` | See below | Rules for unquoted blank and NULL values, with optional column overrides. |
 
 The CSV must be UTF-8. A UTF-8 byte-order mark is accepted. The first record is a header. Headers are trimmed and matched without case. Repeated, empty, unknown, or unwritable column names fail validation unless the column is explicitly ignored where allowed. Files for a table must share its ordered key, phase, and snapshot mode. A data row may omit a field by omitting that column from the file's header. The SQL Server target handles conversion to the destination types. Use `0x`-prefixed hex for binary values, a 36-character UUID for `uniqueidentifier`, and `0`, `1`, `true`, or `false` for `bit`.
@@ -110,9 +113,12 @@ For the example above, `--layer 'country=none,ZA' --layer 'env=none,qa'` include
 | `disabled` | A `$delete` value of `true` is an error. |
 | `explicit` | `$delete=true` deletes the exact key. Blank or `false` means apply the row normally. |
 | `snapshot` | Deletes existing keys absent from the effective selected data. Set at table scope, declare the exact untagged `snapshotFiles`, and include at least one effective insert or update row. |
+| `snapshot-if-base` | Uses snapshot deletion when the exact `snapshotFiles` are selected. Rejects `$delete=true` while snapshot deletion is active. If only tagged files are selected, applies explicit deletes and preserves omitted keys. A partial or unexpected base selection fails planning. |
 
 Plan against the intended target, then review selected files, unmatched paths, row counts, and any `explicitDeletes` or `snapshotDeletes`. For each table with planned deletes, pass one `--ack 'csv-delete:<schema.table>:<count>:<deleteHash>'`, using the sum of the two reviewed delete counts and the table's `deleteHash`.
 
-`--csv-phase` selects one phase on both plan and apply. Without the flag, apply commits `pre-rules` first and `post-rules` second. Plan and apply each phase separately to deploy rules between them. Reuse `--csv-root`, all `--layer` filters, and `--csv-phase` at apply time. Changed inputs or target rows require a new plan.
+`--csv-phase` selects one phase on both plan and apply. Without the flag, apply runs `pre-rules` before `post-rules`. Plan and apply each phase separately to deploy rules between them. Reuse `--csv-root`, all `--layer` filters, and `--csv-phase` at apply time. Changed inputs or target rows require a new plan.
+
+The default `rollbackOptions.scope: phase` rolls back a phase if any write fails. The `table` scope keeps successful table transactions when SQL Server rejects another table's writes. It reports the partial failure, and a later phase waits for a fresh plan. Use `phase` when foreign-key dependencies require interleaving writes across tables. Review the scope and delete acknowledgements before applying either mode.
 
 For the complete plan–review–apply example, see [CSV data migrations](./csv).
