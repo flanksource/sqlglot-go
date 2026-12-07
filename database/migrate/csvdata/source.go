@@ -234,11 +234,11 @@ func (file csvFile) validate() error {
 }
 
 func (file csvFile) openLink(ctx context.Context, root fs.FS) (fs.File, error) {
-	disk, ok := root.(directory)
+	source, ok := root.(SourceFS)
 	if !ok {
 		return nil, fmt.Errorf("CSV source %s is a symbolic link without a disk root", file.name)
 	}
-	return disk.openLink(ctx, file.name)
+	return source.OpenLink(ctx, file.name)
 }
 
 func readMapping(ctx context.Context, root fs.FS, name string, mode fs.FileMode) (_ []byte, returnErr error) {

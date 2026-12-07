@@ -1,4 +1,5 @@
-package csvdata
+// Package csvsource adapts a CLI directory to a Git-aware CSV migration source.
+package csvsource
 
 import (
 	"context"
@@ -7,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/flanksource/commons-db/git"
 )
@@ -22,7 +22,7 @@ type directory struct {
 	root *os.Root
 }
 
-func (d directory) walk(ctx context.Context, visit fs.WalkDirFunc) error {
+func (d directory) WalkDir(ctx context.Context, visit fs.WalkDirFunc) error {
 	absolute, err := filepath.Abs(d.root.Name())
 	if err != nil {
 		return err
@@ -43,7 +43,7 @@ func (d directory) walk(ctx context.Context, visit fs.WalkDirFunc) error {
 	})
 }
 
-func (d directory) openLink(ctx context.Context, name string) (_ fs.File, returnErr error) {
+func (d directory) OpenLink(ctx context.Context, name string) (_ fs.File, returnErr error) {
 	absolute, err := filepath.Abs(d.root.Name())
 	if err != nil {
 		return nil, err
@@ -78,24 +78,4 @@ func (d directory) openLink(ctx context.Context, name string) (_ fs.File, return
 		return nil, fmt.Errorf("CSV source %s is not a regular file", name)
 	}
 	return root.Open(relative)
-}
-
-func discoverSources(ctx context.Context, root fs.FS) (map[string]fs.FileMode, error) {
-	files := make(map[string]fs.FileMode)
-	visit := func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.Name() == ".git" && entry.IsDir() {
-			return fs.SkipDir
-		}
-		if !entry.IsDir() && (IsConfigPath(name) || strings.HasSuffix(name, ".csv")) {
-			files[name] = entry.Type()
-		}
-		return nil
-	}
-	if disk, ok := root.(directory); ok {
-		return files, disk.walk(ctx, visit)
-	}
-	return files, fs.WalkDir(root, ".", visit)
 }
