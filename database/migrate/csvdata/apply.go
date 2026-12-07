@@ -32,7 +32,7 @@ type ApplyOptions struct {
 }
 
 func Plan(ctx context.Context, db *sql.DB, options Options) (_ Artifact, returnErr error) {
-	input, err := loadOptions(options)
+	input, err := loadOptions(ctx, options)
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -41,26 +41,39 @@ func Plan(ctx context.Context, db *sql.DB, options Options) (_ Artifact, returnE
 		return Artifact{}, err
 	}
 	defer rollback(tx, &returnErr)
-	artifact, _, err := inspect(ctx, tx, input, options)
+	artifact, works, err := inspect(ctx, tx, input, options)
 	if err != nil {
 		return Artifact{}, err
+	}
+	if artifact.tableRollback() {
+		for _, phase := range []string{"pre-rules", "post-rules"} {
+			var selected []tableWork
+			for _, work := range works {
+				if work.plan.Phase == phase {
+					selected = append(selected, work)
+				}
+			}
+			if _, err := tableApplyOrder(selected); err != nil {
+				return Artifact{}, err
+			}
+		}
 	}
 	return artifact, tx.Rollback()
 }
 
-func loadOptions(options Options) (Bundle, error) {
+func loadOptions(ctx context.Context, options Options) (Bundle, error) {
 	if options.Files == nil {
 		return Bundle{}, fmt.Errorf("CSV migrations require captured source files")
 	}
 	if options.Phase != "" && !contains([]string{"pre-rules", "post-rules"}, options.Phase) {
 		return Bundle{}, fmt.Errorf("unknown CSV phase %q", options.Phase)
 	}
-	return Load(options.Files, options.Schema, options.Filters)
+	return load(ctx, options.Files, options.Schema, options.Filters)
 }
 
 func inspect(ctx context.Context, tx *sql.Tx, input Bundle, options Options) (Artifact, []tableWork, error) {
 	artifact := Artifact{Kind: ArtifactKind, Version: 1, Schema: options.Schema, Phase: options.Phase, Source: input.Hash,
-		Unmatched: input.Unmatched, Filters: input.Filters, Files: []File{}, Tables: []TablePlan{}}
+		Unmatched: input.Unmatched, Filters: input.Filters, Files: []File{}, Tables: []TablePlan{}, RollbackOptions: input.rollbackOptions}
 	var target string
 	if err := tx.QueryRowContext(ctx, `SELECT DB_NAME(),CONCAT(CONVERT(nvarchar(128),SERVERPROPERTY('ServerName')),N'/',DB_ID(),N'/',d.create_date)
 FROM sys.databases d WHERE d.database_id=DB_ID()`).Scan(&artifact.Database, &target); err != nil {
@@ -93,13 +106,7 @@ FROM sys.databases d WHERE d.database_id=DB_ID()`).Scan(&artifact.Database, &tar
 			return artifact, nil, fmt.Errorf("%s: multiple routes target the same SQL Server table", name)
 		}
 		physicalTables[work.meta.Object] = true
-		if err := work.stage(ctx, tx); err != nil {
-			return artifact, nil, err
-		}
-		if err := work.observe(ctx, tx); err != nil {
-			return artifact, nil, err
-		}
-		if _, err := tx.ExecContext(ctx, "DROP TABLE "+staging); err != nil {
+		if err := work.inspect(ctx, tx); err != nil {
 			return artifact, nil, err
 		}
 		works = append(works, work)
@@ -107,6 +114,17 @@ FROM sys.databases d WHERE d.database_id=DB_ID()`).Scan(&artifact.Database, &tar
 	}
 	artifact.Hash = artifact.fingerprint()
 	return artifact, works, nil
+}
+
+func (w *tableWork) inspect(ctx context.Context, tx *sql.Tx) error {
+	if err := w.stage(ctx, tx); err != nil {
+		return err
+	}
+	if err := w.observe(ctx, tx); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DROP TABLE "+staging)
+	return err
 }
 
 func Apply(ctx context.Context, db *sql.DB, request ApplyOptions) ([]TablePlan, error) {
@@ -119,26 +137,33 @@ func Apply(ctx context.Context, db *sql.DB, request ApplyOptions) ([]TablePlan, 
 	if request.LockTimeout < 0 || request.LockTimeout > math.MaxInt32*time.Millisecond {
 		return nil, fmt.Errorf("invalid CSV lock timeout")
 	}
-	input, err := loadOptions(request.Options)
+	input, err := loadOptions(ctx, request.Options)
 	if err != nil {
 		return nil, err
 	}
 	if input.Hash != request.Artifact.Source || !reflect.DeepEqual(input.Filters, request.Artifact.Filters) {
 		return nil, fmt.Errorf("CSV inputs or filters changed; generate a fresh preview")
 	}
+	if !reflect.DeepEqual(input.rollbackOptions, request.Artifact.RollbackOptions) {
+		return nil, fmt.Errorf("CSV rollback options changed; generate a fresh preview")
+	}
 	var results []TablePlan
 	for _, phase := range []string{"pre-rules", "post-rules"} {
 		if request.Phase != "" && request.Phase != phase {
 			continue
 		}
+		if request.Artifact.tableRollback() {
+			committed, err := applyTables(ctx, db, request, input, phase)
+			results = append(results, committed...)
+			if err != nil {
+				return results, reportCSVFailure(results, err)
+			}
+			continue
+		}
 		if err := applyPhase(ctx, db, request, input, phase); err != nil {
 			return results, err
 		}
-		for _, table := range request.Artifact.Tables {
-			if table.Phase == phase {
-				results = append(results, table)
-			}
-		}
+		results = append(results, request.Artifact.tablesForPhase(phase)...)
 	}
 	return results, nil
 }
@@ -159,25 +184,27 @@ SELECT @status`, nativesql.LockResource, request.LockTimeout.Milliseconds()).Sca
 	if status < 0 {
 		return fmt.Errorf("CSV migration lock returned %d", status)
 	}
-	options := request.Options
-	options.Phase = phase
-	actual, works, err := inspect(ctx, tx, input, options)
+	works, err := inspectReviewedPhase(ctx, tx, request, input, phase)
 	if err != nil {
 		return err
-	}
-	expected := []TablePlan{}
-	for _, table := range request.Artifact.Tables {
-		if table.Phase == phase {
-			expected = append(expected, table)
-		}
-	}
-	if actual.Target != request.Artifact.Target || !slices.Equal(actual.Tables, expected) {
-		return fmt.Errorf("CSV target, schema, or row state changed in %s; generate a fresh preview", phase)
 	}
 	if err := executeWork(ctx, tx, works); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func inspectReviewedPhase(ctx context.Context, tx *sql.Tx, request ApplyOptions, input Bundle, phase string) ([]tableWork, error) {
+	options := request.Options
+	options.Phase = phase
+	actual, works, err := inspect(ctx, tx, input, options)
+	if err != nil {
+		return nil, err
+	}
+	if actual.Target != request.Artifact.Target || !slices.Equal(actual.Tables, request.Artifact.tablesForPhase(phase)) {
+		return nil, fmt.Errorf("CSV target, schema, or row state changed in %s; generate a fresh preview", phase)
+	}
+	return works, nil
 }
 
 func rollback(tx *sql.Tx, cause *error) {
@@ -216,40 +243,18 @@ func workOrder(works []tableWork, deletes bool) ([]tableWork, error) {
 			tables[w.meta.Name] = w
 		}
 	}
-	visiting, visited := map[string]bool{}, map[string]bool{}
-	var order []tableWork
-	var visit func(string) error
-	visit = func(name string) error {
-		if visited[name] {
-			return nil
-		}
-		if visiting[name] {
-			return fmt.Errorf("CSV foreign key cycle involving %s", name)
-		}
-		visiting[name] = true
-		work := tables[name]
+	dependencies := map[string][]string{}
+	for name, work := range tables {
 		for _, relation := range work.meta.Relations {
 			if !deletes && relation.Child == name && relation.Parent != name && tables[relation.Parent] != nil {
-				if err := visit(relation.Parent); err != nil {
-					return err
-				}
+				dependencies[name] = append(dependencies[name], relation.Parent)
 			}
 			if deletes && relation.Parent == name && relation.Child != name && tables[relation.Child] != nil {
-				if err := visit(relation.Child); err != nil {
-					return err
-				}
+				dependencies[name] = append(dependencies[name], relation.Child)
 			}
 		}
-		visiting[name], visited[name] = false, true
-		order = append(order, *work)
-		return nil
 	}
-	for _, name := range sortedKeys(tables) {
-		if err := visit(name); err != nil {
-			return nil, err
-		}
-	}
-	return order, nil
+	return orderByDependencies(tables, dependencies)
 }
 
 func (w tableWork) execute(ctx context.Context, tx *sql.Tx, deleting bool) error {
@@ -307,7 +312,7 @@ func (w tableWork) executeBatch(ctx context.Context, tx *sql.Tx, batch []change)
 	}
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("%s: CSV %s rejected by SQL Server: %s", w.meta.Name, first.action, databaseError(err))
+		return &tableWriteError{table: w.meta.Name, action: first.action, cause: err}
 	}
 	count, err := result.RowsAffected()
 	if err != nil || count != int64(len(batch)) {

@@ -2,6 +2,7 @@ package csvdata
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,11 @@ type sidecar struct {
 	Table    string `yaml:"table"`
 }
 
+type csvMapping struct {
+	sidecar
+	body []byte
+}
+
 type layer struct {
 	Values        []string `yaml:"values"`
 	Match         []string `yaml:"match"`
@@ -61,8 +67,9 @@ type config struct {
 		Schema       string `yaml:"schema"`
 		TablePattern string `yaml:"tablePattern"`
 	} `yaml:"defaults"`
-	Tables map[string]tableSettings `yaml:"tables"`
-	Layers map[string]layer         `yaml:"layers"`
+	Tables          map[string]tableSettings `yaml:"tables"`
+	Layers          map[string]layer         `yaml:"layers"`
+	RollbackOptions *RollbackOptions         `yaml:"rollbackOptions"`
 }
 
 type File struct {
@@ -76,11 +83,12 @@ type File struct {
 }
 
 type Bundle struct {
-	Files     []File
-	Unmatched []string
-	Filters   map[string][]string
-	Hash      string
-	snapshots map[string][]string
+	Files           []File
+	Unmatched       []string
+	Filters         map[string][]string
+	Hash            string
+	snapshots       map[string][]string
+	rollbackOptions *RollbackOptions
 }
 
 var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_@$#]*$`)
@@ -99,19 +107,33 @@ func loadYAML(body []byte, destination any) error {
 }
 
 func Load(root fs.FS, schema string, filters map[string]string) (Bundle, error) {
+	return load(context.Background(), root, schema, filters)
+}
+
+func load(ctx context.Context, root fs.FS, schema string, filters map[string]string) (Bundle, error) {
 	var cfg config
 	var result Bundle
-	global, err := fs.ReadFile(root, ConfigName)
-	if err == nil {
+	files, err := discoverSources(ctx, root)
+	if err != nil {
+		return result, err
+	}
+	var global []byte
+	if mode, exists := files[ConfigName]; exists {
+		global, err = readMapping(ctx, root, ConfigName, mode)
+		if err != nil {
+			return result, err
+		}
 		if err := loadYAML(global, &cfg); err != nil {
 			return result, fmt.Errorf("%s: %w", ConfigName, err)
 		}
 		if cfg.Version != 1 {
 			return result, fmt.Errorf("%s: expected version 1", ConfigName)
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return result, err
 	}
+	if err := cfg.RollbackOptions.validate(); err != nil {
+		return result, fmt.Errorf("%s: %w", ConfigName, err)
+	}
+	result.rollbackOptions = cfg.RollbackOptions
 	if cfg.Defaults.Schema != "" {
 		schema = cfg.Defaults.Schema
 	}
@@ -142,10 +164,10 @@ func Load(root fs.FS, schema string, filters map[string]string) (Bundle, error) 
 				return result, fmt.Errorf("%s: invalid source pattern %q", table, pattern)
 			}
 		}
-		if settings.Delete != "snapshot" && settings.SnapshotFiles != nil {
+		if !snapshotPolicy(settings.Delete) && settings.SnapshotFiles != nil {
 			return result, fmt.Errorf("%s: snapshotFiles requires snapshot deletion", table)
 		}
-		if settings.Delete == "snapshot" && len(settings.SnapshotFiles) == 0 {
+		if snapshotPolicy(settings.Delete) && len(settings.SnapshotFiles) == 0 {
 			return result, fmt.Errorf("%s: snapshot requires snapshotFiles", table)
 		}
 		for _, source := range settings.SnapshotFiles {
@@ -154,7 +176,7 @@ func Load(root fs.FS, schema string, filters map[string]string) (Bundle, error) 
 			}
 		}
 	}
-	if cfg.Defaults.Delete == "snapshot" {
+	if snapshotPolicy(cfg.Defaults.Delete) {
 		return result, fmt.Errorf("snapshot deletion requires a table declaration")
 	}
 	layers, err := compileLayers(cfg.Layers, filters)
@@ -170,42 +192,20 @@ func Load(root fs.FS, schema string, filters map[string]string) (Bundle, error) 
 		result.snapshots[table] = settings.SnapshotFiles
 	}
 	inputHashes := map[string]string{ConfigName: digest(global)}
-	var paths []string
-	err = fs.WalkDir(root, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if entry.Name() == ".git" {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if entry.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("CSV root contains symbolic link %s", name)
-		}
-		if entry.Name() == ConfigName && name != ConfigName {
-			return fmt.Errorf("nested %s", name)
-		}
-		if name != ConfigName && strings.HasSuffix(name, ".csv.yaml") {
-			info, err := fs.Stat(root, strings.TrimSuffix(name, ".yaml"))
-			if err != nil || !info.Mode().IsRegular() {
-				return fmt.Errorf("orphan CSV sidecar %s", name)
-			}
-		}
-		if strings.HasSuffix(name, ".csv") {
-			if !entry.Type().IsRegular() {
-				return fmt.Errorf("CSV source %s is not a regular file", name)
-			}
-			paths = append(paths, name)
-		}
-		return nil
-	})
+	paths := sortedKeys(files)
+	mappings, err := loadMappings(ctx, root, files, paths)
 	if err != nil {
 		return result, err
 	}
 	for _, name := range paths {
-		file, err := loadFile(root, cfg, name, schema, pattern, layers, inputHashes)
+		if !strings.HasSuffix(name, ".csv") {
+			continue
+		}
+		source := csvFile{name: name, mode: files[name], mapping: mappings[name]}
+		if err := source.validate(); err != nil {
+			return result, err
+		}
+		file, err := loadFile(ctx, root, cfg, source, schema, pattern, layers, inputHashes)
 		if err != nil {
 			return result, fmt.Errorf("%s: %w", name, err)
 		}
@@ -220,19 +220,83 @@ func Load(root fs.FS, schema string, filters map[string]string) (Bundle, error) 
 	return result, nil
 }
 
-func loadFile(root fs.FS, cfg config, name, schema string, pattern *regexp.Regexp, layers map[string]compiledLayer, hashes map[string]string) (File, error) {
+type csvFile struct {
+	name    string
+	mode    fs.FileMode
+	mapping csvMapping
+}
+
+func (file csvFile) validate() error {
+	if !file.mode.IsRegular() && file.mode&fs.ModeSymlink == 0 {
+		return fmt.Errorf("CSV source %s is not a regular file", file.name)
+	}
+	return nil
+}
+
+func (file csvFile) openLink(ctx context.Context, root fs.FS) (fs.File, error) {
+	disk, ok := root.(directory)
+	if !ok {
+		return nil, fmt.Errorf("CSV source %s is a symbolic link without a disk root", file.name)
+	}
+	return disk.openLink(ctx, file.name)
+}
+
+func readMapping(ctx context.Context, root fs.FS, name string, mode fs.FileMode) (_ []byte, returnErr error) {
+	file := csvFile{name: name, mode: mode}
+	if err := file.validate(); err != nil {
+		return nil, err
+	}
+	if mode.IsRegular() {
+		return fs.ReadFile(root, name)
+	}
+	link, err := file.openLink(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { returnErr = errors.Join(returnErr, link.Close()) }()
+	return io.ReadAll(link)
+}
+
+func loadMappings(ctx context.Context, root fs.FS, files map[string]fs.FileMode, paths []string) (map[string]csvMapping, error) {
+	mappings := make(map[string]csvMapping)
+	for _, name := range paths {
+		if name == ConfigName || !IsConfigPath(name) {
+			continue
+		}
+		if path.Base(name) == ConfigName {
+			return nil, fmt.Errorf("nested %s", name)
+		}
+		csv := strings.TrimSuffix(name, ".yaml")
+		if _, exists := files[csv]; !exists {
+			return nil, fmt.Errorf("orphan CSV sidecar %s", name)
+		}
+		body, err := readMapping(ctx, root, name, files[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		mapping := csvMapping{body: body}
+		if err := loadYAML(body, &mapping.sidecar); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if mapping.Version != 1 {
+			return nil, fmt.Errorf("%s: sidecar expects version 1", name)
+		}
+		mappings[csv] = mapping
+	}
+	return mappings, nil
+}
+
+func loadFile(ctx context.Context, root fs.FS, cfg config, source csvFile, schema string, pattern *regexp.Regexp, layers map[string]compiledLayer, hashes map[string]string) (_ File, returnErr error) {
+	name, local := source.name, source.mapping
 	file := File{Path: name}
-	var local sidecar
-	body, err := fs.ReadFile(root, name+".yaml")
-	if err == nil {
-		if err := loadYAML(body, &local); err != nil {
+	var err error
+	var link fs.File
+	if source.mode&fs.ModeSymlink != 0 {
+		link, err = source.openLink(ctx, root)
+		if err != nil {
 			return file, err
 		}
-		if local.Version != 1 {
-			return file, fmt.Errorf("sidecar expects version 1")
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return file, err
+		defer func() { returnErr = errors.Join(returnErr, link.Close()) }()
 	}
 	for table, settings := range cfg.Tables {
 		for _, glob := range settings.Sources {
@@ -261,7 +325,7 @@ func loadFile(root fs.FS, cfg config, name, schema string, pattern *regexp.Regex
 		}
 	}
 	if file.Table == "" {
-		if body != nil {
+		if local.body != nil {
 			return file, fmt.Errorf("sidecar requires a target table")
 		}
 		return file, nil
@@ -276,7 +340,7 @@ func loadFile(root fs.FS, cfg config, name, schema string, pattern *regexp.Regex
 		}
 	}
 	settings := cfg.Tables[file.Table].Settings
-	if local.Delete == "snapshot" || (settings.Delete == "snapshot" && local.Delete != "") {
+	if snapshotPolicy(local.Delete) || (snapshotPolicy(settings.Delete) && local.Delete != "") {
 		return file, fmt.Errorf("snapshot deletion can only be set at table scope")
 	}
 	file.settings = Settings{Delimiter: ",", Delete: "explicit", Phase: "pre-rules", Values: ValueSettings{Blank: "empty-string", NullTokens: []string{`\N`}, NullTokenCase: "sensitive"}}
@@ -286,10 +350,14 @@ func loadFile(root fs.FS, cfg config, name, schema string, pattern *regexp.Regex
 	if err := file.settings.validate(); err != nil {
 		return file, err
 	}
-	if body != nil {
-		hashes[name+".yaml"] = digest(body)
+	if local.body != nil {
+		hashes[name+".yaml"] = digest(local.body)
 	}
-	file.contents, err = fs.ReadFile(root, name)
+	if link != nil {
+		file.contents, err = io.ReadAll(link)
+	} else {
+		file.contents, err = fs.ReadFile(root, name)
+	}
 	if err != nil {
 		return file, err
 	}

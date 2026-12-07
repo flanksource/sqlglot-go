@@ -62,9 +62,10 @@ sqlglot migrate apply -y --dsn connection://inventory-sqlserver --csv-root ./dat
 
 - The default `delete: explicit` deletes a row only when `$delete` is `true` for its key. Use `delete: disabled` to reject delete requests.
 - Table-level `delete: snapshot` removes target keys absent from the selected dataset. List exactly the untagged base CSVs in `snapshotFiles` and keep at least one effective row to insert or update. Review the resulting delete scope before applying.
+- Use `delete: snapshot-if-base` to keep omission-based deletes tied to the declared base files. A tagged-only selection preserves omitted keys.
 - When applying a saved plan, pass `--ack 'csv-delete:<schema.table>:<total-delete-count>:<deleteHash>'` for each table with deletes, using the sum of `explicitDeletes` and `snapshotDeletes` and the reviewed table's `deleteHash`.
 - For shared mappings, place `AS.csv.yaml` at the CSV root. It can declare defaults, per-table `sources` paths or globs, and named layers. Sidecar settings override table settings, which override defaults.
 - An unfiltered CSV migration selects every layer value and untagged files. Set `defaultFilter` per layer or pass `--layer NAME=FILTER` to narrow the selection. Use `none` for untagged files or `!value` to exclude a value. More specific tagged rows override less specific rows with the same key. Ambiguous overlays fail planning. To apply an older saved plan that selected only untagged files by default, pass `--layer NAME=none` for each affected layer.
-- Set table `phase` to `pre-rules` or `post-rules` and pass the matching `--csv-phase` to plan and apply one phase. With both phases selected, apply commits each separately in that order.
+- Set table `phase` to `pre-rules` or `post-rules` and pass the matching `--csv-phase` to plan and apply one phase. By default each phase commits in one transaction. Set `rollbackOptions.scope` to `table` in `AS.csv.yaml` to keep successful tables if another table's writes are rejected.
 
 The [CSV mapping YAML reference](./csv-yaml) covers every field and a complete `AS.csv.yaml` example with layer patterns and filters.

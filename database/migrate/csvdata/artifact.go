@@ -8,18 +8,30 @@ import (
 const ArtifactKind = "csv-data"
 
 type Artifact struct {
-	Kind      string              `json:"kind"`
-	Version   int                 `json:"version"`
-	Schema    string              `json:"schema"`
-	Database  string              `json:"database"`
-	Target    string              `json:"target"`
-	Source    string              `json:"source"`
-	Phase     string              `json:"phase,omitempty"`
-	Files     []File              `json:"files"`
-	Unmatched []string            `json:"unmatched,omitempty"`
-	Filters   map[string][]string `json:"filters"`
-	Tables    []TablePlan         `json:"tables"`
-	Hash      string              `json:"hash"`
+	Kind            string              `json:"kind"`
+	Version         int                 `json:"version"`
+	Schema          string              `json:"schema"`
+	Database        string              `json:"database"`
+	Target          string              `json:"target"`
+	Source          string              `json:"source"`
+	Phase           string              `json:"phase,omitempty"`
+	Files           []File              `json:"files"`
+	Unmatched       []string            `json:"unmatched,omitempty"`
+	Filters         map[string][]string `json:"filters"`
+	Tables          []TablePlan         `json:"tables"`
+	Hash            string              `json:"hash"`
+	RollbackOptions *RollbackOptions    `json:"rollbackOptions,omitempty"`
+}
+
+type RollbackOptions struct {
+	Scope string `json:"scope" yaml:"scope"`
+}
+
+func (o *RollbackOptions) validate() error {
+	if o != nil && o.Scope != "phase" && o.Scope != "table" {
+		return fmt.Errorf("rollbackOptions.scope must be phase or table, got %q", o.Scope)
+	}
+	return nil
 }
 
 type TablePlan struct {
@@ -33,6 +45,20 @@ type TablePlan struct {
 	SchemaHash      string `json:"schemaHash"`
 	StateHash       string `json:"stateHash"`
 	DeleteHash      string `json:"deleteHash,omitempty"`
+}
+
+func (a Artifact) tableRollback() bool {
+	return a.RollbackOptions != nil && a.RollbackOptions.Scope == "table"
+}
+
+func (a Artifact) tablesForPhase(phase string) []TablePlan {
+	var tables []TablePlan
+	for _, table := range a.Tables {
+		if table.Phase == phase {
+			tables = append(tables, table)
+		}
+	}
+	return tables
 }
 
 func (a Artifact) Acknowledgements() []string {
@@ -52,6 +78,9 @@ func (a Artifact) fingerprint() string {
 }
 
 func (a Artifact) Validate(hash string, acknowledgements []string) error {
+	if err := a.RollbackOptions.validate(); err != nil {
+		return err
+	}
 	if a.Kind != ArtifactKind || a.Version != 1 || a.Hash == "" || a.Hash != hash || a.Hash != a.fingerprint() {
 		return fmt.Errorf("reviewed CSV hash does not match artifact")
 	}

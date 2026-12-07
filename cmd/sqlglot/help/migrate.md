@@ -183,12 +183,15 @@ tables:
 - `key` lists the columns used to match existing rows and defaults to the target table's primary key. Include those columns in every CSV header. `delimiter` defaults to `,`. `ignoreColumns` skips named CSV columns.
 - `values.blank` accepts `empty-string` (the default), `sql-null`, or `error`. Unquoted `\N` means SQL NULL by default. Use `values.nullTokens`, `values.nullTokenCase` (`sensitive` or `insensitive`), and `values.columns.<column>` to customize decoding. Quotes preserve empty strings and literal NULL tokens.
 - `delete: explicit` is the default. Set `$delete` to `true` on a row to delete its exact key. `delete: disabled` rejects delete rows. Table-level `delete: snapshot` deletes target keys absent from the selected dataset. List exactly the untagged base CSVs in `snapshotFiles` and retain at least one effective row to insert or update.
+- Table-level `delete: snapshot-if-base` uses snapshot deletion when the declared base files are selected. A selection containing only tagged overlays uses explicit deletes and preserves omitted keys. A partial or unexpected base selection fails planning.
 
 ### Layer and phase selection
 
 Use repeatable `--layer NAME=FILTER` with a name declared under `layers`. Each `match` pattern captures `${value}` from a relative path. `values` lists permitted tags and `valuePattern` constrains their spelling. With neither a CLI filter nor a configured `defaultFilter`, a layer includes every value and untagged files. A file must pass every layer. `none` selects untagged files, `*` selects all values, and `!value` excludes a value. Commas combine selections in a layer. For the same key, an overlay supersedes a row when it matches all of that row's tags and adds at least one more. Duplicate rows with identical tags or competing overlays without a single most specific row fail planning.
 
-`--csv-phase pre-rules` or `--csv-phase post-rules` selects CSV tables assigned to that phase in YAML. A table's selected files must agree on `phase`, which defaults to `pre-rules`. Omit the flag to include both phases. Apply runs `pre-rules` first, then `post-rules`, and commits each phase separately. To run rule deployment between them, plan and apply each phase separately around your rule deployment step. Pass the same phase to `apply` that you used for `plan`.
+`--csv-phase pre-rules` or `--csv-phase post-rules` selects CSV tables assigned to that phase in YAML. A table's selected files must agree on `phase`, which defaults to `pre-rules`. Omit the flag to run `pre-rules` first, then `post-rules`. To run rule deployment between them, plan and apply each phase separately around your rule deployment step. Pass the same phase to `apply` that you used for `plan`.
+
+Set `rollbackOptions.scope` in the root `AS.csv.yaml`. The default `phase` commits each phase in one transaction. Use `table` to roll back a table when SQL Server rejects its writes and still commit successful tables in the same phase. A partial failure reports the committed tables and exits nonzero. Review a new plan before retrying. Both modes require the same review of any deletes.
 
 ### Review and apply
 

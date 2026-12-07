@@ -100,7 +100,7 @@ func (s Settings) validate() error {
 	if size != len(s.Delimiter) || strings.ContainsRune("\r\n\x00\"", delimiter) || delimiter == utf8.RuneError {
 		return fmt.Errorf("delimiter must be one valid CSV separator")
 	}
-	if !contains([]string{"disabled", "explicit", "snapshot"}, s.Delete) {
+	if s.Delete != "disabled" && s.Delete != "explicit" && !snapshotPolicy(s.Delete) {
 		return fmt.Errorf("invalid delete policy %q", s.Delete)
 	}
 	if !contains([]string{"pre-rules", "post-rules"}, s.Phase) {
