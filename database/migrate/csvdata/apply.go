@@ -117,14 +117,18 @@ FROM sys.databases d WHERE d.database_id=DB_ID()`).Scan(&artifact.Database, &tar
 }
 
 func (w *tableWork) inspect(ctx context.Context, tx *sql.Tx) error {
-	if err := w.stage(ctx, tx); err != nil {
-		return err
-	}
-	if err := w.observe(ctx, tx); err != nil {
+	if err := w.stageForReview(ctx, tx); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, "DROP TABLE "+staging)
 	return err
+}
+
+func (w *tableWork) stageForReview(ctx context.Context, tx *sql.Tx) error {
+	if err := w.stage(ctx, tx); err != nil {
+		return err
+	}
+	return w.observe(ctx, tx)
 }
 
 func Apply(ctx context.Context, db *sql.DB, request ApplyOptions) ([]TablePlan, error) {
@@ -266,6 +270,14 @@ func (w tableWork) execute(ctx context.Context, tx *sql.Tx, deleting bool) error
 			return err
 		}
 	}
+	if err := w.executeStaged(ctx, tx, deleting); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DROP TABLE "+staging)
+	return err
+}
+
+func (w tableWork) executeStaged(ctx context.Context, tx *sql.Tx, deleting bool) error {
 	groups := map[string][]change{}
 	for _, change := range w.changes {
 		if (change.action == "delete") != deleting {
@@ -281,8 +293,7 @@ func (w tableWork) execute(ctx context.Context, tx *sql.Tx, deleting bool) error
 			}
 		}
 	}
-	_, err := tx.ExecContext(ctx, "DROP TABLE "+staging)
-	return err
+	return nil
 }
 
 func (w tableWork) executeBatch(ctx context.Context, tx *sql.Tx, batch []change) error {
