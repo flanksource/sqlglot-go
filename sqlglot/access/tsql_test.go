@@ -4,6 +4,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/flanksource/sqlglot-go/sqlglot"
 	"github.com/flanksource/sqlglot-go/sqlglot/access"
 )
 
@@ -82,6 +83,25 @@ END`)
 		Expect(file.Diagnostics).To(HaveLen(1))
 		Expect([]any{file.Diagnostics[0].Line, file.Diagnostics[0].Statement}).To(Equal([]any{1, "BULK INSERT dbo.Code FROM 'code.csv'"}))
 		Expect(file.Diagnostics[0].Message).To(ContainSubstring("unsupported"))
+	})
+
+	It("records the table read by UPDATE STATISTICS in a migration routine", func() {
+		const source = `CREATE OR ALTER PROCEDURE dbo.RefreshOrderStatistics AS
+BEGIN
+    UPDATE STATISTICS sales.Orders (IX_OrderDate) WITH FULLSCAN;
+END;`
+		parsed, err := sqlglot.ParseMigrationScript(source, "tsql")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Diagnostics).To(BeEmpty())
+		Expect(parsed.Statements).To(HaveLen(1))
+
+		result := access.ReadMigrationStatement(parsed.Statements[0], access.StatementOptions{Dialect: "tsql", DefaultSchema: "dbo"})
+		Expect(result.Issues).To(BeEmpty())
+		Expect(result.Accesses).To(ConsistOf(And(
+			HaveField("Kind", access.Read),
+			HaveField("Object", access.Object{Schema: "sales", Name: "Orders"}),
+			HaveField("ObjectKind", "table"),
+		)))
 	})
 
 	It("has no script for setup batches beside a routine", func() {

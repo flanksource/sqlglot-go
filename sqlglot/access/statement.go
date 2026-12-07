@@ -132,6 +132,8 @@ func (r *reader) statement(e *sqlglot.Expression) error {
 		return r.dropOrTruncate(e, "tables")
 	case "TruncateTable":
 		return r.dropOrTruncate(e, "expressions")
+	case "UpdateStatistics":
+		return r.walk(e.This())
 	}
 	return &UnsupportedSQLError{Class: e.Class}
 }
