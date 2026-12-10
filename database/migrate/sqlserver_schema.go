@@ -24,7 +24,7 @@ func PlanSchema(ctx context.Context, db *sql.DB, schemaFS fs.FS, opts ...Option)
 	if db == nil {
 		return engine.Artifact{}, errors.New("database is nil")
 	}
-	realm, err := sqlServerDesired(schemaFS, resolveOptions(opts))
+	realm, _, err := sqlServerDesired(schemaFS, resolveOptions(opts))
 	if err != nil {
 		return engine.Artifact{}, err
 	}

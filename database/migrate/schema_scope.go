@@ -78,21 +78,6 @@ func remapDesiredSchema(realm *schema.Realm, schemaName string) error {
 	return nil
 }
 
-func remapSecuritySchema(spec securitySpec, schemaName string) securitySpec {
-	out := securitySpec{Roles: append([]roleSpec(nil), spec.Roles...), Permissions: make([]permissionSpec, len(spec.Permissions))}
-	for i, permission := range spec.Permissions {
-		permission.Privileges = append([]string(nil), permission.Privileges...)
-		for _, prefix := range []string{"table:", "column:", "sequence:"} {
-			permission.Target = strings.Replace(permission.Target, prefix+defaultSchema+".", prefix+schemaName+".", 1)
-		}
-		if permission.Target == "schema:"+defaultSchema {
-			permission.Target = "schema:" + schemaName
-		}
-		out.Permissions[i] = permission
-	}
-	return out
-}
-
 type schemaConnectionOptions struct {
 	Connection string
 	Schema     string

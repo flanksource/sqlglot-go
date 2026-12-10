@@ -24,8 +24,11 @@ func Review(data []byte, dialect, schema string) (PlanResult, error) {
 	switch {
 	case pf.script != nil:
 		result, err := reviewScriptPlan(data, pf.script, pf.envelope.Warnings, dialect, schema)
+		if err != nil {
+			return result, err
+		}
 		result.Sources = pf.envelope.Sources
-		return result, err
+		return result, result.addSecurity(pf, dialect, schema)
 	case pf.csv != nil:
 		return reviewCSV(pf.body, dialect, schema)
 	}
@@ -35,7 +38,11 @@ func Review(data []byte, dialect, schema string) (PlanResult, error) {
 	if err := engine.Validate(*pf.schema); err != nil {
 		return PlanResult{}, err
 	}
-	return schemaResult(pf)
+	result, err := schemaResult(pf)
+	if err != nil {
+		return result, err
+	}
+	return result, result.addSecurity(pf, dialect, schema)
 }
 
 // Validate checks a plan file's integrity and acknowledgements without opening
@@ -44,6 +51,9 @@ func Review(data []byte, dialect, schema string) (PlanResult, error) {
 func Validate(opts ApplyOptions) error {
 	pf, err := readPlanFile(opts.Artifact)
 	if err != nil {
+		return err
+	}
+	if err := validateSecurity(pf, opts.Dialect, opts.Schema); err != nil {
 		return err
 	}
 	switch {
@@ -84,14 +94,22 @@ func Apply(ctx context.Context, db *sql.DB, opts ApplyOptions) (any, error) {
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("script plans require SQL Server")
 		}
-		return scriptplan.Apply(ctx, db, *pf.script, scriptplan.WithAcknowledgements(opts.Acks))
+		result, err := scriptplan.Apply(ctx, db, *pf.script, scriptplan.WithAcknowledgements(opts.Acks))
+		if err != nil {
+			return result, err
+		}
+		return result, applySecurity(ctx, db, pf, opts)
 	case pf.csv != nil:
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("CSV migrations require SQL Server")
 		}
 		return csvdata.Apply(ctx, db, csvdata.ApplyOptions{Options: opts.CSV, Artifact: *pf.csv, Hash: pf.csv.Hash, Acks: opts.Acks, LockTimeout: opts.LockTimeout})
 	}
-	return applySchema(ctx, db, *pf.schema, opts)
+	result, err := applySchema(ctx, db, *pf.schema, opts)
+	if err != nil {
+		return result, err
+	}
+	return result, applySecurity(ctx, db, pf, opts)
 }
 
 // applySchema forgets what the bundle ledger recorded for the artifact's

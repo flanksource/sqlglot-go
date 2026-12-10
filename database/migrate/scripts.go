@@ -104,11 +104,6 @@ CREATE TABLE IF NOT EXISTS schema_migration_scripts (
   hash bytea NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (scope, path)
-);
-CREATE TABLE IF NOT EXISTS schema_migration_security (
-  scope text PRIMARY KEY,
-  state jsonb NOT NULL,
-  updated_at timestamptz NOT NULL DEFAULT now()
 )`)
 	if err != nil {
 		return fmt.Errorf("create migration metadata tables: %w", err)

@@ -49,7 +49,7 @@ Migrations work terraform-style. `sqlglot migrate plan` compares a desired schem
 | Flag for `plan` | Contents | Target |
 | --- | --- | --- |
 | `--desired FILE` | A single Atlas HCL file in the target dialect or a complete JSON snapshot from `sqlglot schema inspect --snapshot` | PostgreSQL and SQLite accept HCL or a matching snapshot. SQL Server requires a snapshot. |
-| `--bundle DIR` | Atlas `.hcl` files loaded recursively as one schema declaration, plus optional `.sql` files | PostgreSQL, SQLite and SQL Server. Script and security support varies by target. |
+| `--bundle DIR` | Atlas `.hcl` files loaded recursively as one schema declaration, plus optional `.sql` files | PostgreSQL, SQLite and SQL Server. Script support varies by target; roles and permissions apply on PostgreSQL and SQL Server. |
 | `--csv-root DIR` | CSV sources and `*.csv.yaml` mapping files | SQL Server reviewed data import. |
 
 Use `--dsn` to select the target by DSN, SQLite file path, or `connection://name`. `--driver` can override driver detection. The default target schema is `public` on PostgreSQL, `main` on SQLite and `dbo` on SQL Server. Use `--schema` to select an existing PostgreSQL schema. SQL Server HCL bundles are scoped to `dbo`.
@@ -155,7 +155,7 @@ sqlglot migrate review ./preview.json | jq '{scripts, warnings}'
 
 `scripts` reports each file's path, phase, classification (`ddl`, `dml`, `mixed` or `unknown`), parse completeness and any diagnostics. A `pre` script classified as `ddl`, `mixed` or `unknown` adds a warning because planning uses the current database state. Planning executes no script bodies and creates no migration metadata.
 
-A PostgreSQL script bundle, or a PostgreSQL bundle with `role` or `permission` declarations, produces an advisory preview that `migrate apply` refuses. Schema-only bundles produce executable plans on PostgreSQL, SQLite, and SQL Server, and SQL Server bundles with scripts produce an executable script plan.
+A PostgreSQL script bundle produces an advisory preview that `migrate apply` refuses. `role` and `permission` declarations on PostgreSQL and SQL Server plan reviewed security statements that apply after the schema step; see [Roles and permissions](./migrate/hcl-reference#roles-and-permissions). Schema-only bundles produce executable plans on PostgreSQL, SQLite, and SQL Server, and SQL Server bundles with scripts produce an executable script plan.
 
 On SQL Server, use SQL Server-shaped HCL with `schema "dbo" {}`. For routines, pass `--routines routines` to treat that bundle subdirectory as declarations. Each file must be named after the routine and contain one `CREATE [OR ALTER] PROCEDURE` or `FUNCTION` batch, optionally followed by `GO`. The planner compares parsed definitions with the live routines. Script files outside that directory accept `GO` batch separators. SQLCMD directives and `$(...)` variables are rejected.
 
