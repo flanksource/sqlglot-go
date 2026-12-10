@@ -79,25 +79,37 @@ WHERE c.object_id=@p1 ORDER BY c.column_id`, result.Object)
 }
 
 func inspectRelationships(ctx context.Context, tx *sql.Tx, result *metadata) (returnErr error) {
-	rows, err := tx.QueryContext(ctx, `SELECT f.name, OBJECT_SCHEMA_NAME(f.parent_object_id)+N'.'+OBJECT_NAME(f.parent_object_id),
+	defer func() {
+		if returnErr != nil {
+			returnErr = fmt.Errorf("inspect foreign keys for CSV table %s: %w", result.Name, returnErr)
+		}
+	}()
+	rows, err := tx.QueryContext(ctx, `SELECT f.object_id, f.name, OBJECT_SCHEMA_NAME(f.parent_object_id)+N'.'+OBJECT_NAME(f.parent_object_id),
 OBJECT_SCHEMA_NAME(f.referenced_object_id)+N'.'+OBJECT_NAME(f.referenced_object_id),
 f.delete_referential_action, f.update_referential_action,
-STRING_AGG(CONVERT(nvarchar(max),CONCAT(COL_NAME(fc.parent_object_id,fc.parent_column_id),N'=',COL_NAME(fc.referenced_object_id,fc.referenced_column_id))),N',')
-WITHIN GROUP (ORDER BY fc.constraint_column_id)
+CONCAT(COL_NAME(fc.parent_object_id,fc.parent_column_id),N'=',COL_NAME(fc.referenced_object_id,fc.referenced_column_id))
 FROM sys.foreign_keys f JOIN sys.foreign_key_columns fc ON fc.constraint_object_id=f.object_id
 WHERE f.is_disabled=0 AND (f.parent_object_id=@p1 OR f.referenced_object_id=@p1)
-GROUP BY f.object_id,f.name,f.parent_object_id,f.referenced_object_id,f.delete_referential_action,f.update_referential_action
-ORDER BY f.object_id`, result.Object)
+ORDER BY f.object_id, fc.constraint_column_id`, result.Object)
 	if err != nil {
 		return err
 	}
 	defer closeRows(rows, &returnErr)
+	// Keep the column-pair order in the CSV fingerprint, including on databases
+	// at compatibility levels that do not support ordered STRING_AGG.
+	var previous int
 	for rows.Next() {
+		var id int
 		var relation relationship
-		if err := rows.Scan(&relation.Name, &relation.Child, &relation.Parent, &relation.DeleteAction, &relation.UpdateAction, &relation.Columns); err != nil {
+		if err := rows.Scan(&id, &relation.Name, &relation.Child, &relation.Parent, &relation.DeleteAction, &relation.UpdateAction, &relation.Columns); err != nil {
 			return err
 		}
+		if n := len(result.Relations); n > 0 && previous == id {
+			result.Relations[n-1].Columns += "," + relation.Columns
+			continue
+		}
 		result.Relations = append(result.Relations, relation)
+		previous = id
 	}
 	return rows.Err()
 }
