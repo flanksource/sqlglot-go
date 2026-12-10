@@ -110,7 +110,6 @@ func (p *SchemaProvisioner) PrepareInstance(ctx context.Context, connection stri
 	if err := ValidateSchemaName(p.config.schema); err != nil {
 		return fmt.Errorf("migration schema: %w", err)
 	}
-	security := remapSecuritySchema(loaded.Security, p.config.schema)
 	scopedConnection, err := prepareSchemaConnection(ctx, schemaConnectionOptions{Connection: connection, Schema: p.config.schema})
 	if err != nil {
 		return err
@@ -141,12 +140,7 @@ func (p *SchemaProvisioner) PrepareInstance(ctx context.Context, connection stri
 	if err := runScriptPhase(ctx, database, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePost}); err != nil {
 		return err
 	}
-	if err := retryOnLockContention(ctx, "reconcile database security", func() error {
-		return reconcileSecurity(ctx, database, scope, security)
-	}); err != nil {
-		return fmt.Errorf("reconcile database security: %w", err)
-	}
-	return nil
+	return applySecurity(ctx, database, loaded.securityRequest("postgres", p.config.schema))
 }
 
 func (p *SchemaProvisioner) prepare(ctx context.Context, connection string) error {

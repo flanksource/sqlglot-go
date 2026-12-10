@@ -8,6 +8,7 @@ import (
 
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	scriptplan "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
@@ -27,6 +28,9 @@ type planEnvelope struct {
 	Advisory []string        `json:"advisory"`
 	Warnings []string        `json:"warnings"`
 	Sources  []ProjectSource `json:"sources"`
+	// Security is the reviewed plan of the bundle's roles and permissions, which
+	// applies after the artifact or script plan.
+	Security *security.Artifact `json:"security"`
 	// The keys of the previews older versions wrote around a SQL Server plan.
 	SQLServerArtifact json.RawMessage `json:"sqlServerArtifact"`
 	SQLServerPlan     json.RawMessage `json:"sqlServerPlan"`

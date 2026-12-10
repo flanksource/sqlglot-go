@@ -66,29 +66,6 @@ User triggers and exclusion, deferrable, or unvalidated constraints are usually 
 
 Common column types include `uuid`, `boolean`, `bytea`, `text`, `varchar(n)`, `integer`, `bigint`, `numeric(p,s)`, `double_precision`, `jsonb`, `date`, and `timestamptz(p)`. The Atlas references define the complete PostgreSQL syntax. Check availability against sqlglot's bundled Atlas version and reviewed table scope before using newer features. [Atlas PostgreSQL HCL reference](https://atlasgo.io/hcl/postgres) · [Atlas type syntax](https://atlasgo.io/atlas-schema/hcl-types) · [Bundled PostgreSQL type registry](https://github.com/ariga/atlas/blob/v0.38.0/sql/postgres/sqlspec_oss.go#L976)
 
-### Roles and permissions
-
-PostgreSQL bundles can declare roles and permissions for advisory review. A bundle containing either generates an advisory plan that `migrate apply` refuses.
-
-| Block or field | Accepted form |
-| --- | --- |
-| `role "NAME"` | One role name. Boolean attributes are `external`, `login`, `inherit`, `superuser`, `create_db`, `create_role`, `replication`, and `bypass_rls`. `inherit` defaults to `true`; the others default to `false`. |
-| `role.conn_limit` | Integer connection limit, default `-1`. |
-| `role.comment` | Optional string. |
-| `role.member_of` | List of role references, for example `[role.inventory_readers]`. |
-| `permission.to` | Required grantee, such as `role.inventory_reader` or `PUBLIC`. |
-| `permission.for` | Required schema, table, column, or sequence reference. |
-| `permission.privileges` | Required nonempty privilege list. Use a privilege valid for the target or `ALL`. |
-| `permission.grantable` | Optional boolean, default `false`. |
-| `permission.for_each` | Optional collection. Use `each.value` in the permission body to expand one grant per entry. |
-
-| Permission target | Privileges |
-| --- | --- |
-| Schema | `USAGE`, `CREATE` |
-| Table | `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN` |
-| Column | `SELECT`, `INSERT`, `UPDATE`, `REFERENCES` |
-| Sequence | `USAGE`, `SELECT`, `UPDATE` |
-
 ## Portable bundles for SQLite
 
 Use one `schema "public" {}` and at least one table. SQLite accepts the following PostgreSQL-shaped declarations in a bundle.
@@ -146,5 +123,89 @@ Declare one `schema "dbo" {}`. SQL Server schema bundles manage declared tables 
 Use `sql("nvarchar(max)")`, `sql("varchar(max)")`, or `sql("varbinary(max)")` for `(max)`. `sql("timestamp")` is an alias for `rowversion`. `float` precision up to 24 bits uses `real` storage.
 
 SQL Server rejects computed columns, user-defined and alias types such as `sysname`, and unsupported table or column attributes. It also rejects declared tables with unsupported partitioning or triggers and changes to an existing column's identity. HCL blocks for views, triggers, sequences, functions, and procedures are not supported. Use `--routines DIR` for one `CREATE [OR ALTER] PROCEDURE` or `FUNCTION` batch per `.sql` file named after the routine. Use [SQL deployment scripts](./sql-headers) for ordered executable statements, such as creating a view.
+
+## Roles and permissions
+
+PostgreSQL and SQL Server bundles can declare roles and the privileges granted to them. SQLite rejects both blocks. `migrate plan` reads the live roles and grants and lists the security statements as the plan's last steps, in the `security` unit. Applying the plan runs them after the schema step and post scripts, in one transaction. A plan file whose security statements were edited fails its hash check. A plan file made before someone else changed the same roles or grants is refused: plan it again. Applying a plan twice changes nothing the second time.
+
+```hcl
+schema "public" {}
+
+table "orders" {
+  schema = schema.public
+  column "id" { type = integer }
+}
+
+role "inventory_base" { external = true }
+
+role "inventory_reader" {
+  comment   = "Reads every inventory table"
+  member_of = [role.inventory_base]
+}
+
+role "inventory_writer" { partial = true }
+
+permission {
+  for        = table["*"]
+  to         = role.inventory_reader
+  privileges = [SELECT]
+  default    = true
+}
+
+permission {
+  for        = database
+  to         = role.inventory_reader
+  privileges = [CONNECT]
+}
+
+permission {
+  for        = table.orders
+  to         = role.inventory_writer
+  privileges = [INSERT, UPDATE]
+  partial    = true
+}
+```
+
+### Complete and partial declarations
+
+A `role` or `permission` block without `partial` is complete: anything it does not declare is removed.
+
+| Block | Complete (default) | `partial = true` |
+| --- | --- | --- |
+| `role` | Creates the role if it is missing. Sets the attributes and comment it declares and resets the others to their defaults. Drops memberships it does not list. Revokes the role's grants on the database, the schema and its objects that no `permission` block declares. | Creates the role if it is missing. Sets only the attributes and comment it declares. Adds the memberships it lists and keeps the rest. Leaves undeclared grants alone. |
+| `permission` | Grants the declared privileges and revokes the grantee's other privileges on the same target, including a grant option it does not declare. | Grants the declared privileges and revokes nothing. |
+
+An `external` role must already exist and is never changed. It accepts no other attribute. Roles are never dropped. Removing a `permission` block revokes its grants only when its grantee is a complete role. The owner's own privileges on its objects are never revoked.
+
+### Fields
+
+| Block or field | Accepted form |
+| --- | --- |
+| `role "NAME"` | One role name. |
+| `role.external` | The role exists and is managed elsewhere. |
+| `role.partial` | Only add what the block declares. |
+| `role.member_of` | List of declared role references, for example `[role.inventory_base]`. |
+| PostgreSQL role attributes | Booleans `login`, `inherit`, `superuser`, `create_db`, `create_role`, `replication`, `bypass_rls`; integer `conn_limit`; string `comment`. A complete role defaults `inherit` to `true`, `conn_limit` to `-1`, the other booleans to `false`, and has no comment. SQL Server rejects them. |
+| `permission.to` | Required grantee: a role reference, the name of an existing principal, or `PUBLIC` (SQL Server's `public` role). |
+| `permission.for` | Required target: `database`, `schema.NAME`, `table.NAME`, `table.NAME.column.COLUMN`, `sequence.NAME` (PostgreSQL), or a star target `table["*"]` or `sequence["*"]` (PostgreSQL). |
+| `permission.privileges` | Required nonempty list. Use privileges valid for the target, or `ALL` or `"*"` for every privilege of the target in the table below. Privileges containing a space are strings, for example `"CREATE TABLE"`. |
+| `permission.default` | Only on a star target: also cover the tables or sequences created later. |
+| `permission.grantable` | Grant `WITH GRANT OPTION`. Default `false`. |
+| `permission.partial` | Only add the declared privileges. |
+| `permission.for_each` | Optional collection. Use `each.value` in the body to expand one grant per entry. |
+
+A star target covers every table (views included) or sequence of the migrated schema when the plan is made, plus the tables the bundle declares, which the schema step may create first. `default = true` also covers the objects created later. On PostgreSQL that is `ALTER DEFAULT PRIVILEGES IN SCHEMA` for the objects the migrating role creates. On SQL Server the whole permission becomes one grant on `SCHEMA::dbo`.
+
+### Privileges
+
+| Target | PostgreSQL | SQL Server (ALL in bold) |
+| --- | --- | --- |
+| Database | `CONNECT`, `CREATE`, `TEMPORARY` | `ALTER`, **`BACKUP DATABASE`**, **`BACKUP LOG`**, `CONNECT`, `CONTROL`, **`CREATE DEFAULT`**, **`CREATE FUNCTION`**, **`CREATE PROCEDURE`**, **`CREATE RULE`**, `CREATE SCHEMA`, **`CREATE TABLE`**, `CREATE TYPE`, **`CREATE VIEW`**, `DELETE`, `EXECUTE`, `INSERT`, `REFERENCES`, `SELECT`, `SHOWPLAN`, `UPDATE`, `VIEW DEFINITION` |
+| Schema | `USAGE`, `CREATE` | `ALTER`, `CONTROL`, **`DELETE`**, **`EXECUTE`**, **`INSERT`**, **`REFERENCES`**, **`SELECT`**, **`UPDATE`**, `VIEW DEFINITION` |
+| Table | `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN` (PostgreSQL 17 and later) | `ALTER`, `CONTROL`, **`DELETE`**, **`INSERT`**, **`REFERENCES`**, **`SELECT`**, **`UPDATE`**, `VIEW DEFINITION` |
+| Column | `SELECT`, `INSERT`, `UPDATE`, `REFERENCES` | `SELECT`, `UPDATE`, `REFERENCES` |
+| Sequence | `USAGE`, `SELECT`, `UPDATE` | Not supported |
+
+On PostgreSQL, `ALL` is every privilege in the row. A PostgreSQL bundle migrated with `--schema` grants on that schema.
 
 For a runnable schema migration, see [HCL schema migrations](./hcl).

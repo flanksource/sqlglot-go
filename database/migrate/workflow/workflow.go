@@ -7,6 +7,7 @@ import (
 
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	scriptplan "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -99,7 +100,10 @@ type PlanResult struct {
 	CSVPlan   *csvdata.Artifact `json:"csvPlan,omitempty"`
 	// ScriptPlan is the plan file of a SQL Server script bundle.
 	ScriptPlan *scriptplan.PlanFile `json:"scriptPlan,omitempty"`
-	Original   json.RawMessage      `json:"-"`
+	// Security is the reviewed plan of the bundle's roles and permissions. Its
+	// statements are the last steps, in the "security" unit.
+	Security *security.Artifact `json:"security,omitempty"`
+	Original json.RawMessage    `json:"-"`
 }
 
 // ApplyOptions applies an artifact as reviewed: its own hash guards its

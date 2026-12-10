@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	scriptserver "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
@@ -17,19 +18,23 @@ import (
 // statements and preconditions. Without WithReviewedPlan it is what an
 // unreviewed Apply would run: the drops of undeclared columns are not in it
 // (Warnings names each one), so it holds no change when nothing else is left to
-// run. A non-empty Advisory marks a bundle whose scripts or security blocks the
-// artifact does not carry, so it must not be applied as the whole migration.
+// run. Security is the reviewed plan of the bundle's roles and permissions,
+// applied after the schema artifact or script plan. A non-empty Advisory marks a
+// bundle whose scripts the artifact does not carry, so it must not be applied
+// as the whole migration.
 type Preview struct {
 	Artifact   *engine.Artifact       `json:"artifact,omitempty"`
 	Advisory   []string               `json:"advisory,omitempty"`
 	Scripts    []ScriptAnalysis       `json:"scripts,omitempty"`
 	ScriptPlan *scriptserver.PlanFile `json:"scriptPlan,omitempty"`
+	Security   *security.Artifact     `json:"security,omitempty"`
 	Warnings   []string               `json:"warnings,omitempty"`
 	Error      string                 `json:"error,omitempty"`
 }
 
 // PreviewBundle inspects and plans without executing scripts or creating metadata.
-// Script and security bundles yield advisory schema plans until phased artifacts are supported.
+// PostgreSQL and SQLite script bundles yield advisory schema plans until phased
+// artifacts are supported.
 func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS, opts ...Option) (result Preview, returnErr error) {
 	defer func() {
 		if returnErr != nil {
@@ -62,24 +67,25 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		}
 	}
 	if dialect == "sqlserver" && (len(scripts) > 0 || cfg.scriptPolicy != nil || cfg.stage != nil) {
-		plan, warnings, err := planSQLServer(ctx, db, files, cfg)
+		plan, err := planSQLServer(ctx, db, files, cfg)
 		if err != nil {
 			return result, err
 		}
-		result.ScriptPlan = &plan
-		result.Warnings = append(result.Warnings, warnings...)
-		return result, nil
+		result.ScriptPlan = &plan.File
+		result.Warnings = append(result.Warnings, plan.Warnings...)
+		result.Security, err = previewSecurity(ctx, db, plan.Security)
+		return result, err
 	}
 	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, PartialInSource: dialect == "sqlserver"})
 	if err != nil {
 		return result, err
 	}
+	if dialect == "sqlite" && !loaded.Security.Empty() {
+		return result, fmt.Errorf("SQLite migrations do not support roles or permissions")
+	}
 	var advisory []string
 	if len(scripts) > 0 {
 		advisory = append(advisory, "SQL scripts require phased reviewed artifacts")
-	}
-	if len(loaded.Security.Roles)+len(loaded.Security.Permissions) > 0 {
-		advisory = append(advisory, "security changes require phased reviewed artifacts")
 	}
 	selected, err := previewSchema(ctx, db, dialect, previewInput{files: files, hcl: loaded, cfg: cfg})
 	if err != nil {
@@ -89,7 +95,26 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 	result.Advisory = slices.Clone(advisory)
 	result.Warnings = append(result.Warnings, advisory...)
 	result.Warnings = append(result.Warnings, selected.Warnings...)
-	return result, nil
+	schema := cfg.schema
+	if dialect == "sqlserver" {
+		schema = sqlServerSchema
+	}
+	result.Security, err = previewSecurity(ctx, db, loaded.securityRequest(dialect, schema))
+	return result, err
+}
+
+// previewSecurity plans the declared roles and permissions against the live
+// database, before the schema step runs: a star target covers the tables the
+// bundle declares as well as the live ones. Nil when the bundle declares none.
+func previewSecurity(ctx context.Context, db *sql.DB, req security.PlanRequest) (*security.Artifact, error) {
+	if req.Spec.Empty() {
+		return nil, nil
+	}
+	artifact, err := security.PlanLive(ctx, db, req)
+	if err != nil {
+		return nil, err
+	}
+	return &artifact, nil
 }
 
 // previewInput is the bundle a schema preview plans toward.
