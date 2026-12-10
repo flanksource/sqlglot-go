@@ -38,13 +38,17 @@ func planCSV(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) 
 	}
 	artifact, err := csvdata.Plan(ctx, db, input)
 	if err != nil {
-		return PlanResult{}, err
+		return PlanResult{}, fmt.Errorf("plan CSV migration: %w", err)
 	}
 	body, err := json.Marshal(artifact)
 	if err != nil {
 		return PlanResult{}, err
 	}
-	return reviewCSV(body, opts.Dialect, opts.Schema)
+	result, err := reviewCSV(body, opts.Dialect, opts.Schema)
+	if err == nil {
+		result.CSVPlan.RowPreviews = artifact.RowPreviews
+	}
+	return result, err
 }
 
 func reviewCSV(body json.RawMessage, dialect, schema string) (PlanResult, error) {

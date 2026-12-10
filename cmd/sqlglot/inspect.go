@@ -53,7 +53,7 @@ func addInspectCommand(parent *cobra.Command) {
 	cmd.Short = "Read a catalog, a complete migration snapshot or SQL Server tables as HCL"
 	cmd.Long = inspectHelp
 	cmd.Annotations = map[string]string{"clicky/operation-path": "schema/inspect"}
-	jsonCLICommand(cmd)
+	jsonCLICommand(cmd, false)
 }
 
 func inspectTarget(ctx context.Context, opts InspectOptions, record *history.Record) (_ InspectionOutput, returnErr error) {

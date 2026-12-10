@@ -35,7 +35,7 @@ table: dbo.ItemLabel
 key: [ID]
 ```
 
-Each CSV header must include its match columns. Omit `key` to use the target table's primary key. The default delimiter is `,`. By default an unquoted `\N` means SQL `NULL`. Quotes preserve literal null tokens and empty strings. Use `values` in YAML to define a different blank or null policy.
+Each CSV header must include its match columns. Omit `key` to use the target table's primary key. The default delimiter is `,`. The default `lenient` dialect allows quotes inside fields and applies blank and NULL rules after decoding, so `\N` means SQL `NULL` even when quoted. Set `dialect: standard` to preserve quoted NULL tokens and empty strings as text. Use `values` in YAML to customize blank and NULL rules.
 
 ## Review and apply
 

@@ -12,6 +12,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	dbtarget "github.com/flanksource/sqlglot-go/database/target"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
 
 type RunOptions struct {
@@ -22,6 +23,7 @@ type RunOptions struct {
 	ArtifactContent json.RawMessage
 	LockTimeout     string
 	AutoApprove     bool
+	Progress        func(string)
 }
 
 type RunResult struct {
@@ -34,6 +36,7 @@ type RunResult struct {
 }
 
 func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *task.Task) (payload RunResult, returnErr error) {
+	ctx = migrationprogress.WithReporter(ctx, opts.Progress)
 	payload.Mode, payload.Acks = opts.Mode, opts.Acks
 	if opts.Mode != "plan" && opts.Mode != "apply" {
 		return payload, fmt.Errorf("unknown migration mode %q", opts.Mode)
@@ -49,7 +52,9 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 		if opts.Plan.Source.Kind == "artifact" {
 			data = []byte(opts.Plan.Source.Content)
 		}
-		plan, err := Review(data, opts.Target.Driver, opts.Target.Schema)
+		plan, err := migrationprogress.Run(ctx, "Read saved migration plan", func(context.Context) (PlanResult, error) {
+			return Review(data, opts.Target.Driver, opts.Target.Schema)
+		})
 		if err != nil {
 			return payload, err
 		}
@@ -74,11 +79,12 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 			return payload, err
 		}
 	}
-	t.SetDescription("Connecting to target")
 	opts.Target.ReadOnly = opts.Mode != "apply"
-	conn, err := dbtarget.Open(ctx, opts.Target)
+	conn, err := migrationprogress.Run(ctx, "Connect to migration target", func(ctx context.Context) (dbtarget.Connection, error) {
+		return dbtarget.Open(ctx, opts.Target)
+	})
 	if err != nil {
-		return payload, err
+		return payload, fmt.Errorf("connect to migration target %q: %w", history.Redact(opts.Target.DSN), err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, conn.DB.Close()) }()
 	record.Dialect, record.Schemas = conn.Dialect, []string{conn.Schema}
@@ -87,10 +93,11 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	if planOpts.CSV.Transform == (csvdata.TransformTarget{}) {
 		planOpts.CSV.Transform = csvdata.TransformTarget{DSN: conn.DSN, Driver: conn.Dialect, Schema: conn.Schema}
 	}
-	t.SetDescription("Reviewing migration")
 	var plan PlanResult
 	if len(apply.Artifact) > 0 {
-		plan, err = Review(apply.Artifact, conn.Dialect, conn.Schema)
+		plan, err = migrationprogress.Run(ctx, "Read saved migration plan", func(context.Context) (PlanResult, error) {
+			return Review(apply.Artifact, conn.Dialect, conn.Schema)
+		})
 	} else {
 		plan, err = Plan(ctx, conn.DB, planOpts)
 	}
@@ -104,7 +111,9 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	if !plan.Applicable {
 		return payload, fmt.Errorf("this plan is advisory and cannot be applied: %s", strings.Join(plan.Warnings, "; "))
 	}
-	t.SetDescription("Applying reviewed SQL")
+	if t != nil {
+		t.SetDescription("Applying reviewed changes")
+	}
 	apply.Dialect, apply.Schema, apply.Artifact = conn.Dialect, conn.Schema, plan.Artifact
 	if opts.AutoApprove {
 		apply.Acks, payload.Acks = plan.Acks, plan.Acks

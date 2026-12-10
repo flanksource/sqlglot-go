@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
 
 const staging = "[#sqlglot_csv]"
@@ -27,16 +28,19 @@ type change struct {
 }
 
 type tableWork struct {
-	meta      metadata
-	key       []string
-	fields    []string
-	rows      []inputRow
-	plan      TablePlan
-	changes   []change
-	snapshot  bool
-	hasUpsert bool
-	files     []File
-	baseFiles []string
+	meta          metadata
+	key           []string
+	fields        []string
+	rows          []inputRow
+	plan          TablePlan
+	changes       []change
+	snapshot      bool
+	hasUpsert     bool
+	files         []File
+	baseFiles     []string
+	previewLimit  int
+	previews      []RowPreview
+	previewCounts map[string]int
 }
 
 func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, snapshotFiles []string) (tableWork, error) {
@@ -63,7 +67,8 @@ func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, sn
 		return work, err
 	}
 	fieldSet := map[string]bool{}
-	for _, file := range files {
+	for i, file := range files {
+		migrationprogress.Update(ctx, file.Path, i, len(files))
 		key, err := resolveKey(columns, file.settings.Key)
 		if err != nil || !slices.Equal(key, work.key) || file.settings.Phase != work.plan.Phase ||
 			((snapshotPolicy(file.settings.Delete) || snapshotPolicy(policy)) && file.settings.Delete != policy) {
@@ -141,8 +146,7 @@ func snapshotSelected(files []File, expected []string, policy string) (bool, err
 }
 
 func fileRecords(file File, columns map[string]column, key []string, fields map[string]bool) ([]inputRow, error) {
-	delimiter, _ := utf8.DecodeRuneInString(file.settings.Delimiter)
-	records, err := readRecords(file.contents, delimiter)
+	records, err := readRecords(file.contents, file.settings)
 	if err != nil {
 		return nil, err
 	}

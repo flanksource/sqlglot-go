@@ -8,19 +8,20 @@ import (
 const ArtifactKind = "csv-data"
 
 type Artifact struct {
-	Kind            string              `json:"kind"`
-	Version         int                 `json:"version"`
-	Schema          string              `json:"schema"`
-	Database        string              `json:"database"`
-	Target          string              `json:"target"`
-	Source          string              `json:"source"`
-	Phase           string              `json:"phase,omitempty"`
-	Files           []File              `json:"files"`
-	Unmatched       []string            `json:"unmatched,omitempty"`
-	Filters         map[string][]string `json:"filters"`
-	Tables          []TablePlan         `json:"tables"`
-	Hash            string              `json:"hash"`
-	RollbackOptions *RollbackOptions    `json:"rollbackOptions,omitempty"`
+	Kind            string                  `json:"kind"`
+	Version         int                     `json:"version"`
+	Schema          string                  `json:"schema"`
+	Database        string                  `json:"database"`
+	Target          string                  `json:"target"`
+	Source          string                  `json:"source"`
+	Phase           string                  `json:"phase,omitempty"`
+	Files           []File                  `json:"files"`
+	Unmatched       []string                `json:"unmatched,omitempty"`
+	Filters         map[string][]string     `json:"filters"`
+	Tables          []TablePlan             `json:"tables"`
+	Hash            string                  `json:"hash"`
+	RollbackOptions *RollbackOptions        `json:"rollbackOptions,omitempty"`
+	RowPreviews     map[string][]RowPreview `json:"-"`
 }
 
 type RollbackOptions struct {
@@ -64,12 +65,21 @@ func (a Artifact) tablesForPhase(phase string) []TablePlan {
 func (a Artifact) Acknowledgements() []string {
 	result := []string{}
 	for _, table := range a.Tables {
-		if count := table.ExplicitDeletes + table.SnapshotDeletes; count > 0 {
-			result = append(result, fmt.Sprintf("csv-delete:%s:%d:%s", table.Table, count, table.DeleteHash))
+		if ack := table.Acknowledgement(); ack != "" {
+			result = append(result, ack)
 		}
 	}
 	slices.Sort(result)
 	return result
+}
+
+// Acknowledgement is the reviewed acknowledgement ID for deleting rows from this table.
+func (t TablePlan) Acknowledgement() string {
+	count := t.ExplicitDeletes + t.SnapshotDeletes
+	if count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("csv-delete:%s:%d:%s", t.Table, count, t.DeleteHash)
 }
 
 func (a Artifact) fingerprint() string {

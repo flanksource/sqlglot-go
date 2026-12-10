@@ -102,6 +102,7 @@ func (w *tableWork) recordGroup(group []rowState, observed, deleted *[]string) e
 		}
 		w.plan.SnapshotDeletes++
 		w.changes = append(w.changes, change{record: group[0].record, action: "delete"})
+		w.addPreview(group[0], "delete", "", w.fields)
 		*deleted = append(*deleted, jsonDigest(group[0].existing))
 		return nil
 	}
@@ -125,6 +126,7 @@ func (w *tableWork) recordGroup(group []rowState, observed, deleted *[]string) e
 		}
 		w.plan.ExplicitDeletes++
 		w.changes = append(w.changes, change{record: winner.record, action: "delete"})
+		w.addPreview(winner, "delete", row.source, w.fields)
 		*deleted = append(*deleted, jsonDigest(winner.existing))
 		return nil
 	}
@@ -155,9 +157,11 @@ func (w *tableWork) recordUpsert(state rowState, row inputRow) error {
 	if !state.found {
 		w.plan.Inserts++
 		w.changes = append(w.changes, change{record: state.record, action: "insert", fields: fields})
+		w.addPreview(state, "insert", row.source, fields)
 	} else if len(fields) > 0 {
 		w.plan.Updates++
 		w.changes = append(w.changes, change{record: state.record, action: "update", fields: fields})
+		w.addPreview(state, "update", row.source, fields)
 	} else {
 		w.plan.Unchanged++
 	}

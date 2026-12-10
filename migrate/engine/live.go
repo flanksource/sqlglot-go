@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate"
 )
 
@@ -23,7 +24,9 @@ type PlanLiveRequest struct {
 // objects outside the scope are inspected again and carried as context, so the
 // baseline holds everything a unit will touch. Inspection refusals go to Plan,
 // which fails only when a planned change or rebuild touches one.
-func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (Artifact, error) {
+func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
+	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
+	defer func() { finish(returnErr) }()
 	d, err := Lookup(req.Dialect)
 	if err != nil {
 		return Artifact{}, err
@@ -36,6 +39,7 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (Artifact, er
 	if scope.Mode == ScopeDeclared && len(scope.Objects) == 0 {
 		scope.Objects = canonicalNames(schemaObjects(req.Desired))
 	}
+	migrationprogress.Update(ctx, "Inspecting target schema", 0, 0)
 	insp, err := d.Inspect(ctx, q, scope)
 	if err != nil {
 		return Artifact{}, fmt.Errorf("engine: %s inspect: %w", req.Dialect, err)
@@ -53,6 +57,7 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (Artifact, er
 		return Artifact{}, err
 	}
 	if len(columns) > 0 {
+		migrationprogress.Update(ctx, "Resolving schema dependencies", 0, 0)
 		if err = readDependents(ctx, d, q, &plan, columns); err != nil {
 			return Artifact{}, err
 		}
@@ -62,6 +67,7 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (Artifact, er
 			}
 		}
 	}
+	migrationprogress.Update(ctx, "Building schema changes", 0, 0)
 	return Plan(plan)
 }
 

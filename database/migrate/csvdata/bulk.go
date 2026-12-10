@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	mssql "github.com/microsoft/go-mssqldb"
 )
 
@@ -52,6 +53,8 @@ func (w tableWork) bulkStage(ctx context.Context, tx *sql.Tx) error {
 }
 
 func (w tableWork) copyRows(ctx context.Context, tx *sql.Tx) (returnErr error) {
+	label := "Stage rows"
+	migrationprogress.Update(ctx, label, 0, len(w.rows))
 	columns := append([]string{recordColumn}, w.fields...)
 	stmt, err := tx.PrepareContext(ctx, mssql.CopyIn(bulkTable, mssql.BulkOptions{KeepNulls: true, Tablock: true, RowsPerBatch: len(w.rows)}, columns...))
 	if err != nil {
@@ -72,6 +75,9 @@ func (w tableWork) copyRows(ctx context.Context, tx *sql.Tx) (returnErr error) {
 			}
 			return fmt.Errorf("%s: CSV bulk copy: %s", row.source, databaseError(err))
 		}
+		if (i+1)%4096 == 0 && i+1 != len(w.rows) {
+			migrationprogress.Update(ctx, label, i+1, len(w.rows))
+		}
 	}
 	// The driver keeps the PrepareContext context for the stream. Run its finish
 	// call even if the request is cancelled after the last row was buffered.
@@ -82,6 +88,7 @@ func (w tableWork) copyRows(ctx context.Context, tx *sql.Tx) (returnErr error) {
 	if err := checkStageCount(result, len(w.rows)); err != nil {
 		return fmt.Errorf("%s: %w", w.meta.Name, err)
 	}
+	migrationprogress.Update(ctx, label, len(w.rows), len(w.rows))
 	return nil
 }
 

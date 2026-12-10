@@ -58,6 +58,7 @@ var _ = Describe("standalone database commands", func() {
 		Expect(artifact.Units).To(HaveLen(1))
 		Expect(artifact.Changes).To(HaveLen(1))
 		Expect(stderr).To(SatisfyAll(ContainSubstring("Plan for sqlite schema main"), ContainSubstring("+ CREATE TABLE"), ContainSubstring("Plan: 1 steps (0 destructive).")))
+		Expect(strings.Count(stderr, "Plan saved to .sqlglot-go/plan.json")).To(Equal(1))
 		root, err := os.OpenRoot(dir)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(root.Close)
@@ -74,6 +75,7 @@ var _ = Describe("standalone database commands", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(output).To(MatchJSON(written))
 		Expect(stderr).To(ContainSubstring("+ CREATE TABLE"))
+		Expect(stderr).NotTo(ContainSubstring("Plan saved to"))
 
 		store, err := history.Open(historyPath)
 		Expect(err).NotTo(HaveOccurred())

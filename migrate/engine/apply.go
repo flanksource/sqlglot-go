@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
 
 type Outcome string
@@ -35,6 +37,8 @@ type ApplyRequest struct {
 	Hash             string
 	Acknowledgements []string
 	LockTimeout      time.Duration
+	// OnUnit reports a unit before execution, using a one-based position.
+	OnUnit func(position, total int, unit Unit) `json:"-"`
 }
 
 // PreconditionError reports a precondition query that returned a row.
@@ -68,7 +72,7 @@ func ValidateRequest(req ApplyRequest) error {
 // a dedicated connection when it holds a non-transactional statement). A unit
 // already at its desired state is skipped. The first error stops the run;
 // earlier units stay committed and are reported, so a re-run resumes.
-func Apply(ctx context.Context, db *sql.DB, req ApplyRequest) (Result, error) {
+func Apply(ctx context.Context, db *sql.DB, req ApplyRequest) (_ Result, returnErr error) {
 	result := Result{Hash: req.Hash, Outcome: Failed}
 	if ctx == nil || db == nil {
 		return result, errors.New("engine: artifact execution requires a context and database")
@@ -76,15 +80,23 @@ func Apply(ctx context.Context, db *sql.DB, req ApplyRequest) (Result, error) {
 	if err := ValidateRequest(req); err != nil {
 		return result, err
 	}
+	ctx, finish := migrationprogress.Start(ctx, "Apply schema units")
+	defer func() { finish(returnErr) }()
 	d, err := Lookup(req.Artifact.Dialect)
 	if err != nil {
 		return result, err
 	}
+	migrationprogress.Update(ctx, "Checking target capabilities", 0, len(req.Artifact.Units))
 	if err := checkCapabilities(ctx, d, db, req.Artifact); err != nil {
 		return result, err
 	}
 	ran := false
-	for _, u := range req.Artifact.Units {
+	for i, u := range req.Artifact.Units {
+		label := "Applying schema unit " + u.ID
+		migrationprogress.Update(ctx, label, i, len(req.Artifact.Units))
+		if req.OnUnit != nil {
+			req.OnUnit(i+1, len(req.Artifact.Units), u)
+		}
 		ur, err := applyUnit(ctx, db, d, req, u)
 		result.Units = append(result.Units, ur)
 		if err != nil {
@@ -92,6 +104,7 @@ func Apply(ctx context.Context, db *sql.DB, req ApplyRequest) (Result, error) {
 			return result, err
 		}
 		ran = ran || ur.Outcome == Applied
+		migrationprogress.Update(ctx, "Completed schema unit "+u.ID, i+1, len(req.Artifact.Units))
 	}
 	result.Outcome = AlreadyApplied
 	if ran {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
 
 func prepare(ctx context.Context, opts Options) (Options, error) {
@@ -107,12 +108,15 @@ func (opts Options) prepareScript(s *scripts.Script, contextPolicy string) {
 // between them. What runs is decided here and nowhere else: a script is selected
 // for its own source, inputs and reads as they are now, never for what an
 // earlier script in the plan will write.
-func Plan(ctx context.Context, opts Options) (PlanFile, error) {
+func Plan(ctx context.Context, opts Options) (_ PlanFile, returnErr error) {
+	ctx, finish := migrationprogress.Start(ctx, "Plan SQL Server scripts")
+	defer func() { finish(returnErr) }()
 	for _, s := range opts.Scripts {
 		if s.Effects != nil || len(s.Defines) > 0 || s.NoStatements {
 			return PlanFile{}, fmt.Errorf("script %s supplies analysis: Effects, Defines and NoStatements are derived from its SQL", s.ID)
 		}
 	}
+	migrationprogress.Update(ctx, "Analyzing script definitions and dependencies", 0, 0)
 	prepared, err := prepare(ctx, opts)
 	if err != nil {
 		return PlanFile{}, err
@@ -128,13 +132,16 @@ func plan(ctx context.Context, q queryer, opts Options) (PlanFile, error) {
 		}
 		opts.absorbed = absorbed
 	}
-	target, err := observeTarget(ctx, q, opts)
+	target, err := migrationprogress.Run(ctx, "Inspect script inputs", func(ctx context.Context) (observedTarget, error) {
+		return observeTarget(ctx, q, opts)
+	})
 	if err != nil {
 		return PlanFile{}, err
 	}
 	file := PlanFile{Kind: PlanFileKind, Version: PlanFileVersion, Ledger: target.states, Absorbed: opts.absorbed,
 		Target: PlanTarget{Server: target.server, Database: target.database, Scope: opts.Scope},
 		Bundle: PlanBundle{Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema, Stage: opts.Stage, History: opts.History}}
+	migrationprogress.Update(ctx, "Resolving script execution order", 0, 0)
 	built, err := scripts.Build(scripts.PlanOptions{Target: file.Target.String(), Stage: opts.Stage, Scripts: opts.Scripts, Recorded: target.states,
 		Observations: target.observations, Modules: target.modules, SchemaWrites: schemaWrites(opts.Schema),
 		Reads: target.reads, UntrackedReads: target.untracked, Answers: target.answers})
@@ -230,7 +237,8 @@ func observeTarget(ctx context.Context, q queryer, opts Options) (observedTarget
 	if err := epoch.load(ctx, opts, modules); err != nil {
 		return t, err
 	}
-	for _, s := range opts.Scripts {
+	for i, s := range opts.Scripts {
+		migrationprogress.Update(ctx, "Inspecting script inputs for "+cmp.Or(s.Name, s.ID), i, len(opts.Scripts))
 		if s.NoStatements {
 			continue
 		}
@@ -240,6 +248,7 @@ func observeTarget(ctx context.Context, q queryer, opts Options) (observedTarget
 			o.inputs[scripts.KindBuiltin+":"+expression] = epoch.observeEnvironment(ctx, expression)
 		}
 	}
+	migrationprogress.Update(ctx, "Checking reads against the migration ledger", len(opts.Scripts), len(opts.Scripts))
 	t.modules = epoch.moduleEffects()
 	t.reads, t.untracked = map[string][]scripts.Read{}, map[string][]scripts.ObjectName{}
 	for id, analysis := range opts.analysis {

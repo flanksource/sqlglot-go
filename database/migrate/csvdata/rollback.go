@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/sqlserver"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 	mssql "github.com/microsoft/go-mssqldb"
 )
 
 func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bundle, phase string) (_ []TablePlan, returnErr error) {
+	migrationprogress.Update(ctx, "Acquiring CSV migration lock", 0, 0)
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -42,7 +44,8 @@ func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bu
 	}
 	var committed []TablePlan
 	var failures []error
-	for _, work := range works {
+	for i, work := range works {
+		migrationprogress.Update(ctx, "Applying CSV table "+work.meta.Name, i, len(works))
 		rejected, fatal := applyTable(ctx, conn, work)
 		if fatal != nil {
 			return committed, errors.Join(errors.Join(failures...), rejected, fatal)
@@ -53,6 +56,7 @@ func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bu
 		}
 		committed = append(committed, work.plan)
 	}
+	migrationprogress.Update(ctx, "Finished CSV tables", len(works), len(works))
 	return committed, errors.Join(failures...)
 }
 
@@ -78,6 +82,8 @@ func preflightTables(ctx context.Context, conn *sql.Conn, request ApplyOptions, 
 }
 
 func applyTable(ctx context.Context, conn *sql.Conn, expected tableWork) (rejected, fatal error) {
+	ctx, finish := migrationprogress.Start(ctx, "Apply CSV table "+expected.meta.Name)
+	defer func() { finish(errors.Join(rejected, fatal)) }()
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return nil, err
@@ -107,6 +113,7 @@ func applyTable(ctx context.Context, conn *sql.Conn, expected tableWork) (reject
 	if _, err := tx.ExecContext(ctx, "DROP TABLE "+staging); err != nil {
 		return nil, err
 	}
+	migrationprogress.Update(ctx, "Committing CSV table "+work.meta.Name, 0, 0)
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("CSV commit for %s could not be confirmed: %w", work.meta.Name, err)
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	nativesql "github.com/flanksource/sqlglot-go/migrate/sqlserver"
 	mssql "github.com/microsoft/go-mssqldb"
 )
@@ -26,6 +27,8 @@ type Options struct {
 	// TransformOptions are run-time options for every transformer; they
 	// override the options AS.csv.yaml declares.
 	TransformOptions map[string]string
+	// PreviewRows limits the in-memory row previews per action and table. Zero disables them.
+	PreviewRows int
 }
 
 type ApplyOptions struct {
@@ -34,16 +37,19 @@ type ApplyOptions struct {
 	Hash        string
 	Acks        []string
 	LockTimeout time.Duration
+	Progress    func(string)
 }
 
 func Plan(ctx context.Context, db *sql.DB, options Options) (_ Artifact, returnErr error) {
-	input, err := Load(ctx, options)
+	input, err := migrationprogress.Run(ctx, "Load CSV sources", func(ctx context.Context) (Bundle, error) {
+		return Load(ctx, options)
+	})
 	if err != nil {
-		return Artifact{}, err
+		return Artifact{}, fmt.Errorf("load CSV migration sources: %w", err)
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return Artifact{}, err
+		return Artifact{}, fmt.Errorf("begin CSV planning transaction: %w", err)
 	}
 	defer rollback(tx, &returnErr)
 	artifact, works, err := inspect(ctx, tx, input, options)
@@ -66,13 +72,15 @@ func Plan(ctx context.Context, db *sql.DB, options Options) (_ Artifact, returnE
 	return artifact, tx.Rollback()
 }
 
-func inspect(ctx context.Context, tx *sql.Tx, input Bundle, options Options) (Artifact, []tableWork, error) {
+func inspect(ctx context.Context, tx *sql.Tx, input Bundle, options Options) (_ Artifact, _ []tableWork, returnErr error) {
+	ctx, finish := migrationprogress.Start(ctx, "Compare CSV tables")
+	defer func() { finish(returnErr) }()
 	artifact := Artifact{Kind: ArtifactKind, Version: 1, Schema: options.Schema, Phase: options.Phase, Source: input.Hash,
 		Unmatched: input.Unmatched, Filters: input.Filters, Files: []File{}, Tables: []TablePlan{}, RollbackOptions: input.rollbackOptions}
 	var target string
 	if err := tx.QueryRowContext(ctx, `SELECT DB_NAME(),CONCAT(CONVERT(nvarchar(128),SERVERPROPERTY('ServerName')),N'/',DB_ID(),N'/',d.create_date)
 FROM sys.databases d WHERE d.database_id=DB_ID()`).Scan(&artifact.Database, &target); err != nil {
-		return artifact, nil, err
+		return artifact, nil, fmt.Errorf("inspect CSV migration target identity: %w", err)
 	}
 	artifact.Target = digest([]byte(target))
 	byTable := map[string][]File{}
@@ -92,21 +100,37 @@ FROM sys.databases d WHERE d.database_id=DB_ID()`).Scan(&artifact.Database, &tar
 	}
 	var works []tableWork
 	physicalTables := map[int]bool{}
-	for _, name := range sortedKeys(byTable) {
-		work, err := prepareTable(ctx, tx, name, byTable[name], input.snapshots[name])
+	for i, name := range sortedKeys(byTable) {
+		migrationprogress.Update(ctx, "", i, len(byTable))
+		work, err := migrationprogress.Run(ctx, "Compare "+name, func(ctx context.Context) (tableWork, error) {
+			work, err := prepareTable(ctx, tx, name, byTable[name], input.snapshots[name])
+			if err != nil {
+				return work, err
+			}
+			if physicalTables[work.meta.Object] {
+				return work, fmt.Errorf("%s: multiple routes target the same SQL Server table", name)
+			}
+			work.previewLimit = options.PreviewRows
+			err = work.inspect(ctx, tx)
+			if err == nil {
+				migrationprogress.Update(ctx, fmt.Sprintf("Source rows %d", len(work.rows)), 0, 0)
+			}
+			return work, err
+		})
 		if err != nil {
 			return artifact, nil, err
 		}
-		if physicalTables[work.meta.Object] {
-			return artifact, nil, fmt.Errorf("%s: multiple routes target the same SQL Server table", name)
-		}
 		physicalTables[work.meta.Object] = true
-		if err := work.inspect(ctx, tx); err != nil {
-			return artifact, nil, err
+		if len(work.previews) != 0 {
+			if artifact.RowPreviews == nil {
+				artifact.RowPreviews = map[string][]RowPreview{}
+			}
+			artifact.RowPreviews[work.plan.Table] = work.previews
 		}
 		works = append(works, work)
 		artifact.Tables = append(artifact.Tables, work.plan)
 	}
+	migrationprogress.Update(ctx, "", len(byTable), len(byTable))
 	artifact.Hash = artifact.fingerprint()
 	return artifact, works, nil
 }
@@ -123,10 +147,12 @@ func (w *tableWork) stageForReview(ctx context.Context, tx *sql.Tx) error {
 	if err := w.stage(ctx, tx); err != nil {
 		return err
 	}
+	migrationprogress.Update(ctx, "Match staged rows", 0, 0)
 	return w.observe(ctx, tx)
 }
 
 func Apply(ctx context.Context, db *sql.DB, request ApplyOptions) ([]TablePlan, error) {
+	ctx = migrationprogress.WithReporter(ctx, request.Progress)
 	if err := request.Artifact.Validate(request.Hash, request.Acks); err != nil {
 		return nil, err
 	}
@@ -136,38 +162,49 @@ func Apply(ctx context.Context, db *sql.DB, request ApplyOptions) ([]TablePlan, 
 	if request.LockTimeout < 0 || request.LockTimeout > math.MaxInt32*time.Millisecond {
 		return nil, fmt.Errorf("invalid CSV lock timeout")
 	}
-	input, err := Load(ctx, request.Options)
+	input, err := migrationprogress.Run(ctx, "Check reviewed CSV sources", func(ctx context.Context) (Bundle, error) {
+		input, err := Load(ctx, request.Options)
+		if err != nil {
+			return input, err
+		}
+		if input.Hash != request.Artifact.Source || !reflect.DeepEqual(input.Filters, request.Artifact.Filters) {
+			return input, fmt.Errorf("CSV inputs or filters changed; generate a fresh preview")
+		}
+		if !reflect.DeepEqual(input.rollbackOptions, request.Artifact.RollbackOptions) {
+			return input, fmt.Errorf("CSV rollback options changed; generate a fresh preview")
+		}
+		return input, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if input.Hash != request.Artifact.Source || !reflect.DeepEqual(input.Filters, request.Artifact.Filters) {
-		return nil, fmt.Errorf("CSV inputs or filters changed; generate a fresh preview")
-	}
-	if !reflect.DeepEqual(input.rollbackOptions, request.Artifact.RollbackOptions) {
-		return nil, fmt.Errorf("CSV rollback options changed; generate a fresh preview")
 	}
 	var results []TablePlan
 	for _, phase := range []string{"pre-rules", "post-rules"} {
 		if request.Phase != "" && request.Phase != phase {
 			continue
 		}
-		if request.Artifact.tableRollback() {
-			committed, err := applyTables(ctx, db, request, input, phase)
-			results = append(results, committed...)
-			if err != nil {
-				return results, reportCSVFailure(results, err)
+		committed, err := migrationprogress.Run(ctx, "Apply CSV phase "+phase, func(ctx context.Context) ([]TablePlan, error) {
+			if request.Artifact.tableRollback() {
+				return applyTables(ctx, db, request, input, phase)
 			}
-			continue
-		}
-		if err := applyPhase(ctx, db, request, input, phase); err != nil {
+			if err := applyPhase(ctx, db, request, input, phase); err != nil {
+				return nil, err
+			}
+			return request.Artifact.tablesForPhase(phase), nil
+		})
+		results = append(results, committed...)
+		if err != nil {
+			if request.Artifact.tableRollback() {
+				err = reportCSVFailure(results, err)
+			}
 			return results, err
 		}
-		results = append(results, request.Artifact.tablesForPhase(phase)...)
 	}
 	return results, nil
 }
 
 func applyPhase(ctx context.Context, db *sql.DB, request ApplyOptions, input Bundle, phase string) (returnErr error) {
+	migrationprogress.Update(ctx, "Acquiring CSV migration lock", 0, 0)
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
@@ -190,12 +227,14 @@ SELECT @status`, nativesql.LockResource, request.LockTimeout.Milliseconds()).Sca
 	if err := executeWork(ctx, tx, works); err != nil {
 		return err
 	}
+	migrationprogress.Update(ctx, "Committing CSV phase "+phase, 0, 0)
 	return tx.Commit()
 }
 
 func inspectReviewedPhase(ctx context.Context, tx *sql.Tx, request ApplyOptions, input Bundle, phase string) ([]tableWork, error) {
 	options := request.Options
 	options.Phase = phase
+	options.PreviewRows = 0
 	actual, works, err := inspect(ctx, tx, input, options)
 	if err != nil {
 		return nil, err
@@ -256,7 +295,13 @@ func workOrder(works []tableWork, deletes bool) ([]tableWork, error) {
 	return orderByDependencies(tables, dependencies)
 }
 
-func (w tableWork) execute(ctx context.Context, tx *sql.Tx, deleting bool) error {
+func (w tableWork) execute(ctx context.Context, tx *sql.Tx, deleting bool) (returnErr error) {
+	action := "Write CSV rows to "
+	if deleting {
+		action = "Delete reviewed rows from "
+	}
+	ctx, finish := migrationprogress.Start(ctx, action+w.meta.Name)
+	defer func() { finish(returnErr) }()
 	if err := w.stage(ctx, tx); err != nil {
 		return err
 	}
@@ -281,11 +326,20 @@ func (w tableWork) executeStaged(ctx context.Context, tx *sql.Tx, deleting bool)
 		group := change.action + "\x00" + strings.Join(change.fields, "\x00")
 		groups[group] = append(groups[group], change)
 	}
+	total := w.plan.Inserts + w.plan.Updates
+	if deleting {
+		total = w.plan.ExplicitDeletes + w.plan.SnapshotDeletes
+	}
+	completed := 0
+	label := "Executing reviewed changes for " + w.meta.Name
+	migrationprogress.Update(ctx, label, 0, total)
 	for _, group := range sortedKeys(groups) {
 		for batch := range slices.Chunk(groups[group], 1000) {
 			if err := w.executeBatch(ctx, tx, batch); err != nil {
 				return err
 			}
+			completed += len(batch)
+			migrationprogress.Update(ctx, label, completed, total)
 		}
 	}
 	return nil

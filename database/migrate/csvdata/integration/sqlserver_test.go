@@ -36,6 +36,7 @@ INSERT INTO dbo.AsCode (ID,Label) VALUES (1,N'old'),(2,N'remove'),(7,N'unrelated
 			"AS.csv.yaml": {Data: []byte(`version: 1
 defaults:
   schema: dbo
+  dialect: standard
   tablePattern: '^(?P<table>AsCode)(_[A-Z]{2})?\.csv$'
 layers:
   country: {values: [BW], match: ['**/*_${value}.csv'], valuePattern: '[A-Z]{2}'}

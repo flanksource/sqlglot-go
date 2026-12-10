@@ -14,12 +14,13 @@ import (
 )
 
 type Options struct {
-	Run    string
-	Parent string
-	Kind   history.Kind
-	Target string
-	Name   string
-	Store  *history.Store
+	Run      string
+	Parent   string
+	Kind     history.Kind
+	Target   string
+	Name     string
+	Store    *history.Store
+	NoRender bool
 }
 
 func Run[T any](ctx context.Context, opts Options, fn func(context.Context, *history.Record, *task.Task) (T, error)) (T, error) {
@@ -33,7 +34,11 @@ func Run[T any](ctx context.Context, opts Options, fn func(context.Context, *his
 	if err := opts.Store.Claim(ctx, opts.Run); err != nil {
 		return zero, err
 	}
-	group := clicky.StartGroup[T](opts.Name, task.WithGroupID(opts.Run), task.WithKind("sqlglot-"+string(opts.Kind)))
+	options := []task.TaskGroupOption{task.WithGroupID(opts.Run), task.WithKind("sqlglot-" + string(opts.Kind))}
+	if opts.NoRender {
+		options = append(options, task.WithNoRender())
+	}
+	group := clicky.StartGroup[T](opts.Name, options...)
 	run := group.Add(opts.Name, func(taskCtx commonscontext.Context, t *task.Task) (T, error) {
 		record := history.Record{ID: opts.Run, Parent: opts.Parent, Kind: opts.Kind, Target: opts.Target, CreatedAt: time.Now().UTC()}
 		value, err := fn(taskCtx, &record, t)
