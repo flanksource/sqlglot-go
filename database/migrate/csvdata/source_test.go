@@ -1,6 +1,7 @@
 package csvdata
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,7 @@ var _ = Describe("CSV sources", func() {
 			Expect(root.Symlink("missing", ".tmp/scratch.csv")).To(Succeed())
 			Expect(root.Symlink("missing", "unrelated-link")).To(Succeed())
 
-			bundle, err := Load(Directory(root), "dbo", nil)
+			bundle, err := Load(context.Background(), Options{Files: Directory(root), Schema: "dbo"})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(bundle.Files).To(HaveLen(2))
 			Expect(bundle.Files[0]).To(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
@@ -72,10 +73,10 @@ var _ = Describe("CSV sources", func() {
 			Expect(root.Symlink(outside, "items.csv")).To(Succeed())
 			Expect(root.Symlink(outside, "items.csv.yaml")).To(Succeed())
 
-			_, err := Load(Directory(root), "dbo", nil)
+			_, err := Load(context.Background(), Options{Files: Directory(root), Schema: "dbo"})
 			Expect(err).To(MatchError(ContainSubstring("items.csv.yaml resolves outside")))
 			Expect(root.Remove("items.csv.yaml")).To(Succeed())
-			_, err = Load(Directory(root), "dbo", nil)
+			_, err = Load(context.Background(), Options{Files: Directory(root), Schema: "dbo"})
 			Expect(err).To(MatchError(ContainSubstring("items.csv resolves outside")))
 		})
 	})
@@ -93,7 +94,7 @@ layers:
 			"Items_BW.csv": {Data: []byte("ID\n2\n")},
 			"Items_KE.csv": {Data: []byte("ID\n3\n")},
 		}
-		bundle, err := Load(files, "dbo", filters)
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo", Filters: filters})
 		Expect(err).NotTo(HaveOccurred())
 		var paths []string
 		for _, file := range bundle.Files {
@@ -121,7 +122,7 @@ layers:
 			"overrides/dev/AsCode_BW.csv": {Data: []byte("ID,Name\n1,Development\n")},
 			"overrides/qa/AsCode_BW.csv":  {Data: []byte("ID,Name\n1,QA\n")},
 		}
-		bundle, err := Load(files, "dbo", map[string]string{"country": "none,BW", "env": "!dev"})
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo", Filters: map[string]string{"country": "none,BW", "env": "!dev"}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(bundle.Files).To(HaveLen(3))
 		Expect(bundle.Files[2].Tags).To(Equal(map[string]string{"country": "BW", "env": "qa"}))

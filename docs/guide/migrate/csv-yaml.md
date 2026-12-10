@@ -57,6 +57,7 @@ In this example `ItemLabel.csv`, `ItemLabel_ZA.csv`, and `overrides/qa/ItemLabel
 | `tables.<schema.table>.sources` | List of explicit source paths or globs. `**` can match nested directories. A match in more than one table is an error. |
 | `tables.<schema.table>.snapshotFiles` | Exact untagged base CSV paths for `delete: snapshot` and `delete: snapshot-if-base`. Both modes require these paths. Globs are rejected. |
 | `layers` | Map of named [file selection layers](#layers-and-filters). |
+| `transformers` | Map of named [exec transformers](#exec-transformers) that generate CSV files at plan and apply time. |
 
 Explicit `sources` and a sidecar `table` can route the same file when they agree. The regex is used when neither gives a target. Unmapped CSV paths appear in the review's `unmatched` list. A sidecar can omit `table` if the root config already routes its CSV to a table.
 
@@ -105,6 +106,59 @@ Quoted cells keep their text. For example, unquoted `\N` is SQL `NULL` by defaul
 Override a filter with repeatable `--layer NAME=FILTER`. A file must pass every layer. A filter can include `none`, specific tags, or `*` for all tags and untagged files. Commas combine terms. `!TAG` excludes a tag. With only exclusions, selection starts with all values. Unknown values and conflicting tags fail planning.
 
 For the example above, `--layer 'country=none,ZA' --layer 'env=none,qa'` includes the base files, the ZA files, and the QA overlays. For a shared key, the most specific row wins when its tags include all the other row's non-base tags and at least one additional tag. Identical tag sets and competing overlays without one most specific row are errors.
+
+## Exec transformers
+
+A transformer is a command that turns non-CSV source files into CSV files. Use one when a table's desired state is defined in another format, such as XML, and you want the whole table managed with snapshot deletes. The loader runs each transformer once per plan and once per apply. The generated files then join the CSV tree under the transformer's `output` directory and are routed like any other CSV file.
+
+```yaml
+version: 1
+transformers:
+  auth:
+    command: [oipa-cli, auth, csv]
+    inputs: ['rules/**/Auth*.xml']
+    output: generated/auth
+    timeout: 5m
+    options:
+      environment: qa
+tables:
+  dbo.AsAuthCompany:
+    sources: [generated/auth/AsAuthCompany.csv]
+    phase: post-rules
+    delete: snapshot
+    snapshotFiles: [generated/auth/AsAuthCompany.csv]
+```
+
+| Transformer field | Meaning |
+| --- | --- |
+| `command` | Required argument list. It runs without a shell, from the CSV root, and is resolved on the `PATH` of the process that plans or applies the migration. For a deployment that runs on a server, that is the server's `PATH`. A command that is not found fails the load. |
+| `inputs` | Root-relative globs for the source files the command reads. Matches must be regular files visible to Git. Their contents are part of the plan fingerprint. |
+| `output` | Required root-relative directory under which the generated files appear. It must not contain any file on disk, and it must not overlap another transformer's output. |
+| `timeout` | Go duration. Defaults to `5m`. |
+| `phase` | Optional `pre-rules` or `post-rules`. Planning or applying the other phase skips the transformer, so a `post-rules` transformer can read rows the rules deployment creates. Without a selected phase it always runs. |
+| `options` | String map passed through unchanged. An application that embeds sqlglot-go can add run-time options, which override these, through `csvdata.Options.TransformOptions`. |
+
+The command receives one environment variable, `SQLGLOT_OPTIONS_FILE`. It holds the absolute path of a JSON request, which is readable only by the current user because it carries the target DSN:
+
+```json
+{
+  "transformer": "auth",
+  "source": {"dir": "/abs/csv/root", "files": ["rules/Auth.xml", "rules/pc/Auth.qa.xml"]},
+  "target": {"kind": "db", "dsn": "sqlserver://…", "driver": "sqlserver", "schema": "dbo"},
+  "outputDir": "/tmp/sqlglot-transform-…/auth/output",
+  "phase": "post-rules",
+  "layers": {"country": ["ZA", "none"]},
+  "options": {"environment": "qa"}
+}
+```
+
+- **`target`** is the migration target. It is either `{"kind": "db", "dsn", "driver", "schema"}`, or `{"kind": "file", "path"}` when the embedding application supplies a file. Transformers may read the target, but must not write to it.
+- **`layers`** holds the selected values of each layer.
+- **`outputDir`** is an empty directory. Write only `.csv` and `.csv.yaml` files to it. Subdirectories are allowed.
+
+A non-zero exit fails the load and reports the transformer's stderr. Go transformers can decode the request with `csvdata.ReadTransformRequest(os.Getenv(csvdata.OptionsFileEnv))`.
+
+Transformers need a CSV root on disk, so uploaded CSV bundles in HTTP requests cannot use them. Apply runs the transformer again. If the inputs, the target, or the transformer's output have changed since review, the source fingerprint differs and apply asks for a fresh plan. A transformer that reads the target must therefore produce stable output, for example deterministic identifiers and sorted rows.
 
 ## Delete policies and phase execution
 
