@@ -69,6 +69,7 @@ type config struct {
 	} `yaml:"defaults"`
 	Tables          map[string]tableSettings `yaml:"tables"`
 	Layers          map[string]layer         `yaml:"layers"`
+	Transformers    map[string]transformer   `yaml:"transformers"`
 	RollbackOptions *RollbackOptions         `yaml:"rollbackOptions"`
 }
 
@@ -106,13 +107,17 @@ func loadYAML(body []byte, destination any) error {
 	return nil
 }
 
-func Load(root fs.FS, schema string, filters map[string]string) (Bundle, error) {
-	return load(context.Background(), root, schema, filters)
-}
-
-func load(ctx context.Context, root fs.FS, schema string, filters map[string]string) (Bundle, error) {
+// Load reads the CSV sources, running any declared transformers, and checks their settings.
+func Load(ctx context.Context, options Options) (Bundle, error) {
+	if options.Files == nil {
+		return Bundle{}, fmt.Errorf("CSV migrations require captured source files")
+	}
+	if options.Phase != "" && !contains([]string{"pre-rules", "post-rules"}, options.Phase) {
+		return Bundle{}, fmt.Errorf("unknown CSV phase %q", options.Phase)
+	}
 	var cfg config
 	var result Bundle
+	root, schema := options.Files, options.Schema
 	files, err := discoverSources(ctx, root)
 	if err != nil {
 		return result, err
@@ -179,7 +184,10 @@ func load(ctx context.Context, root fs.FS, schema string, filters map[string]str
 	if snapshotPolicy(cfg.Defaults.Delete) {
 		return result, fmt.Errorf("snapshot deletion requires a table declaration")
 	}
-	layers, err := compileLayers(cfg.Layers, filters)
+	if err := validateTransformers(cfg.Transformers); err != nil {
+		return result, fmt.Errorf("%s: %w", ConfigName, err)
+	}
+	layers, err := compileLayers(cfg.Layers, options.Filters)
 	if err != nil {
 		return result, err
 	}
@@ -192,8 +200,15 @@ func load(ctx context.Context, root fs.FS, schema string, filters map[string]str
 		result.snapshots[table] = settings.SnapshotFiles
 	}
 	inputHashes := map[string]string{ConfigName: digest(global)}
+	generated, err := transformRun{root: root, options: options, layers: result.Filters, files: files, hashes: inputHashes}.runTransformers(ctx, cfg.Transformers)
+	if err != nil {
+		return result, err
+	}
+	for name := range generated {
+		files[name] = 0
+	}
 	paths := sortedKeys(files)
-	mappings, err := loadMappings(ctx, root, files, paths)
+	mappings, err := loadMappings(ctx, root, files, paths, generated)
 	if err != nil {
 		return result, err
 	}
@@ -201,7 +216,8 @@ func load(ctx context.Context, root fs.FS, schema string, filters map[string]str
 		if !strings.HasSuffix(name, ".csv") {
 			continue
 		}
-		source := csvFile{name: name, mode: files[name], mapping: mappings[name]}
+		body, virtual := generated[name]
+		source := csvFile{name: name, mode: files[name], mapping: mappings[name], generated: body, virtual: virtual}
 		if err := source.validate(); err != nil {
 			return result, err
 		}
@@ -221,9 +237,12 @@ func load(ctx context.Context, root fs.FS, schema string, filters map[string]str
 }
 
 type csvFile struct {
-	name    string
-	mode    fs.FileMode
-	mapping csvMapping
+	name      string
+	mode      fs.FileMode
+	mapping   csvMapping
+	generated []byte
+	// virtual marks a file a transformer generated; generated holds its contents.
+	virtual bool
 }
 
 func (file csvFile) validate() error {
@@ -257,7 +276,7 @@ func readMapping(ctx context.Context, root fs.FS, name string, mode fs.FileMode)
 	return io.ReadAll(link)
 }
 
-func loadMappings(ctx context.Context, root fs.FS, files map[string]fs.FileMode, paths []string) (map[string]csvMapping, error) {
+func loadMappings(ctx context.Context, root fs.FS, files map[string]fs.FileMode, paths []string, generated map[string][]byte) (map[string]csvMapping, error) {
 	mappings := make(map[string]csvMapping)
 	for _, name := range paths {
 		if name == ConfigName || !IsConfigPath(name) {
@@ -270,9 +289,12 @@ func loadMappings(ctx context.Context, root fs.FS, files map[string]fs.FileMode,
 		if _, exists := files[csv]; !exists {
 			return nil, fmt.Errorf("orphan CSV sidecar %s", name)
 		}
-		body, err := readMapping(ctx, root, name, files[name])
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
+		body, virtual := generated[name]
+		if !virtual {
+			var err error
+			if body, err = readMapping(ctx, root, name, files[name]); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
 		}
 		mapping := csvMapping{body: body}
 		if err := loadYAML(body, &mapping.sidecar); err != nil {
@@ -353,9 +375,12 @@ func loadFile(ctx context.Context, root fs.FS, cfg config, source csvFile, schem
 	if local.body != nil {
 		hashes[name+".yaml"] = digest(local.body)
 	}
-	if link != nil {
+	switch {
+	case source.virtual:
+		file.contents = source.generated
+	case link != nil:
 		file.contents, err = io.ReadAll(link)
-	} else {
+	default:
 		file.contents, err = fs.ReadFile(root, name)
 	}
 	if err != nil {

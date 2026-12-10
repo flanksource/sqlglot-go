@@ -1,6 +1,7 @@
 package csvdata
 
 import (
+	"context"
 	"testing/fstest"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -10,7 +11,7 @@ import (
 var _ = Describe("CSV rollback options", func() {
 	It("validates the rollback scope in the mapping", func() {
 		files := fstest.MapFS{ConfigName: {Data: []byte("version: 1\nrollbackOptions: {scope: session}\n")}}
-		_, err := Load(files, "dbo", nil)
+		_, err := Load(context.Background(), Options{Files: files, Schema: "dbo"})
 		Expect(err).To(MatchError(ContainSubstring("rollbackOptions.scope must be phase or table")))
 	})
 

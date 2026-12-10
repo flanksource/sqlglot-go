@@ -1,6 +1,7 @@
 package csvdata
 
 import (
+	"context"
 	"testing"
 	"testing/fstest"
 
@@ -27,7 +28,7 @@ layers:
 			"Items_BW.csv": {Data: []byte("ID\n2\n")},
 			"Items_KE.csv": {Data: []byte("ID\n3\n")},
 		}
-		bundle, err := Load(files, "dbo", filters)
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo", Filters: filters})
 		Expect(err).NotTo(HaveOccurred())
 		var paths []string
 		for _, file := range bundle.Files {
@@ -55,7 +56,7 @@ layers:
 			"overrides/dev/AsCode_BW.csv": {Data: []byte("ID,Name\n1,Development\n")},
 			"overrides/qa/AsCode_BW.csv":  {Data: []byte("ID,Name\n1,QA\n")},
 		}
-		bundle, err := Load(files, "dbo", map[string]string{"country": "none,BW", "env": "!dev"})
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo", Filters: map[string]string{"country": "none,BW", "env": "!dev"}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(bundle.Files).To(HaveLen(3))
 		Expect(bundle.Files[2].Tags).To(Equal(map[string]string{"country": "BW", "env": "qa"}))

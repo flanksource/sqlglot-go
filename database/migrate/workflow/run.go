@@ -10,6 +10,7 @@ import (
 
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/history"
+	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	dbtarget "github.com/flanksource/sqlglot-go/database/target"
 )
 
@@ -83,6 +84,9 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	record.Dialect, record.Schemas = conn.Dialect, []string{conn.Schema}
 	planOpts := opts.Plan
 	planOpts.Dialect, planOpts.Schema = conn.Dialect, conn.Schema
+	if planOpts.CSV.Transform == (csvdata.TransformTarget{}) {
+		planOpts.CSV.Transform = csvdata.TransformTarget{DSN: conn.DSN, Driver: conn.Dialect, Schema: conn.Schema}
+	}
 	t.SetDescription("Reviewing migration")
 	var plan PlanResult
 	if len(apply.Artifact) > 0 {

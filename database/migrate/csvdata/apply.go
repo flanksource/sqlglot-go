@@ -21,6 +21,11 @@ type Options struct {
 	Schema  string
 	Filters map[string]string
 	Phase   string
+	// Transform is the target handed to transformers declared in AS.csv.yaml.
+	Transform TransformTarget
+	// TransformOptions are run-time options for every transformer; they
+	// override the options AS.csv.yaml declares.
+	TransformOptions map[string]string
 }
 
 type ApplyOptions struct {
@@ -32,7 +37,7 @@ type ApplyOptions struct {
 }
 
 func Plan(ctx context.Context, db *sql.DB, options Options) (_ Artifact, returnErr error) {
-	input, err := loadOptions(ctx, options)
+	input, err := Load(ctx, options)
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -59,16 +64,6 @@ func Plan(ctx context.Context, db *sql.DB, options Options) (_ Artifact, returnE
 		}
 	}
 	return artifact, tx.Rollback()
-}
-
-func loadOptions(ctx context.Context, options Options) (Bundle, error) {
-	if options.Files == nil {
-		return Bundle{}, fmt.Errorf("CSV migrations require captured source files")
-	}
-	if options.Phase != "" && !contains([]string{"pre-rules", "post-rules"}, options.Phase) {
-		return Bundle{}, fmt.Errorf("unknown CSV phase %q", options.Phase)
-	}
-	return load(ctx, options.Files, options.Schema, options.Filters)
 }
 
 func inspect(ctx context.Context, tx *sql.Tx, input Bundle, options Options) (Artifact, []tableWork, error) {
@@ -141,7 +136,7 @@ func Apply(ctx context.Context, db *sql.DB, request ApplyOptions) ([]TablePlan, 
 	if request.LockTimeout < 0 || request.LockTimeout > math.MaxInt32*time.Millisecond {
 		return nil, fmt.Errorf("invalid CSV lock timeout")
 	}
-	input, err := loadOptions(ctx, request.Options)
+	input, err := Load(ctx, request.Options)
 	if err != nil {
 		return nil, err
 	}

@@ -36,6 +36,8 @@ type Connection struct {
 	DB      *sql.DB
 	Dialect string
 	Schema  string
+	// DSN is the resolved, normalized connection string the database was opened with.
+	DSN string
 }
 
 // Open resolves a named connection, normalizes the driver and DSN, and pings
@@ -102,5 +104,5 @@ func Open(ctx context.Context, opts OpenOptions) (Connection, error) {
 	if err := db.PingContext(ctx); err != nil {
 		return Connection{}, errors.Join(err, db.Close())
 	}
-	return Connection{DB: db, Dialect: dialect, Schema: schema}, nil
+	return Connection{DB: db, Dialect: dialect, Schema: schema, DSN: dsn}, nil
 }
