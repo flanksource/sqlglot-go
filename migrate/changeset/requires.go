@@ -8,14 +8,15 @@ import (
 )
 
 // requires records the structural edges between changes of one diff: a new
-// member needs its new table and columns, and a drop needs the drops of
-// everything still referencing what it removes.
+// member needs its new table and columns, a new foreign key the new key it
+// references, and a drop needs the drops of everything still referencing what
+// it removes.
 func (s *Set) requires(diff []schema.Change) {
 	for _, c := range diff {
 		switch c := c.(type) {
 		case *schema.AddTable:
 			for _, fk := range c.T.ForeignKeys {
-				s.requireReferenced(s.sources[c], c.T, fk)
+				s.requireReferenced(s.sources[c], diff, c.T, fk)
 			}
 		case *schema.DropTable:
 			s.requireUnreferenced(s.sources[c], diff, c.T, nil)
@@ -31,7 +32,7 @@ func (s *Set) requiresMembers(diff []schema.Change, modify *schema.ModifyTable) 
 		switch c := child.(type) {
 		case *schema.AddForeignKey:
 			s.requireColumns(id, modify.T, c.F.Columns...)
-			s.requireReferenced(id, modify.T, c.F)
+			s.requireReferenced(id, diff, modify.T, c.F)
 		case *schema.AddIndex:
 			s.requireColumns(id, modify.T, partColumns(c.I)...)
 		case *schema.ModifyIndex:
@@ -52,13 +53,39 @@ func (s *Set) requiresMembers(diff []schema.Change, modify *schema.ModifyTable) 
 }
 
 // requireReferenced makes a new foreign key need its referenced table and
-// columns when the same diff creates them.
-func (s *Set) requireReferenced(id string, owner *schema.Table, fk *schema.ForeignKey) {
+// columns when the same diff creates them, and the key over its referenced
+// columns when the same diff adds it.
+func (s *Set) requireReferenced(id string, diff []schema.Change, owner *schema.Table, fk *schema.ForeignKey) {
 	if fk.RefTable == nil || s.sameTable(fk.RefTable, owner) {
 		return
 	}
 	s.requireIfPresent(id, s.idOf("add", "table", s.dialect.tableName(fk.RefTable), ""))
 	s.requireColumns(id, fk.RefTable, fk.RefColumns...)
+	s.requireReferencedKey(id, diff, fk)
+}
+
+// requireReferencedKey makes a new foreign key need the unique index or primary
+// key the same diff adds over exactly its referenced columns: PostgreSQL refuses
+// a foreign key whose referenced columns have no such key yet.
+func (s *Set) requireReferencedKey(id string, diff []schema.Change, fk *schema.ForeignKey) {
+	for _, c := range diff {
+		modify, ok := c.(*schema.ModifyTable)
+		if !ok || !s.sameTable(modify.T, fk.RefTable) {
+			continue
+		}
+		for _, child := range modify.Changes {
+			switch m := child.(type) {
+			case *schema.AddIndex:
+				if m.I.Unique && sameColumns(partColumns(m.I), fk.RefColumns) {
+					s.requireIfPresent(id, s.sources[child])
+				}
+			case *schema.AddPrimaryKey:
+				if sameColumns(partColumns(m.P), fk.RefColumns) {
+					s.requireIfPresent(id, s.sources[child])
+				}
+			}
+		}
+	}
 }
 
 func (s *Set) requireColumns(id string, table *schema.Table, columns ...*schema.Column) {
@@ -146,4 +173,17 @@ func hasColumn(columns []*schema.Column, column *schema.Column) bool {
 		}
 	}
 	return false
+}
+
+// sameColumns reports whether a and b name the same columns, in any order.
+func sameColumns(a, b []*schema.Column) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, column := range a {
+		if !hasColumn(b, column) {
+			return false
+		}
+	}
+	return true
 }
