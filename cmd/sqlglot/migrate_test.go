@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"os"
@@ -103,7 +104,7 @@ var _ = Describe("CSV migration CLI flags", func() {
 			"overrides/dev/ItemLabel_ZA.csv": {Data: []byte(csv)},
 			"overrides/qa/ItemLabel_ZA.csv":  {Data: []byte(csv)},
 		}
-		bundle, err := csvdata.Load(files, "dbo", map[string]string{"country": "none,ZA", "env": "!dev"})
+		bundle, err := csvdata.Load(context.Background(), csvdata.Options{Files: files, Schema: "dbo", Filters: map[string]string{"country": "none,ZA", "env": "!dev"}})
 		Expect(err).NotTo(HaveOccurred())
 		routes := make(map[string]string, len(bundle.Files))
 		for _, file := range bundle.Files {

@@ -1,6 +1,7 @@
 package csvsource
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +56,7 @@ var _ = Describe("CSV sources from a Git checkout", func() {
 		Expect(root.Symlink("missing", ".tmp/scratch.csv")).To(Succeed())
 		Expect(root.Symlink("missing", "unrelated-link")).To(Succeed())
 
-		bundle, err := csvdata.Load(Directory(root), "dbo", nil)
+		bundle, err := csvdata.Load(context.Background(), csvdata.Options{Files: Directory(root), Schema: "dbo"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(bundle.Files).To(HaveLen(2))
 		Expect(bundle.Files[0]).To(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
@@ -65,16 +66,22 @@ var _ = Describe("CSV sources from a Git checkout", func() {
 		Expect(bundle.Unmatched).To(Equal([]string{"ignored.csv"}))
 	})
 
+	It("is a disk root exec transformers can run in", func() {
+		disk, ok := Directory(root).(csvdata.DiskFS)
+		Expect(ok).To(BeTrue())
+		Expect(disk.Dir()).To(Equal(root.Name()))
+	})
+
 	It("rejects CSV and mapping links outside the checkout", func() {
 		outside := filepath.Join(GinkgoT().TempDir(), "outside")
 		Expect(os.WriteFile(outside, []byte("ID\n1\n"), 0o600)).To(Succeed())
 		Expect(root.Symlink(outside, "items.csv")).To(Succeed())
 		Expect(root.Symlink(outside, "items.csv.yaml")).To(Succeed())
 
-		_, err := csvdata.Load(Directory(root), "dbo", nil)
+		_, err := csvdata.Load(context.Background(), csvdata.Options{Files: Directory(root), Schema: "dbo"})
 		Expect(err).To(MatchError(ContainSubstring("items.csv.yaml resolves outside")))
 		Expect(root.Remove("items.csv.yaml")).To(Succeed())
-		_, err = csvdata.Load(Directory(root), "dbo", nil)
+		_, err = csvdata.Load(context.Background(), csvdata.Options{Files: Directory(root), Schema: "dbo"})
 		Expect(err).To(MatchError(ContainSubstring("items.csv resolves outside")))
 	})
 })

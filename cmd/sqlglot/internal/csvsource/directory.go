@@ -22,6 +22,9 @@ type directory struct {
 	root *os.Root
 }
 
+// Dir is the directory exec transformers run in.
+func (d directory) Dir() string { return d.root.Name() }
+
 func (d directory) WalkDir(ctx context.Context, visit fs.WalkDirFunc) error {
 	absolute, err := filepath.Abs(d.root.Name())
 	if err != nil {
