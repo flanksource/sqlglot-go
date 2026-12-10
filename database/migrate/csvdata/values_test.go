@@ -14,6 +14,7 @@ var _ = Describe("CSV decimal binding", func() {
 		Entry("CSV rate in scientific notation", "decimal", "1.2345678901234567890123456789E-8", "0.000000012345678901234567890123456789"),
 		Entry("numeric with a positive exponent", "numeric", "-1.25e+3", "-1250"),
 		Entry("plain decimal", "decimal", "10.500", "10.500"),
+		Entry("ordinary invalid text reaches SQL Server conversion", "decimal", "example", "example"),
 		Entry("float", "float", "1e-100", "1e-100"),
 		Entry("text", "nvarchar", "1e-100", "1e-100"),
 	)
