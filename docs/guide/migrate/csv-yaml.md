@@ -76,10 +76,11 @@ delimiter: ','
 | --- | --- | --- |
 | `key` | Table primary key | An ordered list of existing key columns. Each file header must include them. Key cells must be nonempty and non-NULL. A table without a primary key requires an explicit key. |
 | `delimiter` | `,` | A single CSV separator character, for example `~`, `;`, or `"\t"`. |
+| `dialect` | `lenient` | Allows quoted spans inside fields. Set `standard` for strict CSV quoting. Applies with the configured delimiter. |
 | `ignoreColumns` | Empty list | Header names to ignore, matched case-insensitively. Key columns and `$delete` must remain usable. |
 | `phase` | `pre-rules` | `pre-rules` or `post-rules`. All selected files for one table must agree. |
 | `delete` | `explicit` | `disabled`, `explicit`, `snapshot`, or `snapshot-if-base`. Set snapshot policies only on a table. |
-| `values` | See below | Rules for unquoted blank and NULL values, with optional column overrides. |
+| `values` | See below | Rules for decoding blank and NULL values, with optional column overrides. |
 
 The CSV must be UTF-8. A UTF-8 byte-order mark is accepted. The first record is a header. Headers are trimmed and matched without case. Repeated, empty, unknown, or unwritable column names fail validation unless the column is explicitly ignored where allowed. Files for a table must share its ordered key, phase, and snapshot mode. A data row may omit a field by omitting that column from the file's header. The SQL Server target handles conversion to the destination types. Use `0x`-prefixed hex for binary values, a 36-character UUID for `uniqueidentifier`, and `0`, `1`, `true`, or `false` for `bit`.
 
@@ -87,12 +88,14 @@ The CSV must be UTF-8. A UTF-8 byte-order mark is accepted. The first record is 
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `values.blank` | `empty-string` | Decode an unquoted empty field as `empty-string` or `sql-null`, or reject it with `error`. |
-| `values.nullTokens` | `['\N']` | Exact tokens representing SQL `NULL` in unquoted fields. Use `[]` to clear inherited tokens. Empty strings are governed by `blank`. |
+| `values.blank` | `empty-string` | Decode a blank field as `empty-string` or `sql-null`, or reject it with `error`. In `standard` mode this rule applies to unquoted fields only. |
+| `values.nullTokens` | `['\N']` | Tokens representing SQL `NULL`. Use `[]` to clear inherited tokens. In `standard` mode this rule applies to unquoted fields only. |
 | `values.nullTokenCase` | `sensitive` | `sensitive` or `insensitive`. |
 | `values.columns.<column>` | Inherited | Overrides `blank`, `nullTokens`, or `nullTokenCase` for one target column. Column settings cannot nest. |
 
-Quoted cells keep their text. For example, unquoted `\N` is SQL `NULL` by default, while `"\N"` is the literal text. `""` is an empty string. Only character columns accept empty strings as values.
+In the default `lenient` dialect, double quotes can open or close a quoted span anywhere in a field. A doubled double quote inside that span becomes a literal double quote. The reader strips quote markers and trims leading and trailing characters through `U+0020` before applying the configured blank and NULL rules. For example, `Option "Fee waived"` decodes as `Option Fee waived`. An unterminated quoted span fails with its starting line number.
+
+With `dialect: standard`, quoted cells keep their text. For example, `"\N"` is literal text and `""` is an empty string even when the blank rule is `sql-null`. Only character columns accept empty strings as values.
 
 ## Layers and filters
 

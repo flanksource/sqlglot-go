@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,12 +66,18 @@ type MigrationOptions struct {
 	project         *workflow.Project
 	csvProjectDir   string
 	autoApprove     bool
+	progress        func(string)
+	resolve         dbtarget.ResolveConnection
+	sourceMessages  io.Writer
 }
 
 // defaultPlanPath is where migrate plan writes its plan file without --out.
 const defaultPlanPath = ".sqlglot-go/plan.json"
 
-type PlanOutput struct{ workflow.PlanResult }
+type PlanOutput struct {
+	workflow.PlanResult
+	savedPath string
+}
 
 // Pretty summarises what applying the plan does: a script plan as its plan
 // file renders it, any other artifact as its steps.
@@ -83,14 +90,7 @@ func (p PlanOutput) Pretty() api.Text {
 		return out
 	}
 	if p.CSVPlan != nil {
-		out := clicky.Text("CSV plan for "+p.CSVPlan.Database+" ("+p.CSVPlan.Phase+")", "font-bold")
-		if p.CSVPlan.RollbackOptions != nil {
-			out = out.NewLine().Append("  Rollback scope " + p.CSVPlan.RollbackOptions.Scope)
-		}
-		for _, ack := range p.Acks {
-			out = out.NewLine().Append("  ! Review and pass --ack "+ack, "text-red-600")
-		}
-		return out
+		return csvPlanSummary(p.CSVPlan, p.Acks)
 	}
 	out := clicky.Text("Plan for "+p.Dialect+" schema "+p.Schema, "font-bold")
 	destructive := 0
@@ -138,6 +138,9 @@ func (o ApplyOutput) Pretty() api.Text {
 func newMigrationPlanCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "migrate"}
 	cmd := clicky.AddNamedCommandWithContext("plan", parent, MigrationOptions{}, func(ctx context.Context, opts MigrationOptions) (PlanOutput, error) {
+		if terminal, ok := ctx.Value(migrationTerminalKey{}).(migrationTerminal); ok {
+			return PlanOutput{}, runMigrationTerminal(ctx, terminal, opts)
+		}
 		opts, err := migrationInput(ctx, opts, pathsAreSources)
 		if err != nil {
 			return PlanOutput{}, err
@@ -146,16 +149,20 @@ func newMigrationPlanCommand() *cobra.Command {
 		if err != nil {
 			return PlanOutput{}, err
 		}
+		output := PlanOutput{PlanResult: *payload.Plan}
 		if _, served := rpc.RequestFromContext(ctx); !served {
-			if err := writePlanFile(cmp.Or(opts.Output, defaultPlanPath), payload.Plan.Original); err != nil {
+			path := cmp.Or(opts.Output, defaultPlanPath)
+			if err := writePlanFile(path, payload.Plan.Original); err != nil {
 				return PlanOutput{}, err
 			}
+			output.savedPath = path
 		}
-		return PlanOutput{*payload.Plan}, nil
+		return output, nil
 	})
 	cmd.Short = "Plan a migration into a plan file without changing the database"
 	cmd.Long = migrationPlanHelp
-	jsonCLICommand(cmd)
+	jsonCLICommand(cmd, true)
+	addMigrationTerminal(cmd)
 	return cmd
 }
 
@@ -186,7 +193,7 @@ func newMigrationApplyCommand() *cobra.Command {
 	cmd.Short = "Apply a saved plan or plan and apply directly with --yes"
 	cmd.Long = migrationApplyHelp
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Plan and apply immediately, acknowledging all planned destructive changes (CLI only)")
-	jsonCLICommand(cmd)
+	jsonCLICommand(cmd, true)
 	return cmd
 }
 
@@ -205,7 +212,7 @@ func newMigrationReviewCommand() *cobra.Command {
 	})
 	cmd.Short = "Review a plan file without opening a database"
 	cmd.Long = migrationReviewHelp
-	jsonCLICommand(cmd)
+	jsonCLICommand(cmd, false)
 	return cmd
 }
 
@@ -273,7 +280,7 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 		return opts, err
 	}
 	if role == pathsAreSources && len(opts.Paths) > 0 && opts.CSVRoot == "" {
-		files, err := readBundleSources(opts.Paths, os.Stderr)
+		files, err := readBundleSources(opts.Paths, cmp.Or(opts.sourceMessages, io.Writer(os.Stderr)))
 		if err != nil {
 			return opts, err
 		}
@@ -320,7 +327,7 @@ func stageParams(args []string) (map[string]string, error) {
 
 func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workflow.RunResult, error) {
 	return withHistory(func(store *history.Store) (workflow.RunResult, error) {
-		return operation.Run(ctx, operation.Options{Run: opts.Run, Parent: opts.Parent, Kind: history.KindMigration, Target: opts.DSN, Name: "Migration " + mode, Store: store}, func(ctx context.Context, record *history.Record, t *task.Task) (result workflow.RunResult, returnErr error) {
+		return operation.Run(ctx, operation.Options{Run: opts.Run, Parent: opts.Parent, Kind: history.KindMigration, Target: opts.DSN, Name: "Migration " + mode, Store: store, NoRender: opts.progress != nil}, func(ctx context.Context, record *history.Record, t *task.Task) (result workflow.RunResult, returnErr error) {
 			params, err := stageParams(opts.Params)
 			if err != nil {
 				return workflow.RunResult{}, err
@@ -332,6 +339,9 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 				return workflow.RunResult{}, err
 			}
 			plan.CSV = csvdata.Options{Filters: filters, Phase: opts.CSVPhase}
+			if mode == "plan" && opts.progress != nil {
+				plan.CSV.PreviewRows = 20
+			}
 			if opts.CSVRoot != "" {
 				openRoot := os.OpenRoot
 				if opts.csvProjectDir != "" {
@@ -359,9 +369,13 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 				defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
 				plan.Bundle = root.FS()
 			}
+			resolve := opts.resolve
+			if resolve == nil {
+				resolve = connectionResolver(opts.ConnectionsDir)
+			}
 			return workflow.Execute(ctx, workflow.RunOptions{
-				Mode: mode, Target: dbtarget.OpenOptions{DSN: opts.DSN, Driver: opts.Driver, Schema: opts.Schema, ResolveConnection: connectionResolver(opts.ConnectionsDir)},
-				Plan: plan, Acks: opts.Acks, ArtifactContent: opts.ArtifactContent, LockTimeout: opts.LockTimeout, AutoApprove: opts.autoApprove,
+				Mode: mode, Target: dbtarget.OpenOptions{DSN: opts.DSN, Driver: opts.Driver, Schema: opts.Schema, ResolveConnection: resolve},
+				Plan: plan, Acks: opts.Acks, ArtifactContent: opts.ArtifactContent, LockTimeout: opts.LockTimeout, AutoApprove: opts.autoApprove, Progress: opts.progress,
 			}, record, t)
 		})
 	})

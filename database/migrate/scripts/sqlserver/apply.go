@@ -1,6 +1,7 @@
 package sqlserver
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
 
 type Result struct {
@@ -79,7 +82,7 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 			}
 		}
 	}
-	if err := cfg.report(ProgressCheck, "", func() error { return s.verify(ctx, file) }); err != nil {
+	if err := cfg.report(ctx, ProgressCheck, "", func(ctx context.Context) error { return s.verify(ctx, file) }); err != nil {
 		return result, err
 	}
 	if err := s.absorb(ctx); err != nil {
@@ -172,7 +175,7 @@ func (r *applyRun) schema(ctx context.Context, result *Result) error {
 		return nil
 	}
 	applied := 0
-	err := r.cfg.report(ProgressSchema, "", func() (err error) {
+	err := r.cfg.report(ctx, ProgressSchema, "", func(ctx context.Context) (err error) {
 		applied, err = runSchema(ctx, r.s.opts.DB, r.s.conn, *step, r.cfg.schemaLockTimeout)
 		return err
 	})
@@ -225,7 +228,7 @@ func (r *applyRun) phase(ctx context.Context, result *Result, phase scripts.Phas
 		r.markStale(item.Script.ID)
 		if len(item.EffectsUnknown) > 0 {
 			r.unverified = true
-			if err := r.cfg.report(ProgressCheck, item.Script.ID, func() error { return r.unpredicted(ctx, item.Script.ID, result.Applied) }); err != nil {
+			if err := r.cfg.report(ctx, ProgressCheck, item.Script.ID, func(ctx context.Context) error { return r.unpredicted(ctx, item.Script.ID, result.Applied) }); err != nil {
 				return errors.Join(append(r.failures, err)...)
 			}
 		}
@@ -235,6 +238,8 @@ func (r *applyRun) phase(ctx context.Context, result *Result, phase scripts.Phas
 
 func (r *applyRun) runScript(ctx context.Context, result *Result, planned scripts.Pending) (scripts.Pending, bool, error) {
 	p := Progress{Step: ProgressScript, Script: planned.Script.ID}
+	ctx, finish := migrationprogress.Start(ctx, "Run script "+cmp.Or(planned.Script.Name, planned.Script.ID))
+	defer func() { finish(p.Err) }()
 	r.cfg.emit(p)
 	p.Done = true
 	item, err := r.settle(ctx, planned)
@@ -250,6 +255,9 @@ func (r *applyRun) runScript(ctx context.Context, result *Result, planned script
 	warned, stop := r.failed(ctx, result, item.Script.ID, err)
 	if warned {
 		p.Warning = err
+		if current := task.TaskFromContext(ctx); current != nil {
+			current.Warnf("%v", err)
+		}
 	} else {
 		p.Err = err
 	}

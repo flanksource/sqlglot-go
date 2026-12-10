@@ -10,6 +10,7 @@ import (
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	scriptplan "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
@@ -72,7 +73,10 @@ func applyRequest(a engine.Artifact, opts ApplyOptions) engine.ApplyRequest {
 // unit, each in its own transaction where the dialect has them, so a failed
 // run keeps the units before it and a second apply resumes after them.
 func Apply(ctx context.Context, db *sql.DB, opts ApplyOptions) (any, error) {
-	if err := Validate(opts); err != nil {
+	ctx = migrationprogress.WithReporter(ctx, opts.Progress)
+	if _, err := migrationprogress.Run(ctx, "Validate reviewed migration", func(context.Context) (struct{}, error) {
+		return struct{}{}, Validate(opts)
+	}); err != nil {
 		return nil, err
 	}
 	pf, err := readPlanFile(opts.Artifact)

@@ -111,6 +111,7 @@ type ApplyOptions struct {
 	Acks        []string
 	LockTimeout time.Duration
 	CSV         csvdata.Options
+	Progress    func(string)
 }
 
 // ApplyResult is the outcome of applying a schema artifact: Steps counts the

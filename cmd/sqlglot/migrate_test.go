@@ -66,6 +66,28 @@ var _ = Describe("migration command help", func() {
 })
 
 var _ = Describe("CSV migration CLI flags", func() {
+	It("summarizes CSV changes with their source files", func() {
+		plan := PlanOutput{PlanResult: workflow.PlanResult{CSVPlan: &csvdata.Artifact{
+			Database: "QA", Phase: "pre-rules",
+			Files: []csvdata.File{
+				{Table: "dbo.AsCode", Path: "code/Action/ascode.csv"},
+				{Table: "dbo.AsCode", Path: "code/Status/ascode.csv"},
+				{Table: "dbo.ASTRANSLATION", Path: "AsTranslation.csv"},
+				{Table: "dbo.AsCountry", Path: "AsCountry.csv"},
+			},
+			Tables: []csvdata.TablePlan{
+				{Table: "dbo.AsCode", Inserts: 8, Updates: 134},
+				{Table: "dbo.AsTranslation", Updates: 1},
+				{Table: "dbo.AsCountry", Unchanged: 5},
+			},
+		}}}
+		Expect(plan.Pretty().String()).To(Equal(strings.Join([]string{
+			"CSV plan for QA (pre-rules) · 4 files · 3 tables",
+			"  dbo.AsCode · 8 inserts, 134 updates · 2 files",
+			"  dbo.AsTranslation · 1 update · AsTranslation.csv",
+		}, "\n")))
+	})
+
 	It("opens the reviewed plan file when applying with a CSV root", func() {
 		directory := GinkgoT().TempDir()
 		plan := filepath.Join(directory, "missing-plan.json")

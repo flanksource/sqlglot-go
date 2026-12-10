@@ -13,30 +13,28 @@ import (
 	"github.com/spf13/pflag"
 )
 
-func jsonCLICommand(cmd *cobra.Command) {
+func jsonCLICommand(cmd *cobra.Command, showTasks bool) {
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		task.SetNoRender(true)
-		flags := map[string]string{}
-		cmd.Flags().Visit(func(flag *pflag.Flag) {
-			if values, ok := flag.Value.(pflag.SliceValue); ok {
-				var buffer bytes.Buffer
-				writer := csv.NewWriter(&buffer)
-				if err := writer.Write(values.GetSlice()); err != nil {
-					panic(err)
-				}
-				writer.Flush()
-				flags[flag.Name] = buffer.String()
-			} else {
-				flags[flag.Name] = flag.Value.String()
-			}
-		})
-		value, err := entity.GetContextDataFunc(cmd)(cmd.Context(), flags, args)
+		_, terminal := cmd.Context().Value(migrationTerminalKey{}).(migrationTerminal)
+		if !showTasks || terminal {
+			previous := task.IsNoRender()
+			task.SetNoRender(true)
+			defer task.SetNoRender(previous)
+		}
+		value, err := entity.GetContextDataFunc(cmd)(cmd.Context(), cliFlagValues(cmd), args)
+		if showTasks && !terminal {
+			clicky.WaitForGlobalCompletion()
+		}
 		if err != nil {
 			return err
 		}
 		switch result := value.(type) {
 		case PlanOutput:
-			if err := writeSummary(cmd, result.Pretty()); err != nil {
+			summary := result.Pretty()
+			if result.savedPath != "" {
+				summary = summary.NewLine().Append("Plan saved to " + result.savedPath)
+			}
+			if err := writeSummary(cmd, summary); err != nil {
 				return err
 			}
 			return writeDatabaseJSON(cmd, "", result.Original)
@@ -51,6 +49,24 @@ func jsonCLICommand(cmd *cobra.Command) {
 			return fmt.Errorf("unexpected command result %T", value)
 		}
 	}
+}
+
+func cliFlagValues(cmd *cobra.Command) map[string]string {
+	flags := map[string]string{}
+	cmd.Flags().Visit(func(flag *pflag.Flag) {
+		if values, ok := flag.Value.(pflag.SliceValue); ok {
+			var buffer bytes.Buffer
+			writer := csv.NewWriter(&buffer)
+			if err := writer.Write(values.GetSlice()); err != nil {
+				panic(err)
+			}
+			writer.Flush()
+			flags[flag.Name] = buffer.String()
+		} else {
+			flags[flag.Name] = flag.Value.String()
+		}
+	})
+	return flags
 }
 
 // writeSummary prints a human summary to stderr, in color unless disabled.

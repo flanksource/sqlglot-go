@@ -11,6 +11,7 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -58,7 +59,9 @@ func planSchema(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if strings.TrimSpace(opts.Source.Content) == "" {
 		return PlanResult{}, fmt.Errorf("desired content is required")
 	}
-	desired, err := desiredSnapshot(opts)
+	desired, err := migrationprogress.Run(ctx, "Read desired schema", func(context.Context) (dialect.Snapshot, error) {
+		return desiredSnapshot(opts)
+	})
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -174,7 +177,9 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if opts.Routines != "" {
 		options = append(options, bundle.WithRoutines(opts.Routines))
 	}
-	preview, err := bundle.PreviewBundle(ctx, db, opts.Dialect, files, options...)
+	preview, err := migrationprogress.Run(ctx, "Plan migration bundle", func(ctx context.Context) (bundle.Preview, error) {
+		return bundle.PreviewBundle(ctx, db, opts.Dialect, files, options...)
+	})
 	if err != nil {
 		return PlanResult{}, err
 	}

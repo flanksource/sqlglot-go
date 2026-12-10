@@ -15,10 +15,14 @@ type cell struct {
 	quoted bool
 }
 
-func readRecords(body []byte, delimiter rune) ([][]cell, error) {
+func readRecords(body []byte, settings Settings) ([][]cell, error) {
 	body = bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf})
 	if !utf8.Valid(body) {
 		return nil, fmt.Errorf("CSV must be UTF-8")
+	}
+	delimiter, _ := utf8.DecodeRuneInString(settings.Delimiter)
+	if settings.csvDialect() == "lenient" {
+		return readLenientRecords(body, delimiter)
 	}
 	lines := []int{0}
 	for index, value := range body {
@@ -55,12 +59,22 @@ func readRecords(body []byte, delimiter rune) ([][]cell, error) {
 	return records, nil
 }
 
+func (s Settings) csvDialect() string {
+	if s.Dialect == "" {
+		return "lenient"
+	}
+	return s.Dialect
+}
+
 func (s *Settings) merge(next Settings) {
 	if next.Key != nil {
 		s.Key = next.Key
 	}
 	if next.Delimiter != "" {
 		s.Delimiter = next.Delimiter
+	}
+	if next.Dialect != "" {
+		s.Dialect = next.Dialect
 	}
 	if next.IgnoreColumns != nil {
 		s.IgnoreColumns = next.IgnoreColumns
@@ -99,6 +113,9 @@ func (s Settings) validate() error {
 	delimiter, size := utf8.DecodeRuneInString(s.Delimiter)
 	if size != len(s.Delimiter) || strings.ContainsRune("\r\n\x00\"", delimiter) || delimiter == utf8.RuneError {
 		return fmt.Errorf("delimiter must be one valid CSV separator")
+	}
+	if s.Dialect != "" && s.Dialect != "standard" && s.Dialect != "lenient" {
+		return fmt.Errorf("invalid CSV dialect %q (expected standard or lenient)", s.Dialect)
 	}
 	if s.Delete != "disabled" && s.Delete != "explicit" && !snapshotPolicy(s.Delete) {
 		return fmt.Errorf("invalid delete policy %q", s.Delete)

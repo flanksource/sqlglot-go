@@ -8,7 +8,10 @@ Source paths are files and directories whose content decides how they are read: 
 
 For SQL Server, `--stage NAME` selects a deployment stage defined in `.sqlglot-go.yaml`. Its configuration selects scripts and determines whether to reconcile HCL. The saved plan carries the selected stage through apply.
 
+`-i` or `--tui` opens an interactive viewer. With no `--dsn` or `--target`, choose a project target or a named connection. Browse syntax-highlighted SQL, HCL, schema diffs, and before-and-after row values for CSV changes. Large tables show a preview of up to 20 rows per change type. Use Tab to focus and scroll the preview, and `/` to filter the list. Press Space on each destructive change to acknowledge it, then press `a` and confirm with `y` to apply the reviewed plan. The viewer saves the plan to the usual path and reports the current planning or apply step. Use `r` to plan again or `c` to choose a connection.
+
 ```sh
+sqlglot migrate plan -i --bundle ./db
 sqlglot migrate plan --dsn connection://inventory --bundle ./db
 sqlglot migrate plan --dsn connection://inventory ./scripts ./schema.hcl
 sqlglot migrate plan --dsn connection://inventory --bundle ./db --label '!scope=vendor' --label 'country=ZW'

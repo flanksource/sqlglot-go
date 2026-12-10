@@ -63,8 +63,8 @@ layers:
 		Expect(bundle.Files[2].Table).To(Equal("dbo.AsCode"))
 	})
 
-	It("distinguishes NULL, quoted tokens, quoted empties and unquoted blanks", func() {
-		records, err := readRecords([]byte("ID,Blank,Empty,Null,Literal,Multiline\r\n001,,\"\",\\N,\"\\N\",\"one\r\ntwo\"\r\n"), ',')
+	It("distinguishes NULL, quoted tokens, quoted empties and unquoted blanks in standard mode", func() {
+		records, err := readRecords([]byte("ID,Blank,Empty,Null,Literal,Multiline\r\n001,,\"\",\\N,\"\\N\",\"one\r\ntwo\"\r\n"), Settings{Delimiter: ",", Dialect: "standard"})
 		Expect(err).NotTo(HaveOccurred())
 		settings := ValueSettings{Blank: "sql-null", NullTokens: []string{`\N`}}
 		values := make([]any, 0, len(records[1]))
@@ -75,6 +75,69 @@ layers:
 		}
 		Expect(values).To(Equal([]any{"001", nil, "", nil, `\N`, "one\ntwo"}))
 	})
+
+	It("decodes translation fields using the default dialect and column value rules", func() {
+		files := fstest.MapFS{
+			ConfigName: {Data: []byte(`version: 1
+defaults:
+  delimiter: '~'
+  values: {blank: sql-null, nullTokens: ['null'], nullTokenCase: insensitive}
+tables:
+  dbo.AsTranslation:
+    sources: [AsTranslation.csv]
+    values:
+      columns:
+        TranslationValue:
+          nullTokens: []
+`)},
+			"AsTranslation.csv": {Data: []byte("ID~TRANSLATIONKEY~TRANSLATIONVALUE\r\n" +
+				"1~Fee applies unless \\~Die Option \"Gebühr erlassen\" ist aktiviert.\r\n" +
+				"2~Transfer date required~\"Transferdatum\" ist ein Pflichtfeld.\r\n" +
+				"3~Multiline label~ \"  Auf der ersten Zeile ~ \"\"Name\"\"\r\nund der zweiten Zeile  \" \r\n" +
+				"4~Zero~Null\r\n" +
+				"5~No translation~\"\"\r\n")},
+		}
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(bundle.Files).To(HaveLen(1))
+		columns := map[string]column{
+			"id":               {Name: "ID", Type: "nvarchar"},
+			"translationkey":   {Name: "TRANSLATIONKEY", Type: "nvarchar"},
+			"translationvalue": {Name: "TRANSLATIONVALUE", Type: "nvarchar"},
+		}
+		rows, err := fileRecords(bundle.Files[0], columns, []string{"ID"}, map[string]bool{})
+		Expect(err).NotTo(HaveOccurred())
+		values := make([]map[string]any, 0, len(rows))
+		for _, row := range rows {
+			values = append(values, row.values)
+		}
+		Expect(values).To(Equal([]map[string]any{
+			{"ID": "1", "TRANSLATIONKEY": `Fee applies unless \`, "TRANSLATIONVALUE": "Die Option Gebühr erlassen ist aktiviert."},
+			{"ID": "2", "TRANSLATIONKEY": "Transfer date required", "TRANSLATIONVALUE": "Transferdatum ist ein Pflichtfeld."},
+			{"ID": "3", "TRANSLATIONKEY": "Multiline label", "TRANSLATIONVALUE": "Auf der ersten Zeile ~ \"Name\"\nund der zweiten Zeile"},
+			{"ID": "4", "TRANSLATIONKEY": "Zero", "TRANSLATIONVALUE": "Null"},
+			{"ID": "5", "TRANSLATIONKEY": "No translation", "TRANSLATIONVALUE": nil},
+		}))
+	})
+
+	It("invalidates reviews made before the default dialect changed", func() {
+		mapping := []byte("version: 1\ntables:\n  dbo.Items:\n    sources: [Items.csv]\n")
+		body := []byte("ID,Name\n1,Item\n")
+		files := fstest.MapFS{ConfigName: {Data: mapping}, "Items.csv": {Data: body}}
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo"})
+		Expect(err).NotTo(HaveOccurred())
+		previousHash := jsonDigest(map[string]string{ConfigName: digest(mapping), "Items.csv": digest(body)})
+		Expect(bundle.Hash).NotTo(Equal(previousHash))
+	})
+
+	DescribeTable("reports a source position for invalid CSV records", func(dialect, input, diagnostic string) {
+		_, err := readRecords([]byte(input), Settings{Delimiter: "~", Dialect: dialect})
+		Expect(err).To(MatchError(ContainSubstring(diagnostic)))
+	},
+		Entry("rejects inline quotes in standard mode", "standard", "ID~Label\n1~Fee \"waived\"\n", `bare " in non-quoted-field`),
+		Entry("reports the start of an unterminated field in lenient mode", "lenient", "ID~Label\r1~Normal\r2~Unclosed \"span\rcontinued\r", "CSV line 3: unterminated quoted CSV field"),
+		Entry("rejects inconsistent field counts in lenient mode", "lenient", "ID~Label\n1~\"Fee waived\"~extra\n", "CSV line 2: got 3 fields, want 2"),
+	)
 
 	It("requires explicitly typed empty values for numeric, date and identifier columns", func() {
 		for _, typ := range []string{"int", "date", "uniqueidentifier"} {

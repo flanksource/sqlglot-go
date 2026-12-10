@@ -320,7 +320,7 @@ Use `tables.<schema.table>.sources` for exact paths or globs with different name
 
 Layer filters are independent. `none` selects untagged files, `*` selects every value, and `!value` excludes a value. Within a layer, a comma-separated filter includes the union of positive terms and subtracts exclusions. Files pass every layer. Use `--layer name=filter` for additional layers. An overlay row supersedes a less specific row when its tags include every tag of that row. Incomparable records for the same key require a more specific record or a narrower filter.
 
-Unquoted `\N` defaults to SQL NULL. Quoting preserves it as text. An unquoted blank follows `values.blank` (`empty-string`, `sql-null`, or `error`). A quoted empty field always means an empty string. Configure alternatives through `values.nullTokens`, `values.nullTokenCase`, and per-column settings under `values.columns`.
+The default `lenient` dialect permits quoted spans inside fields and applies blank and NULL rules after decoding. The default NULL token is `\N`. Blank fields follow `values.blank` (`empty-string`, `sql-null`, or `error`). Set `dialect: standard` for strict quoting and to preserve quoted NULL tokens and empty strings as text. Configure NULL decoding through `values.nullTokens`, `values.nullTokenCase`, and per-column settings under `values.columns`.
 
 The optional `$delete` column deletes the exact key on `true`. Missing, blank, and `false` mean upsert. Under the default `delete: explicit`, unmatched database rows remain. A table using `delete: snapshot` must list every untagged source in `snapshotFiles` and retain a nonempty effective dataset after filtering.
 

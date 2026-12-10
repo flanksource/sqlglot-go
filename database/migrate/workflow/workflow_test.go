@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 	. "github.com/onsi/ginkgo/v2"
@@ -33,6 +35,26 @@ func openSQLite(path string) *sql.DB {
 var _ = Describe("content-backed migration workflow", func() {
 	var db *sql.DB
 	BeforeEach(func() { db = openSQLite(filepath.Join(GinkgoT().TempDir(), "target.db")) })
+
+	It("tracks schema planning and apply as Clicky steps", func() {
+		group := clicky.StartGroup[struct{}]("Migration progress test", task.WithNoRender())
+		ctx := group.Context()
+		plan, err := Plan(ctx, db, Options{Dialect: "sqlite", Schema: "main", Source: Source{Kind: "hcl", Content: itemsHCL}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = Apply(ctx, db, ApplyOptions{Dialect: "sqlite", Schema: "main", Artifact: plan.Artifact, Acks: plan.Acks, LockTimeout: time.Second})
+		Expect(err).NotTo(HaveOccurred())
+		var steps []string
+		for _, child := range group.GetTasks() {
+			current := child.GetTask()
+			steps = append(steps, current.Name()+"="+string(current.Status()))
+		}
+		Expect(steps).To(Equal([]string{
+			"Read desired schema=" + string(task.StatusSuccess),
+			"Plan live schema=" + string(task.StatusSuccess),
+			"Validate reviewed migration=" + string(task.StatusSuccess),
+			"Apply schema units=" + string(task.StatusSuccess),
+		}))
+	})
 
 	It("plans pasted HCL and applies the exact downloaded artifact idempotently", func() {
 		ctx := context.Background()

@@ -11,10 +11,12 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,6 +32,7 @@ type ValueSettings struct {
 type Settings struct {
 	Key           []string      `yaml:"key" json:"key,omitempty"`
 	Delimiter     string        `yaml:"delimiter" json:"delimiter,omitempty"`
+	Dialect       string        `yaml:"dialect" json:"dialect,omitempty"`
 	IgnoreColumns []string      `yaml:"ignoreColumns" json:"ignoreColumns,omitempty"`
 	Phase         string        `yaml:"phase" json:"phase,omitempty"`
 	Delete        string        `yaml:"delete" json:"delete,omitempty"`
@@ -118,6 +121,7 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 	var cfg config
 	var result Bundle
 	root, schema := options.Files, options.Schema
+	migrationprogress.Update(ctx, "Discovering CSV files", 0, 0)
 	files, err := discoverSources(ctx, root)
 	if err != nil {
 		return result, err
@@ -200,6 +204,9 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 		result.snapshots[table] = settings.SnapshotFiles
 	}
 	inputHashes := map[string]string{ConfigName: digest(global)}
+	if len(cfg.Transformers) != 0 {
+		migrationprogress.Update(ctx, "Running CSV transformers", 0, 0)
+	}
 	generated, err := transformRun{root: root, options: options, layers: result.Filters, files: files, hashes: inputHashes}.runTransformers(ctx, cfg.Transformers)
 	if err != nil {
 		return result, err
@@ -212,10 +219,9 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 	if err != nil {
 		return result, err
 	}
-	for _, name := range paths {
-		if !strings.HasSuffix(name, ".csv") {
-			continue
-		}
+	paths = slices.DeleteFunc(paths, func(name string) bool { return !strings.HasSuffix(name, ".csv") })
+	for i, name := range paths {
+		migrationprogress.Update(ctx, name, i, len(paths))
 		body, virtual := generated[name]
 		source := csvFile{name: name, mode: files[name], mapping: mappings[name], generated: body, virtual: virtual}
 		if err := source.validate(); err != nil {
@@ -232,6 +238,7 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 			result.Files = append(result.Files, file)
 		}
 	}
+	migrationprogress.Update(ctx, "", len(paths), len(paths))
 	result.Hash = jsonDigest(inputHashes)
 	return result, nil
 }
@@ -391,6 +398,10 @@ func loadFile(ctx context.Context, root fs.FS, cfg config, source csvFile, schem
 	}
 	file.Hash = digest(file.contents)
 	hashes[name] = file.Hash
+	if file.settings.Dialect == "" {
+		// Bind the default dialect so a change in defaults invalidates reviewed plans.
+		hashes[name] = jsonDigest([2]string{file.Hash, file.settings.csvDialect()})
+	}
 	return file, nil
 }
 

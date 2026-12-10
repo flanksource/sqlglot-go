@@ -44,6 +44,8 @@ The [migration guides](./migrate/index.md) include separate walkthroughs for [HC
 
 Migrations work terraform-style. `sqlglot migrate plan` compares a desired schema or dataset with a target, writes a plan file (`--out`, `.sqlglot-go/plan.json` by default), prints a summary of what will change to stderr and the structured plan to stdout. `sqlglot migrate review PLAN` opens a plan file offline and prints the same summary. `sqlglot migrate apply PLAN` runs it: the file's own hash guards only its integrity, so there is no separate approval, and apply refuses the file with `plan is stale … run sqlglot migrate plan again`, running nothing, when the target changed since the plan. PostgreSQL, SQLite and CSV plans still take one `--ack` per destructive step.
 
+`sqlglot migrate plan -i --bundle ./db` opens the terminal viewer and lets you choose a named connection or project target. Pass `--dsn` or `--target` to start with that connection. Browse the schema diff, SQL, HCL, or before-and-after CSV row values. The viewer shows up to 20 rows per change type and table when reviewing CSV changes. Press Space on each destructive change to acknowledge it, then press `a` and `y` to apply the reviewed plan. The viewer reports each planning and apply step and saves the plan to the usual output path. CSV row previews stay in the viewer session.
+
 ### Choose a source
 
 | Flag for `plan` | Contents | Target |
