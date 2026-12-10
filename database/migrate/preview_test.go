@@ -14,7 +14,7 @@ var _ = Describe("migration preview", func() {
 	It("projects SQL Server HCL and routine bundles into the native artifact model", func() {
 		files := integrationBundle()
 		cfg := resolveOptions(integrationOptions)
-		realm, err := sqlServerTables(files, cfg)
+		realm, _, err := sqlServerTables(files, cfg)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(addRoutines(files, cfg.routines, realm.Schemas[0])).To(Succeed())
 		projected, err := planner.FromAtlas(realm)
