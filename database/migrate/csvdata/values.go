@@ -3,6 +3,7 @@ package csvdata
 import (
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -53,11 +54,15 @@ func (c column) bind(value any) (any, error) {
 	}
 }
 
+var decimalMantissa = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
+
 func decimalText(text, kind string) (string, error) {
-	if !strings.ContainsAny(text, "eE") {
+	input := strings.TrimSpace(text)
+	marker := strings.IndexAny(input, "eE")
+	if marker < 0 || !decimalMantissa.MatchString(input[:marker]) {
 		return text, nil
 	}
-	value, err := decimal.NewFromString(strings.TrimSpace(text))
+	value, err := decimal.NewFromString(input)
 	if err != nil {
 		return "", fmt.Errorf("invalid %s in scientific notation", kind)
 	}
