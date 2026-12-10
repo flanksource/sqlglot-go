@@ -14,11 +14,13 @@ import (
 	"ariga.io/atlas/sql/schema"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 )
 
 // metadataTables are the tables the bundle itself keeps in the migration
 // schema. They are never declared, so under WithDrops they would otherwise be
-// planned for removal.
+// planned for removal. schema_migration_security is the security state older
+// versions kept; security is now planned from the live catalog alone.
 var metadataTables = []string{"schema_migration_scripts", "schema_migration_security", schemaLedgerTable}
 
 func validatePostgresApply(connection string, schemaFS fs.FS, cfg options) error {
@@ -45,7 +47,7 @@ func validatePostgresBundle(schemaFS fs.FS, cfg options) error {
 // before the database is touched.
 type postgresBundle struct {
 	scripts  map[string]*script
-	security securitySpec
+	security security.PlanRequest
 	step     schemaStep
 }
 
@@ -62,7 +64,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 	if err != nil {
 		return postgresBundle{}, err
 	}
-	return postgresBundle{scripts: scripts, security: remapSecuritySchema(loaded.Security, cfg.schema), step: step}, nil
+	return postgresBundle{scripts: scripts, security: loaded.securityRequest(pgdialect.Name, cfg.schema), step: step}, nil
 }
 
 // postgresStep evaluates the HCL (variables included), moves its public schema
@@ -181,12 +183,7 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) erro
 	if err := runScriptPhase(ctx, db, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePost}); err != nil {
 		return err
 	}
-	if err := retryOnLockContention(ctx, "reconcile database security", func() error {
-		return reconcileSecurity(ctx, db, scope, b.security)
-	}); err != nil {
-		return fmt.Errorf("reconcile database security: %w", err)
-	}
-	return nil
+	return applySecurity(ctx, db, b.security)
 }
 
 // ledger identifies the bundle's scripts by path and content, and replans when

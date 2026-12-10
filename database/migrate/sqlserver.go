@@ -14,6 +14,7 @@ import (
 	"github.com/flanksource/commons/logger"
 	"github.com/flanksource/sqlglot-go/database/atlas/sqlserver"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 )
 
 const (
@@ -27,67 +28,75 @@ const (
 // names, never drops an object the bundle does not declare, never drops a
 // column (each column a declared table lacks is a logged warning), and runs no
 // DDL when the database already matches. Scripts are recorded in
-// dbo.sqlglot_migrations. The caller owns db.
+// dbo.sqlglot_migrations. The roles and permissions the HCL declares are
+// reconciled last. The caller owns db.
 func applySQLServer(ctx context.Context, db *sql.DB, schemaFS fs.FS, cfg options) error {
-	file, warnings, err := planSQLServer(ctx, db, schemaFS, cfg)
+	plan, err := planSQLServer(ctx, db, schemaFS, cfg)
 	if err != nil {
 		return err
 	}
 	log := logger.GetLogger("migrate")
-	for _, warning := range warnings {
+	for _, warning := range plan.Warnings {
 		log.Warnf("%s", warning)
 	}
-	result, err := backend.Apply(ctx, db, file, backend.WithSQLFiles(schemaFS))
+	result, err := backend.Apply(ctx, db, plan.File, backend.WithSQLFiles(schemaFS))
 	if err != nil {
 		return err
 	}
 	log.V(1).Infof("SQL Server migration %s: %d scripts applied", result.Outcome, len(result.Applied))
-	return nil
+	return applySecurity(ctx, db, plan.Security)
 }
 
-// planSQLServer is the read-only plan file of the bundle on db, and the
-// warnings for the undeclared columns its schema step leaves in place.
-func planSQLServer(ctx context.Context, db *sql.DB, schemaFS fs.FS, cfg options) (backend.PlanFile, []string, error) {
+// sqlServerPlan is the read-only plan file of a bundle, the warnings for the
+// undeclared columns its schema step leaves in place, and the security it declares.
+type sqlServerPlan struct {
+	File     backend.PlanFile
+	Warnings []string
+	Security security.PlanRequest
+}
+
+func planSQLServer(ctx context.Context, db *sql.DB, schemaFS fs.FS, cfg options) (sqlServerPlan, error) {
 	bundle, err := loadSQLServerBundle(schemaFS, cfg)
 	if err != nil {
-		return backend.PlanFile{}, nil, err
+		return sqlServerPlan{}, err
 	}
 	options, err := scriptOptions(db, bundle, cfg)
 	if err != nil {
-		return backend.PlanFile{}, nil, err
+		return sqlServerPlan{}, err
 	}
-	var warnings []string
+	plan := sqlServerPlan{Security: bundle.security}
 	if bundle.declaresObjects() {
 		selected, err := planSchemaStep(ctx, db, bundle, cfg)
 		if err != nil {
-			return backend.PlanFile{}, nil, err
+			return sqlServerPlan{}, err
 		}
-		options.Schema, warnings = selected.Artifact, selected.Warnings
+		options.Schema, plan.Warnings = selected.Artifact, selected.Warnings
 	}
-	file, err := backend.Plan(ctx, options)
-	return file, warnings, err
+	plan.File, err = backend.Plan(ctx, options)
+	return plan, err
 }
 
 // sqlServerDesired builds the desired dbo schema from the HCL tables and the
-// routine files, refusing what SQL Server migrations do not support. The
-// bundle's scripts are loaded by loadSQLServerBundle.
-func sqlServerDesired(schemaFS fs.FS, cfg options) (*schema.Realm, error) {
+// routine files, refusing what SQL Server migrations do not support, and the
+// roles and permissions the HCL declares. The bundle's scripts are loaded by
+// loadSQLServerBundle.
+func sqlServerDesired(schemaFS fs.FS, cfg options) (*schema.Realm, security.PlanRequest, error) {
 	if schemaFS == nil {
-		return nil, errors.New("schema filesystem is nil")
+		return nil, security.PlanRequest{}, errors.New("schema filesystem is nil")
 	}
 	if err := refuseSQLServerOptions(cfg); err != nil {
-		return nil, err
+		return nil, security.PlanRequest{}, err
 	}
-	realm, err := sqlServerTables(schemaFS, cfg)
+	realm, request, err := sqlServerTables(schemaFS, cfg)
 	if err != nil {
-		return nil, err
+		return nil, request, err
 	}
 	if cfg.routines != "" {
 		if err := addRoutines(schemaFS, cfg.routines, realm.Schemas[0]); err != nil {
-			return nil, err
+			return nil, request, err
 		}
 	}
-	return realm, nil
+	return realm, request, nil
 }
 
 func refuseSQLServerOptions(cfg options) error {
@@ -119,23 +128,22 @@ func addRoutines(schemaFS fs.FS, dir string, target *schema.Schema) error {
 }
 
 // sqlServerTables evaluates the bundle's HCL, if it has any, into a realm
-// holding exactly the dbo schema.
-func sqlServerTables(schemaFS fs.FS, cfg options) (*schema.Realm, error) {
+// holding exactly the dbo schema, and reads its roles and permissions.
+func sqlServerTables(schemaFS fs.FS, cfg options) (*schema.Realm, security.PlanRequest, error) {
+	none := security.PlanRequest{Dialect: "sqlserver", Schema: sqlServerSchema}
 	found, err := hasHCL(schemaFS, cfg.dir)
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	if !found {
-		return schema.NewRealm(schema.New(sqlServerSchema)), nil
+		return schema.NewRealm(schema.New(sqlServerSchema)), none, nil
 	}
 	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: cfg.dir, Input: cfg.input, PartialInSource: true})
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
-	if len(loaded.Security.Roles) > 0 || len(loaded.Security.Permissions) > 0 {
-		return nil, errors.New("SQL Server migrations do not support roles or permissions")
-	}
-	return evaluateSQLServerTables(loaded, cfg)
+	realm, err := evaluateSQLServerTables(loaded, cfg)
+	return realm, loaded.securityRequest("sqlserver", sqlServerSchema), err
 }
 
 func evaluateSQLServerTables(loaded loadedHCL, cfg options) (*schema.Realm, error) {

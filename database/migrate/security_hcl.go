@@ -8,39 +8,13 @@ import (
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/gocty"
 )
-
-type roleSpec struct {
-	Name        string
-	External    bool
-	Login       bool
-	Inherit     bool
-	Superuser   bool
-	CreateDB    bool
-	CreateRole  bool
-	Replication bool
-	BypassRLS   bool
-	ConnLimit   int64
-	Comment     string
-	MemberOf    []string
-}
-
-type permissionSpec struct {
-	Grantee    string   `json:"grantee"`
-	Target     string   `json:"target"`
-	Privileges []string `json:"privileges"`
-	Grantable  bool     `json:"grantable"`
-}
-
-type securitySpec struct {
-	Roles       []roleSpec
-	Permissions []permissionSpec
-}
 
 type parsedHCLFile struct {
 	name string
@@ -63,7 +37,9 @@ type hclSource struct {
 type loadedHCL struct {
 	// Parser holds the files the schema evaluator reads.
 	Parser   *hclparse.Parser
-	Security securitySpec
+	Security security.Spec
+	// Declared are the tables and sequences the bundle declares.
+	Declared security.Objects
 	// Partial names the tables declared `partial = true`.
 	Partial map[string]bool
 }
@@ -74,7 +50,7 @@ func loadHCL(src hclSource) (loadedHCL, error) {
 		return loadedHCL{}, err
 	}
 	ctx := securityEvalContext(files, src.Input)
-	security, err := decodeSecurity(files, ctx)
+	spec, err := decodeSecurity(files, ctx)
 	if err != nil {
 		return loadedHCL{}, err
 	}
@@ -85,8 +61,15 @@ func loadHCL(src hclSource) (loadedHCL, error) {
 	if err != nil {
 		return loadedHCL{}, err
 	}
-	out := loadedHCL{Parser: hclparse.NewParser(), Security: security, Partial: map[string]bool{}}
+	out := loadedHCL{Parser: hclparse.NewParser(), Security: spec, Partial: map[string]bool{}}
 	for _, file := range files {
+		for _, block := range file.body.Blocks {
+			if n := len(block.Labels); n > 0 && block.Type == "table" {
+				out.Declared.Tables = append(out.Declared.Tables, block.Labels[n-1])
+			} else if n > 0 && block.Type == "sequence" {
+				out.Declared.Sequences = append(out.Declared.Sequences, block.Labels[n-1])
+			}
+		}
 		partial, err := atlasdriver.ReadPartial(file.name, file.body, ctx)
 		if err != nil {
 			return loadedHCL{}, err
@@ -103,6 +86,16 @@ func loadHCL(src hclSource) (loadedHCL, error) {
 		}
 	}
 	return out, nil
+}
+
+// securityRequest is what the bundle declares about security, its targets
+// moved from the declared schema onto schema.
+func (l loadedHCL) securityRequest(dialect, schema string) security.PlanRequest {
+	from := defaultSchema
+	if dialect == "sqlserver" {
+		from = sqlServerSchema
+	}
+	return security.PlanRequest{Dialect: dialect, Schema: schema, Spec: l.Security.WithSchema(from, schema), Declared: l.Declared}
 }
 
 func readHCLFiles(src hclSource) ([]parsedHCLFile, error) {
@@ -198,11 +191,18 @@ func securityEvalContext(files []parsedHCLFile, input map[string]cty.Value) *hcl
 	for qualifier, values := range qualifiedSequences {
 		sequences[qualifier] = objectValue(values)
 	}
+	if len(schemas) == 1 {
+		for name := range schemas {
+			tables[security.Star] = refValue("table:" + name + "." + security.Star)
+			sequences[security.Star] = refValue("sequence:" + name + "." + security.Star)
+		}
+	}
 	vars := map[string]cty.Value{
 		"schema":     objectValue(schemas),
 		"table":      objectValue(tables),
 		"sequence":   objectValue(sequences),
 		"role":       objectValue(roles),
+		"database":   refValue(security.KindDatabase),
 		"var":        objectValue(input),
 		"PUBLIC":     cty.StringVal("PUBLIC"),
 		"ALL":        cty.StringVal("ALL"),
@@ -216,6 +216,11 @@ func securityEvalContext(files []parsedHCLFile, input map[string]cty.Value) *hcl
 		"CREATE":     cty.StringVal("CREATE"),
 		"USAGE":      cty.StringVal("USAGE"),
 		"MAINTAIN":   cty.StringVal("MAINTAIN"),
+		"CONNECT":    cty.StringVal("CONNECT"),
+		"TEMPORARY":  cty.StringVal("TEMPORARY"),
+		"EXECUTE":    cty.StringVal("EXECUTE"),
+		"ALTER":      cty.StringVal("ALTER"),
+		"CONTROL":    cty.StringVal("CONTROL"),
 	}
 	return &hcl.EvalContext{Variables: vars}
 }
@@ -236,154 +241,6 @@ func blockSchema(block *hclsyntax.Block, fallback string) string {
 		return step.Name
 	}
 	return fallback
-}
-
-func decodeSecurity(files []parsedHCLFile, ctx *hcl.EvalContext) (securitySpec, error) {
-	var out securitySpec
-	seenRoles := map[string]bool{}
-	for _, file := range files {
-		for _, block := range file.body.Blocks {
-			switch block.Type {
-			case "role":
-				role, err := decodeRole(block, ctx)
-				if err != nil {
-					return out, fmt.Errorf("%s: %w", file.name, err)
-				}
-				if seenRoles[role.Name] {
-					return out, fmt.Errorf("duplicate role %q", role.Name)
-				}
-				seenRoles[role.Name] = true
-				out.Roles = append(out.Roles, role)
-			case "permission":
-				permissions, err := decodePermission(block, ctx)
-				if err != nil {
-					return out, fmt.Errorf("%s: %w", file.name, err)
-				}
-				out.Permissions = append(out.Permissions, permissions...)
-			}
-		}
-	}
-	return out, nil
-}
-
-func decodeRole(block *hclsyntax.Block, ctx *hcl.EvalContext) (roleSpec, error) {
-	if len(block.Labels) != 1 {
-		return roleSpec{}, fmt.Errorf("role block requires exactly one label")
-	}
-	r := roleSpec{Name: block.Labels[0], Inherit: true, ConnLimit: -1}
-	allowed := map[string]bool{"external": true, "login": true, "inherit": true, "superuser": true, "create_db": true, "create_role": true, "replication": true, "bypass_rls": true, "conn_limit": true, "comment": true, "member_of": true}
-	for name, attr := range block.Body.Attributes {
-		if !allowed[name] {
-			return r, fmt.Errorf("role %q has unsupported attribute %q", r.Name, name)
-		}
-		value, diagnostics := attr.Expr.Value(ctx)
-		if diagnostics.HasErrors() {
-			return r, diagnostics
-		}
-		var err error
-		switch name {
-		case "external":
-			r.External, err = boolValue(value)
-		case "login":
-			r.Login, err = boolValue(value)
-		case "inherit":
-			r.Inherit, err = boolValue(value)
-		case "superuser":
-			r.Superuser, err = boolValue(value)
-		case "create_db":
-			r.CreateDB, err = boolValue(value)
-		case "create_role":
-			r.CreateRole, err = boolValue(value)
-		case "replication":
-			r.Replication, err = boolValue(value)
-		case "bypass_rls":
-			r.BypassRLS, err = boolValue(value)
-		case "conn_limit":
-			r.ConnLimit, err = intValue(value)
-		case "comment":
-			r.Comment, err = stringValue(value)
-		case "member_of":
-			r.MemberOf, err = refList(value, "role:")
-		}
-		if err != nil {
-			return r, fmt.Errorf("role %q attribute %s: %w", r.Name, name, err)
-		}
-	}
-	return r, nil
-}
-
-func decodePermission(block *hclsyntax.Block, ctx *hcl.EvalContext) ([]permissionSpec, error) {
-	allowed := map[string]bool{"to": true, "for": true, "privileges": true, "grantable": true, "for_each": true}
-	for name := range block.Body.Attributes {
-		if !allowed[name] {
-			return nil, fmt.Errorf("permission has unsupported attribute %q", name)
-		}
-	}
-	for _, required := range []string{"to", "for", "privileges"} {
-		if _, ok := block.Body.Attributes[required]; !ok {
-			return nil, fmt.Errorf("permission is missing %q", required)
-		}
-	}
-	contexts := []*hcl.EvalContext{ctx}
-	if attr, ok := block.Body.Attributes["for_each"]; ok {
-		value, diagnostics := attr.Expr.Value(ctx)
-		if diagnostics.HasErrors() {
-			return nil, diagnostics
-		}
-		contexts = nil
-		it := value.ElementIterator()
-		for it.Next() {
-			_, item := it.Element()
-			child := ctx.NewChild()
-			child.Variables = map[string]cty.Value{"each": cty.ObjectVal(map[string]cty.Value{"value": item})}
-			contexts = append(contexts, child)
-		}
-	}
-	var out []permissionSpec
-	for _, evalCtx := range contexts {
-		to, diagnostics := block.Body.Attributes["to"].Expr.Value(evalCtx)
-		if diagnostics.HasErrors() {
-			return nil, diagnostics
-		}
-		grantee, err := reference(to)
-		if err != nil {
-			return nil, fmt.Errorf("permission to: %w", err)
-		}
-		grantee = strings.TrimPrefix(grantee, "role:")
-		targetValue, diagnostics := block.Body.Attributes["for"].Expr.Value(evalCtx)
-		if diagnostics.HasErrors() {
-			return nil, diagnostics
-		}
-		target, err := reference(targetValue)
-		if err != nil {
-			return nil, fmt.Errorf("permission for: %w", err)
-		}
-		privValue, diagnostics := block.Body.Attributes["privileges"].Expr.Value(evalCtx)
-		if diagnostics.HasErrors() {
-			return nil, diagnostics
-		}
-		privileges, err := stringList(privValue)
-		if err != nil {
-			return nil, fmt.Errorf("permission privileges: %w", err)
-		}
-		grantable := false
-		if attr, ok := block.Body.Attributes["grantable"]; ok {
-			value, diagnostics := attr.Expr.Value(evalCtx)
-			if diagnostics.HasErrors() {
-				return nil, diagnostics
-			}
-			grantable, err = boolValue(value)
-			if err != nil {
-				return nil, fmt.Errorf("permission grantable: %w", err)
-			}
-		}
-		p := permissionSpec{Grantee: grantee, Target: target, Privileges: privileges, Grantable: grantable}
-		if err := validatePermission(p); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, nil
 }
 
 func refValue(ref string) cty.Value {

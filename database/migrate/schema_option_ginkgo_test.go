@@ -82,22 +82,4 @@ var _ = Describe("schema-scoped migrations", func() {
 		Expect(realm.Schemas[0].Name).To(Equal("agent_namespace_context"))
 		Expect(table.Schema).To(BeIdenticalTo(realm.Schemas[0]))
 	})
-
-	It("remaps security targets owned by the default schema", func() {
-		spec := securitySpec{Permissions: []permissionSpec{
-			{Target: "schema:public"},
-			{Target: "table:public.threads"},
-			{Target: "column:public.threads.id"},
-			{Target: "sequence:public.thread_seq"},
-		}}
-
-		got := remapSecuritySchema(spec, "agent_namespace_context")
-		Expect(got.Permissions).To(Equal([]permissionSpec{
-			{Target: "schema:agent_namespace_context"},
-			{Target: "table:agent_namespace_context.threads"},
-			{Target: "column:agent_namespace_context.threads.id"},
-			{Target: "sequence:agent_namespace_context.thread_seq"},
-		}))
-		Expect(spec.Permissions[0].Target).To(Equal("schema:public"))
-	})
 })

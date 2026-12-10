@@ -74,4 +74,4 @@ The query returns `1|Notebook|`. The existing row remains and its new `notes` va
 
 - Pass values for HCL `variable` blocks using repeatable `--var 'NAME=HCL_LITERAL'` arguments, such as `--var 'label="Inventory"'`.
 - On SQL Server, pass `--routines routines` to load declarative routine definitions from that subdirectory. Use one procedure or function per file and name each file after its routine. The planner compares the parsed definition with the live database.
-- Keep deployment SQL alongside the declarations when you need phased scripts. PostgreSQL script bundles and PostgreSQL bundles that declare roles or permissions produce advisory previews. See [SQL script migrations](./sql) for deployment order and executable targets.
+- Keep deployment SQL alongside the declarations when you need phased scripts. PostgreSQL script bundles produce advisory previews. Roles and permissions plan and apply on PostgreSQL and SQL Server; see [Roles and permissions](./hcl-reference#roles-and-permissions). See [SQL script migrations](./sql) for deployment order and executable targets.

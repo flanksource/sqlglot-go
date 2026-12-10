@@ -447,7 +447,7 @@ var _ = Describe("SQL Server migration bundle", func() {
 	}
 
 	It("builds the desired dbo schema from HCL tables and routine files, which are not scripts", func() {
-		realm, err := sqlServerDesired(bundle(), resolveOptions([]Option{WithDir("db"), WithRoutines("db/routines")}))
+		realm, _, err := sqlServerDesired(bundle(), resolveOptions([]Option{WithDir("db"), WithRoutines("db/routines")}))
 		Expect(err).ToNot(HaveOccurred())
 		dbo := realm.Schemas[0]
 		Expect(dbo.Name).To(Equal("dbo"))
@@ -460,7 +460,7 @@ var _ = Describe("SQL Server migration bundle", func() {
 	})
 
 	It("builds routines alone when the bundle has no HCL", func() {
-		realm, err := sqlServerDesired(fstest.MapFS{"routines/acme_purge_orders.sql": file(purgeRoutine)},
+		realm, _, err := sqlServerDesired(fstest.MapFS{"routines/acme_purge_orders.sql": file(purgeRoutine)},
 			resolveOptions([]Option{WithRoutines("routines")}))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(realm.Schemas[0].Procs).To(HaveLen(1))

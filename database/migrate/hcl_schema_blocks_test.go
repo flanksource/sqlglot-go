@@ -23,7 +23,7 @@ type bundleDialect struct {
 
 var bundleDialects = []bundleDialect{
 	{name: "sqlserver", schema: "dbo", desired: func(files fs.FS) (migrate.Schema, error) {
-		realm, err := sqlServerTables(files, resolveOptions(nil))
+		realm, _, err := sqlServerTables(files, resolveOptions(nil))
 		if err != nil {
 			return migrate.Schema{}, err
 		}

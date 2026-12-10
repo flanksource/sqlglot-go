@@ -11,21 +11,25 @@ import (
 	"ariga.io/atlas/sql/schema"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 )
 
 // sqlServerBundle is what a SQL Server migration declares: the dbo realm of HCL
 // tables and routines, and the hash-gated scripts.
 type sqlServerBundle struct {
-	realm   *schema.Realm
-	scripts []scripts.Script
+	realm    *schema.Realm
+	scripts  []scripts.Script
+	security security.PlanRequest
 }
 
-// loadSQLServerBundle loads the realm and the scripts for SQL Server planning.
+// loadSQLServerBundle loads the realm, the security and the scripts for SQL
+// Server planning.
 func loadSQLServerBundle(schemaFS fs.FS, cfg options) (sqlServerBundle, error) {
 	realm := schema.NewRealm(schema.New(sqlServerSchema))
+	request := security.PlanRequest{Dialect: "sqlserver", Schema: sqlServerSchema}
 	if cfg.stage == nil || cfg.stage.Schema {
 		var err error
-		realm, err = sqlServerDesired(schemaFS, cfg)
+		realm, request, err = sqlServerDesired(schemaFS, cfg)
 		if err != nil {
 			return sqlServerBundle{}, err
 		}
@@ -45,7 +49,7 @@ func loadSQLServerBundle(schemaFS fs.FS, cfg options) (sqlServerBundle, error) {
 	if cfg.stage == nil && len(target.Tables)+len(target.Procs)+len(target.Funcs)+len(items) == 0 {
 		return sqlServerBundle{}, fmt.Errorf("SQL Server migration bundle %q declares no tables, routines or scripts", cfg.name)
 	}
-	return sqlServerBundle{realm: realm, scripts: items}, nil
+	return sqlServerBundle{realm: realm, scripts: items, security: request}, nil
 }
 
 func (b sqlServerBundle) declaresObjects() bool {
@@ -77,23 +81,34 @@ type SQLServerPending struct {
 	// not declared: Apply does not drop it and reports it every time.
 	Warnings []string          `json:"warnings,omitempty"`
 	Plan     *backend.PlanFile `json:"plan"`
+	// Security plans the declared roles and permissions, which Apply reconciles last.
+	Security *security.Artifact `json:"security,omitempty"`
 }
 
 // Changed reports whether Apply would change anything beyond running its
 // `runs: always` scripts.
-func (p SQLServerPending) Changed() bool { return p.Plan.Changed() }
+func (p SQLServerPending) Changed() bool {
+	return p.Plan.Changed() || p.Security != nil && len(p.Security.Statements) > 0
+}
 
 // PendingSQLServer plans Apply on db without executing or recording anything.
 func PendingSQLServer(ctx context.Context, db *sql.DB, schemaFS fs.FS, opts ...Option) (SQLServerPending, error) {
-	file, warnings, err := planSQLServer(ctx, db, schemaFS, resolveOptions(opts))
+	plan, err := planSQLServer(ctx, db, schemaFS, resolveOptions(opts))
 	if err != nil {
 		return SQLServerPending{}, err
 	}
-	pending := SQLServerPending{Plan: &file, Warnings: warnings}
-	for _, statement := range file.SchemaStatements() {
+	pending := SQLServerPending{Plan: &plan.File, Warnings: plan.Warnings}
+	if !plan.Security.Spec.Empty() {
+		artifact, err := security.PlanLive(ctx, db, plan.Security)
+		if err != nil {
+			return SQLServerPending{}, err
+		}
+		pending.Security = &artifact
+	}
+	for _, statement := range plan.File.SchemaStatements() {
 		pending.Statements = append(pending.Statements, statement.SQL)
 	}
-	for _, item := range file.Actions {
+	for _, item := range plan.File.Actions {
 		if !item.Selected && len(item.Blocked) == 0 {
 			continue
 		}
