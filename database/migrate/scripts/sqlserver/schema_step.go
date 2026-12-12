@@ -126,7 +126,7 @@ func sameCapabilities(ctx context.Context, q engine.Querier, a engine.Artifact) 
 func staleSchema(err error) error {
 	var drift *engine.DriftError
 	if errors.As(err, &drift) {
-		return &StalePlanError{Moved: []string{fmt.Sprintf("declared schema unit %s moved since the plan: %d catalog changes", drift.Unit, len(drift.Changes))}}
+		return &StalePlanError{Moved: []string{drift.Error()}}
 	}
 	return err
 }

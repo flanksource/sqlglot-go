@@ -3,6 +3,7 @@ package sqlserver
 import (
 	"context"
 
+	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
 
@@ -35,18 +36,18 @@ func WithProgress(fn func(Progress)) ApplyOption {
 }
 
 // report runs fn as step of script, reporting it to the progress option.
-func (c applyConfig) report(ctx context.Context, step ProgressStep, script string, fn func(context.Context) error) (returnErr error) {
+func (c applyConfig) report(ctx context.Context, step ProgressStep, script scripts.Script, fn func(context.Context) error) (returnErr error) {
 	label := "Validate script plan against target"
 	if step == ProgressSchema {
 		label = "Apply reviewed schema"
-	} else if script != "" {
-		label = "Recheck target after script " + script
+	} else if script.ID != "" {
+		label = "Recheck target after script " + script.SourceName()
 	}
 	ctx, finish := migrationprogress.Start(ctx, label)
 	defer func() { finish(returnErr) }()
-	c.emit(Progress{Step: step, Script: script})
+	c.emit(Progress{Step: step, Script: script.ID})
 	err := fn(ctx)
-	c.emit(Progress{Step: step, Script: script, Done: true, Err: err})
+	c.emit(Progress{Step: step, Script: script.ID, Done: true, Err: err})
 	return err
 }
 

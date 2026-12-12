@@ -236,6 +236,7 @@ var _ = Describe("Apply", func() {
 		var drift *engine.DriftError
 		Expect(errors.As(err, &drift)).To(BeTrue())
 		Expect(drift.Unit).To(Equal(a.Units[0].ID))
+		Expect(err.Error()).To(And(ContainSubstring("dbo.items"), Not(ContainSubstring(drift.Unit))))
 		Expect(result.Outcome).To(Equal(engine.Failed))
 		Expect(x.server.logged("INSPECT", "BEGIN", "ROLLBACK", "SESSION")).To(BeEmpty())
 	})
@@ -245,7 +246,8 @@ var _ = Describe("Apply", func() {
 		result, err := apply()
 		var pre *engine.PreconditionError
 		Expect(errors.As(err, &pre)).To(BeTrue())
-		Expect(pre).To(Equal(&engine.PreconditionError{Unit: a.Units[1].ID, ID: "orders-guard", Message: "orders holds rows that do not convert"}))
+		Expect(pre).To(Equal(&engine.PreconditionError{Unit: a.Units[1].ID, ID: "orders-guard", Change: "modify column dbo.orders.type", Message: "orders holds rows that do not convert"}))
+		Expect(err.Error()).To(And(ContainSubstring("dbo.orders"), Not(ContainSubstring(pre.Unit)), Not(ContainSubstring(pre.ID))))
 		Expect(result.Outcome).To(Equal(engine.Failed))
 		Expect(x.server.snapshot()).To(Equal(map[string]string{"items": "bigint", "orders": "int"}))
 		Expect(x.server.logged("INSPECT")).NotTo(ContainElement("ALTER orders"))
@@ -256,6 +258,7 @@ var _ = Describe("Apply", func() {
 		x.server.execErr["ALTER orders"] = cause
 		result, err := apply()
 		Expect(errors.Is(err, cause)).To(BeTrue())
+		Expect(err.Error()).To(And(ContainSubstring("dbo.orders"), ContainSubstring("statement 1"), Not(ContainSubstring(a.Units[1].ID))))
 		Expect(result.Outcome).To(Equal(engine.Failed))
 		Expect(result.Units).To(Equal([]engine.UnitResult{
 			{ID: a.Units[0].ID, Outcome: engine.Applied, Statements: 1},

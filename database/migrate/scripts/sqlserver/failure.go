@@ -1,6 +1,7 @@
 package sqlserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,10 +29,14 @@ type SkippedScript struct {
 }
 
 // DependencyError is why a script was skipped, as its Progress reports it.
-type DependencyError struct{ SkippedScript }
+type DependencyError struct {
+	SkippedScript
+	scriptSource, dependencySource string
+}
 
 func (e *DependencyError) Error() string {
-	return fmt.Sprintf("script %s was not run: it depends on %s, which failed or was skipped", e.Script, e.Dependency)
+	return fmt.Sprintf("script %s was not run: it depends on %s, which failed or was skipped",
+		cmp.Or(e.scriptSource, e.Script), cmp.Or(e.dependencySource, e.Dependency))
 }
 
 // failureOutcomes are the outcomes a failed script can leave, worst last.
@@ -82,7 +87,7 @@ func (r *applyRun) failed(ctx context.Context, result *Result, id string, err er
 	// The script may have left a transaction of its own open, and a fatal error
 	// ends the session, and with it the migration lock.
 	if _, sessionErr := r.s.conn.ExecContext(ctx, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; "+r.s.reset()); sessionErr != nil {
-		return false, errors.Join(err, fmt.Errorf("the session did not survive script %s: %w", id, sessionErr))
+		return false, errors.Join(err, fmt.Errorf("the session did not survive script %s: %w", r.file.action(id).Script.SourceName(), sessionErr))
 	}
 	r.markUnmet(id)
 	if outcome == "failed" && r.cfg.primaryKeyWarnings && isPrimaryKeyViolation(err) {
@@ -111,7 +116,9 @@ func (r *applyRun) skip(result *Result, id, dependency string) {
 	skipped := SkippedScript{Script: id, Dependency: dependency}
 	result.Skipped = append(result.Skipped, skipped)
 	if r.cfg.progress != nil {
-		r.cfg.progress(Progress{Step: ProgressScript, Script: id, Done: true, Err: &DependencyError{skipped}})
+		r.cfg.progress(Progress{Step: ProgressScript, Script: id, Done: true, Err: &DependencyError{
+			SkippedScript: skipped, scriptSource: r.file.action(id).Script.SourceName(), dependencySource: r.file.action(dependency).Script.SourceName(),
+		}})
 	}
 }
 

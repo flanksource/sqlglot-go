@@ -48,10 +48,10 @@ func (c inputCheck) afterRun(ctx context.Context, opts Options, q queryer, item 
 	}
 	for _, key := range c.after {
 		if observed[key].Error != "" {
-			return fmt.Errorf("script %s dependency %s: %s", item.Script.ID, key, observed[key].Error)
+			return fmt.Errorf("script %s dependency %s: %s", item.Script.SourceName(), key, observed[key].Error)
 		}
 		if observed[key].Hash != item.State.Inputs[key] {
-			return fmt.Errorf("script %s dependency drift: observed inputs changed (%s)", item.Script.ID, key)
+			return fmt.Errorf("script %s dependency drift: observed inputs changed (%s)", item.Script.SourceName(), key)
 		}
 	}
 	return nil
@@ -108,7 +108,7 @@ func (s *session) execute(ctx context.Context, item scripts.Pending, planHash st
 		after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		if recordErr := s.record(after, outcome{script: item.Script.ID, planHash: planHash, detail: err.Error(), state: failed}); recordErr != nil {
-			return &ExecutionError{Outcome: "commit-unknown", Err: errors.Join(err, fmt.Errorf("record rollback for %s: %w", item.Script.ID, recordErr))}
+			return &ExecutionError{Outcome: "commit-unknown", Err: errors.Join(err, fmt.Errorf("record rollback for %s: %w", item.Script.SourceName(), recordErr))}
 		}
 		return err
 	}
@@ -137,7 +137,7 @@ func (s *session) recordReads(ctx context.Context, item scripts.Pending) error {
 	}
 	answers, err := answerReads(ctx, s.conn, queries)
 	if err != nil {
-		return fmt.Errorf("record what script %s reads: %w", item.Script.ID, err)
+		return fmt.Errorf("record what script %s reads: %w", item.Script.SourceName(), err)
 	}
 	state := item.State
 	state.Outcome, state.Reads = "applied", map[string]scripts.ReadAnswer{}
@@ -147,7 +147,7 @@ func (s *session) recordReads(ctx context.Context, item scripts.Pending) error {
 		}
 	}
 	if err := recordState(ctx, s.conn, s.opts.Scope, item.Script.ID, state); err != nil {
-		return err
+		return fmt.Errorf("record what script %s reads: %w", item.Script.SourceName(), err)
 	}
 	s.states[item.Script.ID] = state
 	return nil
@@ -203,7 +203,7 @@ func (s *session) transaction(ctx context.Context, item scripts.Pending, planHas
 	// Finish rollback synchronously before writing the outcome on this connection.
 	tx, err := s.conn.BeginTx(context.WithoutCancel(ctx), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return err
+		return fmt.Errorf("begin transaction for script %s: %w", item.Script.SourceName(), err)
 	}
 	defer func() {
 		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
@@ -223,7 +223,7 @@ func (s *session) transaction(ctx context.Context, item scripts.Pending, planHas
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return &ExecutionError{Outcome: "commit-unknown", committing: true, Err: fmt.Errorf("script %s commit: %w", item.Script.ID, err)}
+		return &ExecutionError{Outcome: "commit-unknown", committing: true, Err: fmt.Errorf("script %s commit: %w", item.Script.SourceName(), err)}
 	}
 	s.states[item.Script.ID] = done.state
 	return nil
@@ -232,13 +232,14 @@ func (s *session) transaction(ctx context.Context, item scripts.Pending, planHas
 // runTransactional runs the batches of script on tx, each followed by a check
 // that the migration's transaction is open and the last by completion.
 func (s *session) runTransactional(ctx context.Context, tx *sql.Tx, script scripts.Script, completion string) error {
-	batches, err := Batches(script.ID, script.SQL)
+	source := script.SourceName()
+	batches, err := Batches(source, script.SQL)
 	if err != nil {
 		return err
 	}
 	tails := s.opts.analysis[script.ID].Tails
 	if len(tails) != len(batches) {
-		return fmt.Errorf("script %s has %d batches, its analysis %d", script.ID, len(batches), len(tails))
+		return fmt.Errorf("script %s has %d batches, its analysis %d", source, len(batches), len(tails))
 	}
 	for i, batch := range batches {
 		after, last := countCheck("<1")+";", i == len(batches)-1
@@ -248,9 +249,9 @@ func (s *session) runTransactional(ctx context.Context, tx *sql.Tx, script scrip
 		for part, statement := range request(batch, tails[i], after, last) {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				if part == 0 {
-					return countError(&scriptBatchError{script: script.ID, batch: i + 1, err: err})
+					return countError(&scriptBatchError{script: source, batch: i + 1, err: err})
 				}
-				return countError(fmt.Errorf("script %s batch %d: %w", script.ID, i+1, err))
+				return countError(fmt.Errorf("script %s batch %d: %w", source, i+1, err))
 			}
 		}
 	}
@@ -266,25 +267,25 @@ func validateInputs(item scripts.Pending, observed map[string]scripts.Observatio
 	}
 	for key, value := range observed {
 		if value.Error != "" {
-			return fmt.Errorf("script %s dependency %s: %s", item.Script.ID, key, value.Error)
+			return fmt.Errorf("script %s dependency %s: %s", item.Script.SourceName(), key, value.Error)
 		}
 		actual[key] = value.Hash
 	}
 	if scripts.InputHash(want) != scripts.InputHash(actual) {
-		return fmt.Errorf("script %s dependency drift: observed inputs changed", item.Script.ID)
+		return fmt.Errorf("script %s dependency drift: observed inputs changed", item.Script.SourceName())
 	}
 	return nil
 }
 
 // runBatches runs each batch of s on db.
 func runBatches(ctx context.Context, db sessionDB, s scripts.Script) error {
-	batches, err := Batches(s.ID, s.SQL)
+	batches, err := Batches(s.SourceName(), s.SQL)
 	if err != nil {
 		return err
 	}
 	for i, batch := range batches {
 		if _, err := db.ExecContext(ctx, batch); err != nil {
-			return fmt.Errorf("script %s batch %d: %w", s.ID, i+1, err)
+			return fmt.Errorf("script %s batch %d: %w", s.SourceName(), i+1, err)
 		}
 	}
 	return nil

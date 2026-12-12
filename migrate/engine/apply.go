@@ -45,11 +45,12 @@ type ApplyRequest struct {
 type PreconditionError struct {
 	Unit    string
 	ID      string
+	Change  string
 	Message string
 }
 
 func (e *PreconditionError) Error() string {
-	return fmt.Sprintf("engine: precondition %s of unit %s failed: %s", e.ID, e.Unit, e.Message)
+	return fmt.Sprintf("%s: precondition failed: %s", e.Change, e.Message)
 }
 
 var errPostcondition = errors.New("database does not match the desired state of the unit")
@@ -86,25 +87,29 @@ func Apply(ctx context.Context, db *sql.DB, req ApplyRequest) (_ Result, returnE
 	if err != nil {
 		return result, err
 	}
+	progress := trackSchemaApply(ctx, req.Artifact)
+	defer progress.cancelPending()
 	migrationprogress.Update(ctx, "Checking target capabilities", 0, len(req.Artifact.Units))
 	if err := checkCapabilities(ctx, d, db, req.Artifact); err != nil {
 		return result, err
 	}
 	ran := false
 	for i, u := range req.Artifact.Units {
-		label := "Applying schema unit " + u.ID
+		subject := unitObjectNames(u.Objects)
+		label := "Applying schema for " + subject
 		migrationprogress.Update(ctx, label, i, len(req.Artifact.Units))
 		if req.OnUnit != nil {
 			req.OnUnit(i+1, len(req.Artifact.Units), u)
 		}
-		ur, err := applyUnit(ctx, db, d, req, u)
+		ur, err := applyUnit(ctx, db, d, req, u, progress)
+		progress.finishUnit(u, ur, err)
 		result.Units = append(result.Units, ur)
 		if err != nil {
 			result.Outcome = ur.Outcome
 			return result, err
 		}
 		ran = ran || ur.Outcome == Applied
-		migrationprogress.Update(ctx, "Completed schema unit "+u.ID, i+1, len(req.Artifact.Units))
+		migrationprogress.Update(ctx, "Completed schema for "+subject, i+1, len(req.Artifact.Units))
 	}
 	result.Outcome = AlreadyApplied
 	if ran {
@@ -133,15 +138,16 @@ func checkCapabilities(ctx context.Context, d Dialect, db *sql.DB, a Artifact) e
 // applyUnit runs one unit on a dedicated connection through the dialect's
 // session. Finish is called exactly once: commit=true only after the
 // postcondition passed, false on every other path.
-func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u Unit) (res UnitResult, err error) {
+func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u Unit, progress schemaApplyProgress) (res UnitResult, err error) {
 	res = UnitResult{ID: u.ID, Outcome: Failed}
+	subject := unitObjectNames(u.Objects)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return res, fmt.Errorf("unit %s: open migration connection: %w", u.ID, err)
+		return res, fmt.Errorf("open migration connection for %s: %w", subject, err)
 	}
 	defer func() {
 		if cerr := conn.Close(); cerr != nil {
-			err = errors.Join(err, fmt.Errorf("unit %s: close migration connection: %w", u.ID, cerr))
+			err = errors.Join(err, fmt.Errorf("close migration connection for %s: %w", subject, cerr))
 			if res.Outcome == AlreadyApplied {
 				res.Outcome = Failed
 			}
@@ -149,18 +155,18 @@ func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u U
 	}()
 	s, err := d.Open(ctx, conn, SessionOptions{LockTimeout: req.LockTimeout, Unit: u.ID, Transactional: u.Transactional})
 	if err != nil {
-		return res, fmt.Errorf("unit %s: open session: %w", u.ID, err)
+		return res, fmt.Errorf("open migration session for %s: %w", subject, err)
 	}
-	commit, err := runUnit(ctx, d, s.Q, req.Artifact, u, &res)
+	commit, err := runUnit(ctx, d, s.Q, req.Artifact, u, &res, progress)
 	if ferr := s.Finish(ctx, commit); ferr != nil {
 		if commit {
 			res.Outcome = CommitUnknown
-			return res, fmt.Errorf("unit %s commit outcome is unknown: %w", u.ID, ferr)
+			return res, fmt.Errorf("commit outcome for %s is unknown: %w", subject, ferr)
 		}
 		if res.Outcome == AlreadyApplied {
 			res.Outcome = Failed
 		}
-		return res, errors.Join(err, fmt.Errorf("unit %s: finish session: %w", u.ID, ferr))
+		return res, errors.Join(err, fmt.Errorf("finish migration session for %s: %w", subject, ferr))
 	}
 	if commit {
 		res.Outcome = Applied
@@ -170,7 +176,7 @@ func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u U
 
 // runUnit classifies the unit, runs its preconditions and statements, and
 // checks the postcondition. It reports whether the work may be committed.
-func runUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, res *UnitResult) (commit bool, err error) {
+func runUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, res *UnitResult, progress schemaApplyProgress) (commit bool, err error) {
 	state, err := classifyUnit(ctx, d, q, a, u)
 	if err != nil {
 		return false, err
@@ -179,26 +185,32 @@ func runUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, res 
 		res.Outcome = AlreadyApplied
 		return false, nil
 	}
-	if err = runPreconditions(ctx, q, u); err != nil {
+	if err = runPreconditions(ctx, q, u, progress); err != nil {
 		return false, err
 	}
-	if res.Statements, err = runStatements(ctx, d, q, u); err != nil {
+	if res.Statements, err = runStatements(ctx, d, q, u, progress); err != nil {
 		return false, err
 	}
 	if state, err = classifyUnit(ctx, d, q, a, u); err != nil || state != UnitApplied {
-		return false, fmt.Errorf("unit %s postcondition failed (state %q): %w", u.ID, state, errors.Join(err, errPostcondition))
+		return false, fmt.Errorf("postcondition failed for %s: %w", unitObjectNames(u.Objects), errors.Join(errPostcondition, err))
 	}
 	return true, nil
 }
 
-func runPreconditions(ctx context.Context, q Querier, u Unit) error {
+func runPreconditions(ctx context.Context, q Querier, u Unit, progress schemaApplyProgress) error {
 	for _, p := range u.Preconditions {
+		change := progress.tasks[p.Change]
+		ctx, err := progress.start(ctx, p.Change)
+		if err != nil {
+			return fmt.Errorf("start precondition for %s: %w", change.name, err)
+		}
+		migrationprogress.Update(ctx, "Checking preconditions", 0, change.total)
 		failed, err := returnsRows(ctx, q, p.SQL)
 		if err != nil {
-			return fmt.Errorf("unit %s precondition %s: %w", u.ID, p.ID, err)
+			return fmt.Errorf("%s: run precondition: %w", change.name, err)
 		}
 		if failed {
-			return &PreconditionError{Unit: u.ID, ID: p.ID, Message: p.Message}
+			return &PreconditionError{Unit: u.ID, ID: p.ID, Change: change.name, Message: p.Message}
 		}
 	}
 	return nil
@@ -216,14 +228,29 @@ func returnsRows(ctx context.Context, q Querier, query string) (bool, error) {
 	return found, nil
 }
 
-func runStatements(ctx context.Context, d Dialect, q Querier, u Unit) (int, error) {
+func runStatements(ctx context.Context, d Dialect, q Querier, u Unit, progress schemaApplyProgress) (int, error) {
 	count := 0
 	for _, op := range u.Ops {
+		change := progress.tasks[op.Change]
+		ctx, err := progress.start(ctx, op.Change)
+		if err != nil {
+			return count, fmt.Errorf("start %s: %w", change.name, err)
+		}
+		if len(op.Statements) == 0 {
+			migrationprogress.Update(ctx, "Included in unit", change.completed, change.total)
+			continue
+		}
+		migrationprogress.Update(ctx, "Executing SQL", change.completed, change.total)
 		for _, s := range op.Statements {
 			if err := d.Exec(ctx, q, s); err != nil {
-				return count, fmt.Errorf("unit %s op %s: %w", u.ID, op.ID, err)
+				return count, fmt.Errorf("%s: %s phase, statement %d/%d: %w", change.name, op.Phase, change.completed+1, change.total, err)
 			}
 			count++
+			change.completed++
+			migrationprogress.Update(ctx, "Executing SQL", change.completed, change.total)
+		}
+		if change.completed == change.total {
+			change.describe("Waiting for unit verification")
 		}
 	}
 	return count, nil

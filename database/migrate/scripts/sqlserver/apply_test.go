@@ -494,10 +494,23 @@ var _ = Describe("Plan file apply", func() {
 			return file
 		}
 
+		It("reports the source file of a failed batch while retaining its ledger ID", func(ctx SpecContext) {
+			const id, source = "8c362bf0-106f-48d2-aa41-201fded65355", "scripts/post/update-codes.sql"
+			file := start(scripts.Script{ID: id, Path: source, Phase: scripts.Post, SQL: insert(id)})
+			expectFailure(id, insert(id))
+			expectSessionCheck(mock)
+			expectRelease(mock)
+
+			result, err := Apply(ctx, db, file)
+			message := "script " + source + " batch 1: " + violation
+			Expect(err).To(MatchError(message))
+			Expect(result.Failed).To(Equal([]ScriptFailure{{Script: id, Outcome: "failed", Error: message}}))
+		})
+
 		It("skips only the scripts that depend on it, reporting each, and runs the rest", func(ctx SpecContext) {
 			file := start(
 				scripts.Script{ID: "a", Phase: scripts.Post, SQL: insert("a")},
-				scripts.Script{ID: "b", Phase: scripts.Post, SQL: insert("b"), DependsOn: []string{"a"}},
+				scripts.Script{ID: "b", Path: "scripts/post/dependent.sql", Phase: scripts.Post, SQL: insert("b"), DependsOn: []string{"a"}},
 				scripts.Script{ID: "c", Phase: scripts.Post, SQL: insert("c"), DependsOn: []string{"b"}},
 				scripts.Script{ID: "d", Phase: scripts.Post, SQL: "UPDATE dbo.AsCode SET Seen=(SELECT COUNT(*) FROM dbo.AsCode)"},
 			)
@@ -519,7 +532,10 @@ var _ = Describe("Plan file apply", func() {
 			Expect(err).To(MatchError(failedWith("a").Error))
 			Expect(result).To(Equal(Result{Outcome: "failed", Applied: []string{"d"}, Failed: []ScriptFailure{failedWith("a")},
 				Skipped: []SkippedScript{{Script: "b", Dependency: "a"}, {Script: "c", Dependency: "b"}}}))
-			Expect(skipped).To(HaveExactElements(MatchError("script b was not run: it depends on a, which failed or was skipped"), HaveOccurred()))
+			Expect(skipped).To(HaveExactElements(
+				MatchError("script scripts/post/dependent.sql was not run: it depends on a, which failed or was skipped"),
+				MatchError("script c was not run: it depends on scripts/post/dependent.sql, which failed or was skipped"),
+			))
 		})
 
 		It("returns every failure", func(ctx SpecContext) {

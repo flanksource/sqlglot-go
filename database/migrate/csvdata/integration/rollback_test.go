@@ -7,6 +7,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver/sqlservertest"
 	. "github.com/onsi/ginkgo/v2"
@@ -33,7 +35,8 @@ INSERT INTO dbo.CsvDependent VALUES (2);`)
 			"blocked.csv":     {Data: []byte("ID,$delete\n1,false\n2,true\n")},
 			"independent.csv": {Data: []byte("ID\n1\n")},
 		}}
-		plan, err := csvdata.Plan(ctx, db, options)
+		planning := clicky.StartGroup[struct{}]("CSV planning", task.WithGroupContext(ctx), task.WithNoRender())
+		plan, err := csvdata.Plan(planning.Context(), db, options)
 		Expect(err).NotTo(HaveOccurred())
 		request := csvdata.ApplyOptions{Options: options, Artifact: plan, Hash: plan.Hash, LockTimeout: time.Second}
 		_, err = csvdata.Apply(ctx, db, request)
@@ -45,7 +48,8 @@ INSERT INTO dbo.CsvDependent VALUES (2);`)
 		Expect(err).To(MatchError(ContainSubstring("row state changed")))
 		_, err = db.ExecContext(ctx, "DELETE FROM dbo.CsvIndependent WHERE ID=1")
 		Expect(err).NotTo(HaveOccurred())
-		applied, err := csvdata.Apply(ctx, db, request)
+		applying := clicky.StartGroup[struct{}]("CSV application", task.WithGroupContext(ctx), task.WithNoRender())
+		applied, err := csvdata.Apply(applying.Context(), db, request)
 		Expect(err).To(MatchError(ContainSubstring("dbo.CsvBlocked: CSV delete rejected")))
 		Expect(applied).To(HaveLen(committed), "apply error was %v", err)
 		if committed != 0 {
@@ -56,6 +60,24 @@ INSERT INTO dbo.CsvDependent VALUES (2);`)
 		Expect(db.QueryRowContext(ctx, `SELECT (SELECT SUM(ID) FROM dbo.CsvBlocked),
 (SELECT COUNT(*) FROM dbo.CsvIndependent)`).Scan(&blocked, &independent)).To(Succeed())
 		Expect([]int{blocked, independent}).To(Equal([]int{2, committed}))
+
+		Expect(csvSteps(planning.Group)).To(Equal([]string{
+			"Load CSV sources=" + string(task.StatusSuccess),
+			"Compare CSV tables=" + string(task.StatusSuccess),
+			"Compare CSV table dbo.CsvBlocked=" + string(task.StatusSuccess),
+			"Compare CSV table dbo.CsvIndependent=" + string(task.StatusSuccess),
+		}))
+		independentStatus := task.StatusFailed
+		if committed != 0 {
+			independentStatus = task.StatusSuccess
+		}
+		Expect(csvSteps(applying.Group)).To(Equal([]string{
+			"Check reviewed CSV sources=" + string(task.StatusSuccess),
+			"Apply CSV phase pre-rules=" + string(task.StatusFailed),
+			"Recheck CSV tables=" + string(task.StatusSuccess),
+			"Apply CSV table dbo.CsvBlocked=" + string(task.StatusFailed),
+			"Apply CSV table dbo.CsvIndependent=" + string(independentStatus),
+		}))
 	},
 		Entry("existing phase default", "", 0),
 		Entry("table scope commits the other table", "rollbackOptions: {scope: table}\n", 1),
@@ -97,3 +119,12 @@ tables:
 		Expect(err).To(MatchError(ContainSubstring("requires an effective upsert")))
 	})
 })
+
+func csvSteps(group *task.Group) []string {
+	var steps []string
+	for _, child := range group.GetTasks() {
+		current := child.GetTask()
+		steps = append(steps, current.Name()+"="+string(current.Status()))
+	}
+	return steps
+}

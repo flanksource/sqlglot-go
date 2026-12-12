@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 	. "github.com/onsi/ginkgo/v2"
@@ -45,6 +47,61 @@ var _ = Describe("Rebuilt dependents", func() {
 			"BEGIN", "SELECT guard orders", "DROP INDEX orders.ix_ref", "ALTER orders", "CREATE INDEX orders.ix_ref", "COMMIT",
 		}))
 		Expect(x.server.indexSnapshot()).To(Equal(map[string]string{"orders.ix_ref": "ref"}))
+	})
+
+	It("reports one Clicky task per schema change across interleaved operations", func() {
+		plan()
+		group := clicky.StartGroup[struct{}]("Schema change progress", task.WithNoRender())
+		_, err := engine.Apply(group.Context(), x.server.open(), request)
+		Expect(err).NotTo(HaveOccurred())
+		type progress struct {
+			status task.Status
+			done   int
+			total  int
+		}
+		changes := map[string]progress{}
+		for _, child := range group.GetTasks() {
+			current := child.GetTask()
+			if current.Name() == "Apply schema units" {
+				continue
+			}
+			done, total := current.Progress()
+			changes[current.Name()] = progress{current.Status(), done, total}
+		}
+		Expect(changes).To(Equal(map[string]progress{
+			"rebuild index dbo.orders.ix_ref": {task.StatusSuccess, 2, 2},
+			"modify column dbo.orders.type":   {task.StatusSuccess, 1, 1},
+		}))
+
+		retry := clicky.StartGroup[struct{}]("Already-applied schema changes", task.WithNoRender())
+		result, err := engine.Apply(retry.Context(), x.server.open(), request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Outcome).To(Equal(engine.AlreadyApplied))
+		var unchanged []string
+		for _, child := range retry.GetTasks() {
+			current := child.GetTask()
+			if current.Description() == "Already applied" {
+				unchanged = append(unchanged, current.Name())
+			}
+		}
+		Expect(unchanged).To(ConsistOf("modify column dbo.orders.type", "rebuild index dbo.orders.ix_ref"))
+	})
+
+	It("marks an executed schema change as failed when its unit rolls back", func() {
+		plan()
+		failure := errors.New("index could not be recreated")
+		x.server.execErr["CREATE INDEX orders.ix_ref"] = failure
+		group := clicky.StartGroup[struct{}]("Rolled-back schema changes", task.WithNoRender())
+		_, err := engine.Apply(group.Context(), x.server.open(), request)
+		Expect(errors.Is(err, failure)).To(BeTrue())
+		Expect(x.server.snapshot()).To(Equal(intOrders))
+		statuses := map[string]task.Status{}
+		for _, child := range group.GetTasks() {
+			current := child.GetTask()
+			statuses[current.Name()] = current.Status()
+		}
+		Expect(statuses).To(HaveKeyWithValue("modify column dbo.orders.type", task.StatusFailed))
+		Expect(statuses).To(HaveKeyWithValue("rebuild index dbo.orders.ix_ref", task.StatusFailed))
 	})
 
 	It("fails the postcondition with a PartialError and rolls back when the create statement is a no-op", func() {
