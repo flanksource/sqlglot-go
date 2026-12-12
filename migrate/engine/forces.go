@@ -154,6 +154,17 @@ func retypedColumns(forcings []Forcing) map[ColumnRef]bool {
 	return out
 }
 
+type foreignKeyPartnerError struct {
+	dependent Dependent
+	change    string
+	partner   ColumnRef
+}
+
+func (e *foreignKeyPartnerError) Error() string {
+	return fmt.Sprintf("engine: foreign key %s pairs a column changed by %s with %s.%s, which must be changed in the same plan",
+		dependentLabel(e.dependent), e.change, nameLabel(e.partner.Table), e.partner.Column)
+}
+
 // checkPartners enforces the foreign-key partner rule: a foreign key pairs a
 // retyped column with one on the other side, and that column must be retyped in
 // the same plan or the keys' types would diverge.
@@ -174,8 +185,7 @@ func checkPartners(dep Dependent, hits []Forcing, retyped map[ColumnRef]bool) er
 			parent := ColumnRef{Table: fk.References, Column: fk.ReferencedColumns[i]}
 			for _, partner := range partnersOf(f.Columns, child, parent) {
 				if !retyped[partner] {
-					return fmt.Errorf("engine: foreign key %s pairs a column changed by %s with %s.%s, which must be changed in the same plan",
-						dependentLabel(dep), f.Change, nameLabel(partner.Table), partner.Column)
+					return &foreignKeyPartnerError{dependent: dep, change: f.Change, partner: partner}
 				}
 			}
 		}

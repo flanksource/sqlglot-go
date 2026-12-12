@@ -1,6 +1,7 @@
 package csvdata
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -19,6 +20,18 @@ type FieldPreview struct {
 	Column string
 	Before string
 	After  string
+}
+
+type TablePreview struct {
+	Route string
+	Plan  TablePlan
+	Rows  []RowPreview
+}
+
+type tablePreviewKey struct{}
+
+func WithTablePreview(ctx context.Context, report func(TablePreview)) context.Context {
+	return context.WithValue(ctx, tablePreviewKey{}, report)
 }
 
 func (w *tableWork) addPreview(state rowState, action, source string, fields []string) {

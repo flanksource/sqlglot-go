@@ -77,7 +77,36 @@ func Load(opts LoadOptions) ([]Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load SQL migrations: %w", err)
 	}
+	if err := resolveDependencyNames(items); err != nil {
+		return nil, err
+	}
 	return Ordered(items)
+}
+
+func resolveDependencyNames(items []Script) error {
+	ids := make(map[string]bool, len(items))
+	names := make(map[string][]string, len(items))
+	for _, script := range items {
+		ids[script.ID] = true
+		names[script.Name] = append(names[script.Name], script.ID)
+	}
+	for _, script := range items {
+		for i, dependency := range script.DependsOn {
+			if ids[dependency] {
+				continue
+			}
+			matches := names[dependency]
+			switch len(matches) {
+			case 0:
+				continue
+			case 1:
+				script.DependsOn[i] = matches[0]
+			default:
+				return fmt.Errorf("script %s: dependency name %q matches multiple scripts %v", script.ID, dependency, matches)
+			}
+		}
+	}
+	return nil
 }
 
 func Parse(name, content string) (Script, error) {

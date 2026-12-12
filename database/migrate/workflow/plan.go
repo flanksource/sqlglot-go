@@ -12,6 +12,7 @@ import (
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
+	"github.com/flanksource/sqlglot-go/internal/tablescope"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -68,18 +69,26 @@ func planSchema(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	request := engine.PlanLiveRequest{
 		Dialect: opts.Dialect, Scope: engine.Scope{Mode: engine.ScopeComplete, Schemas: desired.Schemas}, Desired: desired.Schema,
 	}
-	artifact, err := engine.PlanLive(ctx, db, request)
-	if err != nil {
-		return PlanResult{}, err
-	}
 	bookkeeping, err := bundle.BookkeepingTables(opts.Dialect, opts.Schema)
 	if err != nil {
 		return PlanResult{}, err
 	}
-	if kept := withoutBookkeeping(artifact.Changes, bookkeeping); len(kept) < len(artifact.Changes) {
-		request.Selection, request.SelectNone = kept, len(kept) == 0
+	selected, err := tablescope.PlanSchema(ctx, db, request, bookkeeping)
+	if err != nil {
+		return PlanResult{}, err
+	}
+	var artifact engine.Artifact
+	if selected != nil {
+		artifact = *selected
+	} else {
 		if artifact, err = engine.PlanLive(ctx, db, request); err != nil {
 			return PlanResult{}, err
+		}
+		if kept := withoutBookkeeping(artifact.Changes, bookkeeping); len(kept) < len(artifact.Changes) {
+			request.Selection, request.SelectNone = kept, len(kept) == 0
+			if artifact, err = engine.PlanLive(ctx, db, request); err != nil {
+				return PlanResult{}, err
+			}
 		}
 	}
 	if err := desired.RefuseTouched(artifact.Changes); err != nil {
@@ -182,6 +191,9 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	})
 	if err != nil {
 		return PlanResult{}, err
+	}
+	if preview.TableSelection {
+		sources = slices.DeleteFunc(sources, func(source ProjectSource) bool { return source.Kind != HCLContent })
 	}
 	data, err := json.Marshal(planPreview{Preview: preview, Sources: sources})
 	if err != nil {

@@ -123,6 +123,17 @@ var _ = Describe("PlanLive", func() {
 			}
 		})
 
+		It("rejects a table selection that would rebuild an excluded dependent", func() {
+			live.TableOnly = true
+			live.Desired = worldSchema(map[string]string{"orders": "bigint"})
+			_, err := engine.PlanLive(context.Background(), unusedQuerier{}, live)
+			Expect(err).To(MatchError(&engine.TableScopeError{
+				Object: auditChild,
+				Reason: "a dependency must be rebuilt on an excluded object",
+			}))
+			Expect(inspected).To(Equal([]engine.Scope{live.Scope}))
+		})
+
 		DescribeTable("inspects them again as context and never plans or preserves their drops",
 			func(scope engine.Scope) {
 				live.Scope, live.Desired = scope, worldSchema(map[string]string{"orders": "bigint"})

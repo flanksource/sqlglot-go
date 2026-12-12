@@ -2,6 +2,7 @@ package scripts_test
 
 import (
 	"testing"
+	"testing/fstest"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	. "github.com/onsi/ginkgo/v2"
@@ -18,6 +19,19 @@ func Must[T any](value T, err error) T {
 	Expect(err).NotTo(HaveOccurred())
 	return value
 }
+
+var _ = It("resolves a mapped script name to its dependency ID without changing its SQL", func() {
+	const body = "-- dependsOn: Setup\nSELECT 2"
+	items := Must(scripts.Load(scripts.LoadOptions{
+		FS: fstest.MapFS{"setup.sql": {Data: []byte("SELECT 1")}, "final.sql": {Data: []byte(body)}},
+		Sources: map[string]scripts.Source{
+			"setup.sql": {ID: "release-setup", Name: "Setup", Path: "setup.sql", Phase: scripts.Pre},
+		},
+	}))
+	Expect(items[0].ID).To(Equal("release-setup"))
+	Expect(items[1].DependsOn).To(Equal([]string{"release-setup"}))
+	Expect(items[1].SQL).To(Equal(body))
+})
 
 var _ = Describe("Consumed migration dependencies", func() {
 	var bundle []scripts.Script

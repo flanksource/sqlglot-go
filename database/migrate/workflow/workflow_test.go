@@ -13,6 +13,8 @@ import (
 	"github.com/flanksource/clicky"
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	"github.com/flanksource/sqlglot-go/internal/tablescope"
+	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -22,6 +24,23 @@ import (
 func TestWorkflow(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Migration workflow") }
 
 const itemsHCL = "schema \"main\" {}\ntable \"items\" {\n schema = schema.main\n column \"id\" { type = integer }\n}"
+
+const parentChildHCL = `schema "main" {}
+table "parents" {
+  schema = schema.main
+  column "id" { type = integer }
+  primary_key { columns = [column.id] }
+}
+table "children" {
+  schema = schema.main
+  column "id" { type = integer }
+  column "parent_id" { type = integer }
+  foreign_key "fk_parent" {
+    columns = [column.parent_id]
+    ref_columns = [table.parents.column.id]
+  }
+}
+`
 
 func openSQLite(path string) *sql.DB {
 	GinkgoHelper()
@@ -35,6 +54,120 @@ func openSQLite(path string) *sql.DB {
 var _ = Describe("content-backed migration workflow", func() {
 	var db *sql.DB
 	BeforeEach(func() { db = openSQLite(filepath.Join(GinkgoT().TempDir(), "target.db")) })
+
+	It("applies a saved table selection without dropping other tables", func() {
+		_, err := db.Exec("CREATE TABLE excluded (id INTEGER PRIMARY KEY); INSERT INTO excluded VALUES (1);")
+		Expect(err).NotTo(HaveOccurred())
+		selected := migrate.Name{Schema: "main", Name: "items"}
+		var candidates []tablescope.Candidate
+		ctx := tablescope.WithPicker(context.Background(), func(_ context.Context, prompt tablescope.Prompt) (tablescope.Choice, error) {
+			candidates = prompt.Tables
+			return tablescope.Choice{Tables: []migrate.Name{selected}}, nil
+		})
+		plan, err := Plan(ctx, db, Options{Dialect: "sqlite", Schema: "main", Source: Source{Kind: "hcl", Content: itemsHCL}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(candidates).To(Equal([]tablescope.Candidate{{Name: selected}}))
+		Expect(plan.Scope).To(Equal(&engine.Scope{Mode: engine.ScopeDeclared, Schemas: []string{"main"}, Objects: []migrate.Name{selected}}))
+		_, err = Apply(context.Background(), db, ApplyOptions{Dialect: "sqlite", Schema: "main", Artifact: plan.Original, Acks: plan.Acks, LockTimeout: time.Second})
+		Expect(err).NotTo(HaveOccurred())
+		var rows int
+		Expect(db.QueryRow("SELECT count(*) FROM excluded").Scan(&rows)).To(Succeed())
+		Expect(rows).To(Equal(1))
+	})
+
+	It("uses an existing parent as read-only context for a selected child", func() {
+		_, err := db.Exec("CREATE TABLE parents (id integer PRIMARY KEY, live_only text); INSERT INTO parents VALUES (1, 'keep');")
+		Expect(err).NotTo(HaveOccurred())
+		child := migrate.Name{Schema: "main", Name: "children"}
+		parent := migrate.Name{Schema: "main", Name: "parents"}
+		ctx := tablescope.WithPicker(context.Background(), func(_ context.Context, prompt tablescope.Prompt) (tablescope.Choice, error) {
+			Expect(prompt.Problem).To(BeEmpty())
+			return tablescope.Choice{Tables: []migrate.Name{child}}, nil
+		})
+		plan, err := Plan(ctx, db, Options{Dialect: "sqlite", Schema: "main", Source: Source{Kind: "hcl", Content: parentChildHCL}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan.Scope.Objects).To(Equal([]migrate.Name{child}))
+		var artifact engine.Artifact
+		Expect(json.Unmarshal(plan.Artifact, &artifact)).To(Succeed())
+		Expect(artifact.Context).To(Equal([]migrate.Name{parent}))
+		Expect(plan.SQL).To(ContainSubstring("REFERENCES `parents`"))
+		_, err = Apply(context.Background(), db, ApplyOptions{Dialect: "sqlite", Schema: "main", Artifact: plan.Original, Acks: plan.Acks, LockTimeout: time.Second})
+		Expect(err).NotTo(HaveOccurred())
+		var liveValue string
+		Expect(db.QueryRow("SELECT live_only FROM parents WHERE id = 1").Scan(&liveValue)).To(Succeed())
+		Expect(liveValue).To(Equal("keep"))
+	})
+
+	It("refuses a saved child plan if its excluded parent disappeared after review", func() {
+		_, err := db.Exec("CREATE TABLE parents (id integer PRIMARY KEY)")
+		Expect(err).NotTo(HaveOccurred())
+		child := migrate.Name{Schema: "main", Name: "children"}
+		ctx := tablescope.WithPicker(context.Background(), func(context.Context, tablescope.Prompt) (tablescope.Choice, error) {
+			return tablescope.Choice{Tables: []migrate.Name{child}}, nil
+		})
+		plan, err := Plan(ctx, db, Options{Dialect: "sqlite", Schema: "main", Source: Source{Kind: "hcl", Content: parentChildHCL}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = db.Exec("DROP TABLE parents")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = Apply(context.Background(), db, ApplyOptions{Dialect: "sqlite", Schema: "main", Artifact: plan.Original, Acks: plan.Acks, LockTimeout: time.Second})
+		Expect(err).To(MatchError(ContainSubstring("main.parents: the referenced table is missing on the target")))
+		var count int
+		Expect(db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name = 'children'").Scan(&count)).To(Succeed())
+		Expect(count).To(BeZero())
+	})
+
+	DescribeTable("returns to the table picker when the selected child's foreign key lacks a dependency",
+		func(createParent, problem string) {
+			if createParent != "" {
+				_, err := db.Exec(createParent)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			child := migrate.Name{Schema: "main", Name: "children"}
+			parent := migrate.Name{Schema: "main", Name: "parents"}
+			var problems []string
+			ctx := tablescope.WithPicker(context.Background(), func(_ context.Context, prompt tablescope.Prompt) (tablescope.Choice, error) {
+				problems = append(problems, prompt.Problem)
+				if len(problems) == 1 {
+					return tablescope.Choice{Tables: []migrate.Name{child}}, nil
+				}
+				Expect(problems).To(HaveLen(2))
+				return tablescope.Choice{Tables: []migrate.Name{child, parent}}, nil
+			})
+			plan, err := Plan(ctx, db, Options{Dialect: "sqlite", Schema: "main", Source: Source{Kind: "hcl", Content: parentChildHCL}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(problems).To(HaveLen(2))
+			Expect(problems[1]).To(And(ContainSubstring("main.parents"), ContainSubstring(problem)))
+			Expect(plan.Scope.Objects).To(Equal([]migrate.Name{child, parent}))
+		},
+		Entry("missing table", "", "missing on the target"),
+		Entry("missing unique key", "CREATE TABLE parents (id integer)", "requires a unique key"),
+	)
+
+	It("plans a selected bundle table without deployment scripts", func() {
+		selected := migrate.Name{Schema: "main", Name: "items"}
+		source := Source{Kind: "bundle", Files: []File{
+			{Path: "schema.hcl", Content: strings.ReplaceAll(itemsHCL, "main", "public")},
+			{Path: "pre.sql", Content: "-- phase: pre\nCREATE TABLE script_created (id integer)"},
+		}}
+		opts := Options{Dialect: "sqlite", Schema: "main", Source: source}
+		ctx := tablescope.WithPicker(context.Background(), func(_ context.Context, prompt tablescope.Prompt) (tablescope.Choice, error) {
+			Expect(prompt.Tables).To(Equal([]tablescope.Candidate{{Name: selected}}))
+			return tablescope.Choice{Tables: []migrate.Name{selected}}, nil
+		})
+		plan, err := Plan(ctx, db, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan.Applicable).To(BeTrue())
+		Expect(plan.Scope.Objects).To(Equal([]migrate.Name{selected}))
+		Expect(plan.SQL).To(ContainSubstring("items"))
+		Expect(plan.SQL).NotTo(ContainSubstring("script_created"))
+		full := tablescope.WithPicker(context.Background(), func(context.Context, tablescope.Prompt) (tablescope.Choice, error) {
+			return tablescope.Choice{Full: true}, nil
+		})
+		plan, err = Plan(full, db, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan.Applicable).To(BeFalse())
+		Expect(plan.Advisory).To(ContainElement("SQL scripts require phased reviewed artifacts"))
+	})
 
 	It("tracks schema planning and apply as Clicky steps", func() {
 		group := clicky.StartGroup[struct{}]("Migration progress test", task.WithNoRender())
@@ -53,6 +186,7 @@ var _ = Describe("content-backed migration workflow", func() {
 			"Plan live schema=" + string(task.StatusSuccess),
 			"Validate reviewed migration=" + string(task.StatusSuccess),
 			"Apply schema units=" + string(task.StatusSuccess),
+			"add table main.items=" + string(task.StatusSuccess),
 		}))
 	})
 

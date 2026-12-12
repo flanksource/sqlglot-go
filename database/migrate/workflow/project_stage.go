@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"text/template"
@@ -15,6 +17,38 @@ import (
 type ProjectStage struct {
 	Select []string `yaml:"select"`
 	Schema bool     `yaml:"schema"`
+	Order  int      `yaml:"order"`
+}
+
+// DeploymentStages lists the stages with sources under the project's active selection.
+func (project *Project) DeploymentStages(labels []string) ([]string, error) {
+	selected, err := project.selectAdditional(labels)
+	if err != nil {
+		return nil, err
+	}
+	stages := selected.config.Stages
+	names := slices.Collect(maps.Keys(stages))
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(stages[a].Order, stages[b].Order), cmp.Compare(a, b))
+	})
+	eligible := names[:0]
+	for _, name := range names {
+		stage := stages[name]
+		selector, err := parseLabelSelectors(stage.Select)
+		if err != nil {
+			return nil, fmt.Errorf("stage %s: %w", name, err)
+		}
+		if slices.ContainsFunc(selected.files, func(file ProjectFile) bool {
+			return selectedForStage(file, stage, selector)
+		}) {
+			eligible = append(eligible, name)
+		}
+	}
+	return eligible, nil
+}
+
+func selectedForStage(file ProjectFile, stage ProjectStage, selectors labelSelectors) bool {
+	return selectors.keep(file.Labels) && (file.Kind != HCLContent || stage.Schema)
 }
 
 type ProjectHistory struct {
@@ -79,9 +113,9 @@ func (project *Project) stage(name string, params map[string]string, force bool)
 	resolved.files = nil
 	schema := false
 	for _, file := range project.files {
-		selected := selectors.keep(file.Labels)
+		selected := selectedForStage(file, definition, selectors)
 		if file.Kind == HCLContent {
-			if selected && definition.Schema {
+			if selected {
 				schema = true
 				resolved.files = append(resolved.files, file)
 			}

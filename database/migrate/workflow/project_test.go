@@ -27,6 +27,40 @@ stages:
 	Expect(cfg.Stages).To(HaveKey("finish-release"))
 })
 
+var _ = It("orders eligible stages and excludes the vendor stage under the default source selection", func() {
+	files := fstest.MapFS{
+		ProjectConfigName: {Data: []byte(`version: 1
+select: ['!scope=vendor']
+mappings:
+  - match: setup.sql
+    labels: {stage: [setup]}
+  - match: finalize.sql
+    labels: {stage: [finalize]}
+  - match: tenant.hcl
+    labels: {scope: [tenant]}
+  - match: vendor.hcl
+    labels: {scope: [vendor]}
+stages:
+  finalize: {order: 30, select: [stage=finalize]}
+  tenant: {order: 20, select: [scope=tenant], schema: true}
+  vendor: {order: 40, select: [scope=vendor], schema: true}
+  setup: {order: 10, select: [stage=setup]}
+`)},
+		"setup.sql":    {Data: []byte("SELECT 1")},
+		"finalize.sql": {Data: []byte("SELECT 2")},
+		"tenant.hcl":   {Data: []byte("schema \"dbo\" {}")},
+		"vendor.hcl":   {Data: []byte("schema \"dbo\" {}")},
+	}
+	project, err := LoadProject(files)
+	Expect(err).NotTo(HaveOccurred())
+	stages, err := project.DeploymentStages(nil)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(stages).To(Equal([]string{"setup", "tenant", "finalize"}))
+	stages, err = project.DeploymentStages([]string{"stage=finalize"})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(stages).To(Equal([]string{"finalize"}))
+})
+
 var _ = DescribeTable("rejects a CSV root outside the project",
 	func(root string) {
 		_, err := ParseProjectConfig(fmt.Appendf(nil, "version: 1\ncsvRoot: %q\n", root))

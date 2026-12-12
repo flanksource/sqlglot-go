@@ -41,8 +41,10 @@ type Settings struct {
 
 type tableSettings struct {
 	Settings      `yaml:",inline"`
-	Sources       []string `yaml:"sources"`
-	SnapshotFiles []string `yaml:"snapshotFiles"`
+	Sources       []string        `yaml:"sources"`
+	SnapshotFiles []string        `yaml:"snapshotFiles"`
+	Filter        string          `yaml:"filter"`
+	Export        *exportSettings `yaml:"export"`
 }
 
 type sidecar struct {
@@ -77,13 +79,14 @@ type config struct {
 }
 
 type File struct {
-	Path     string            `json:"path"`
-	Table    string            `json:"table"`
-	Route    string            `json:"route"`
-	Tags     map[string]string `json:"tags"`
-	Hash     string            `json:"hash"`
-	settings Settings
-	contents []byte
+	Path        string            `json:"path"`
+	Table       string            `json:"table"`
+	Route       string            `json:"route"`
+	Tags        map[string]string `json:"tags"`
+	Hash        string            `json:"hash"`
+	settings    Settings
+	contents    []byte
+	sourceLines int
 }
 
 type Bundle struct {
@@ -92,7 +95,9 @@ type Bundle struct {
 	Filters         map[string][]string
 	Hash            string
 	snapshots       map[string][]string
+	tableFilters    map[string]rowFilter
 	rollbackOptions *RollbackOptions
+	selectedTables  []string
 }
 
 var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_@$#]*$`)
@@ -184,6 +189,19 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 				return result, fmt.Errorf("%s: invalid snapshot path %q", table, source)
 			}
 		}
+		if err := settings.Export.validate(); err != nil {
+			return result, fmt.Errorf("%s: %s: export: %w", ConfigName, table, err)
+		}
+		if settings.Filter != "" {
+			filter, err := compileRowFilter(settings.Filter)
+			if err != nil {
+				return result, fmt.Errorf("%s: %s: filter: %w", ConfigName, table, err)
+			}
+			if result.tableFilters == nil {
+				result.tableFilters = make(map[string]rowFilter)
+			}
+			result.tableFilters[table] = filter
+		}
 	}
 	if snapshotPolicy(cfg.Defaults.Delete) {
 		return result, fmt.Errorf("snapshot deletion requires a table declaration")
@@ -220,6 +238,7 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 		return result, err
 	}
 	paths = slices.DeleteFunc(paths, func(name string) bool { return !strings.HasSuffix(name, ".csv") })
+	selectedLines := 0
 	for i, name := range paths {
 		migrationprogress.Update(ctx, name, i, len(paths))
 		body, virtual := generated[name]
@@ -236,9 +255,12 @@ func Load(ctx context.Context, options Options) (Bundle, error) {
 		}
 		if file.contents != nil {
 			result.Files = append(result.Files, file)
+			if options.Phase == "" || options.Phase == file.settings.Phase {
+				selectedLines += file.sourceLines
+			}
 		}
 	}
-	migrationprogress.Update(ctx, "", len(paths), len(paths))
+	migrationprogress.Update(ctx, "CSV lines "+migrationprogress.FormatCount(selectedLines), len(paths), len(paths))
 	result.Hash = jsonDigest(inputHashes)
 	return result, nil
 }
@@ -396,6 +418,7 @@ func loadFile(ctx context.Context, root fs.FS, cfg config, source csvFile, schem
 	if len(file.contents) == 0 {
 		return file, fmt.Errorf("missing CSV header")
 	}
+	file.sourceLines = countSourceLines(file.contents)
 	file.Hash = digest(file.contents)
 	hashes[name] = file.Hash
 	if file.settings.Dialect == "" {
@@ -403,6 +426,17 @@ func loadFile(ctx context.Context, root fs.FS, cfg config, source csvFile, schem
 		hashes[name] = jsonDigest([2]string{file.Hash, file.settings.csvDialect()})
 	}
 	return file, nil
+}
+
+func countSourceLines(body []byte) int {
+	lines := bytes.Count(body, []byte{'\n'})
+	if carriageReturns := bytes.Count(body, []byte{'\r'}); carriageReturns > 0 {
+		lines += carriageReturns - bytes.Count(body, []byte{'\r', '\n'})
+	}
+	if len(body) > 0 && body[len(body)-1] != '\n' && body[len(body)-1] != '\r' {
+		lines++
+	}
+	return lines
 }
 
 func validTable(table string) bool {

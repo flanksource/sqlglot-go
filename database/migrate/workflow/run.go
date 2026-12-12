@@ -37,6 +37,11 @@ type RunResult struct {
 
 func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *task.Task) (payload RunResult, returnErr error) {
 	ctx = migrationprogress.WithReporter(ctx, opts.Progress)
+	defer func() {
+		if returnErr != nil && ctx.Err() != nil && !errors.Is(returnErr, ctx.Err()) {
+			returnErr = errors.Join(ctx.Err(), returnErr)
+		}
+	}()
 	payload.Mode, payload.Acks = opts.Mode, opts.Acks
 	if opts.Mode != "plan" && opts.Mode != "apply" {
 		return payload, fmt.Errorf("unknown migration mode %q", opts.Mode)
@@ -80,6 +85,7 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 		}
 	}
 	opts.Target.ReadOnly = opts.Mode != "apply"
+	opts.Target.SQLServerLifetime = ctx
 	conn, err := migrationprogress.Run(ctx, "Connect to migration target", func(ctx context.Context) (dbtarget.Connection, error) {
 		return dbtarget.Open(ctx, opts.Target)
 	})
