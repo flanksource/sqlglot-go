@@ -15,6 +15,8 @@ import (
 	scriptserver "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver/sqlservertest"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
+	"github.com/flanksource/sqlglot-go/internal/tablescope"
+	"github.com/flanksource/sqlglot-go/migrate"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -27,6 +29,71 @@ func TestCSVSQLServer(t *testing.T) {
 var _ = Describe("reviewed CSV changes", Ordered, func() {
 	var db *sql.DB
 	BeforeAll(func(ctx SpecContext) { db = sqlservertest.OpenDisposable(ctx) }, NodeTimeout(3*time.Minute))
+
+	It("uses the configured row filter for snapshot planning and apply", func(ctx SpecContext) {
+		_, err := db.ExecContext(ctx, `CREATE TABLE dbo.FilteredRates (ID int PRIMARY KEY, Label nvarchar(40) NOT NULL);
+INSERT dbo.FilteredRates VALUES (1,N'Current'),(2,N'Obsolete'),(3,N'Draft private');`)
+		Expect(err).NotTo(HaveOccurred())
+		files := fstest.MapFS{
+			"AS.csv.yaml": {Data: []byte(`version: 1
+tables:
+  dbo.FilteredRates:
+    sources: [rates.csv]
+    delete: snapshot
+    snapshotFiles: [rates.csv]
+    filter: Label NOT LIKE 'Draft%'
+    export: {partition: [Label], path: 'rates/{Label}.csv'}
+`)},
+			"rates.csv": {Data: []byte("ID,Label\n1,Renamed\n4,New\n")},
+		}
+		opts := csvdata.Options{Files: files, Schema: "dbo"}
+		plan, err := csvdata.Plan(ctx, db, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan.Tables).To(HaveLen(1))
+		Expect([]int{plan.Tables[0].Inserts, plan.Tables[0].Updates, plan.Tables[0].SnapshotDeletes}).To(Equal([]int{1, 1, 1}))
+
+		_, err = csvdata.Apply(ctx, db, csvdata.ApplyOptions{Options: opts, Artifact: plan, Hash: plan.Hash, Acks: plan.Acknowledgements(), LockTimeout: time.Second})
+		Expect(err).NotTo(HaveOccurred())
+		var rows string
+		Expect(db.QueryRowContext(ctx, `SELECT STRING_AGG(CONCAT(ID, ':', Label), ',') WITHIN GROUP (ORDER BY ID) FROM dbo.FilteredRates`).Scan(&rows)).To(Succeed())
+		Expect(rows).To(Equal("1:Renamed,3:Draft private,4:New"))
+
+		files["rates.csv"] = &fstest.MapFile{Data: []byte("ID,Label\n5,Draft imported\n")}
+		_, err = csvdata.Plan(ctx, db, opts)
+		Expect(err).To(MatchError(ContainSubstring("rates.csv record 2: row is outside the table filter")))
+	})
+
+	It("applies a saved CSV snapshot selection and preserves excluded rows", func(ctx SpecContext) {
+		_, err := db.ExecContext(ctx, `CREATE TABLE dbo.PickedSnapshot (ID int PRIMARY KEY);
+CREATE TABLE dbo.ExcludedSnapshot (ID int PRIMARY KEY);
+INSERT dbo.PickedSnapshot VALUES (1),(2);
+INSERT dbo.ExcludedSnapshot VALUES (1),(2);`)
+		Expect(err).NotTo(HaveOccurred())
+		files := fstest.MapFS{
+			"AS.csv.yaml": {Data: []byte(`version: 1
+tables:
+  dbo.PickedSnapshot: {sources: [Picked.csv], delete: snapshot, snapshotFiles: [Picked.csv]}
+  dbo.ExcludedSnapshot: {sources: [Excluded.csv], delete: snapshot, snapshotFiles: [Excluded.csv]}
+`)},
+			"Picked.csv":   {Data: []byte("ID\n1\n3\n")},
+			"Excluded.csv": {Data: []byte("ID\n9\n")},
+		}
+		pick := tablescope.WithPicker(ctx, func(context.Context, tablescope.Prompt) (tablescope.Choice, error) {
+			return tablescope.Choice{Tables: []migrate.Name{{Schema: "dbo", Name: "PickedSnapshot"}}}, nil
+		})
+		opts := csvdata.Options{Files: files, Schema: "dbo"}
+		plan, err := workflow.Plan(pick, db, workflow.Options{Dialect: "sqlserver", Schema: "dbo", CSV: opts})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan.CSVPlan.SelectedTables).To(Equal([]string{"dbo.PickedSnapshot"}))
+		Expect(plan.Acks).To(HaveLen(1))
+		_, err = workflow.Apply(ctx, db, workflow.ApplyOptions{Dialect: "sqlserver", Schema: "dbo", Artifact: plan.Original, Acks: plan.Acks, CSV: opts, LockTimeout: time.Second})
+		Expect(err).NotTo(HaveOccurred())
+		var picked, excluded string
+		Expect(db.QueryRowContext(ctx, `SELECT
+ (SELECT STRING_AGG(ID, ',') WITHIN GROUP (ORDER BY ID) FROM dbo.PickedSnapshot),
+ (SELECT STRING_AGG(ID, ',') WITHIN GROUP (ORDER BY ID) FROM dbo.ExcludedSnapshot)`).Scan(&picked, &excluded)).To(Succeed())
+		Expect([]string{picked, excluded}).To(Equal([]string{"1,3", "1,2"}))
+	})
 
 	It("applies qualified inferred tables, layer tombstones and typed values exactly once", func(ctx SpecContext) {
 		_, err := db.ExecContext(ctx, `CREATE TABLE dbo.AsCode (ID int PRIMARY KEY, Label nvarchar(100) NULL, Optional nvarchar(100) DEFAULT 'default');

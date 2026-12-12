@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/flanksource/clicky/api"
 	"github.com/flanksource/clicky/task"
 )
 
@@ -14,6 +15,13 @@ func WithReporter(ctx context.Context, report func(string)) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, reporterKey{}, report)
+}
+
+func WithSubject(ctx context.Context, subject string) context.Context {
+	if report, ok := ctx.Value(reporterKey{}).(func(string)); ok {
+		return WithReporter(ctx, func(label string) { report(subject + " · " + label) })
+	}
+	return ctx
 }
 
 func Start(ctx context.Context, name string) (context.Context, func(error)) {
@@ -33,6 +41,10 @@ func Run[T any](ctx context.Context, name string, run func(context.Context) (T, 
 	return run(ctx)
 }
 
+func FormatCount(count int) string {
+	return api.HumanNumber(int64(count)).Content
+}
+
 func Update(ctx context.Context, label string, completed, total int) {
 	if current := task.TaskFromContext(ctx); current != nil {
 		current.SetDescription(label)
@@ -40,7 +52,7 @@ func Update(ctx context.Context, label string, completed, total int) {
 	}
 	if report, ok := ctx.Value(reporterKey{}).(func(string)); ok && label != "" {
 		if total > 0 {
-			label = fmt.Sprintf("%s (%d/%d)", label, completed, total)
+			label = fmt.Sprintf("%s (%s/%s)", label, FormatCount(completed), FormatCount(total))
 		}
 		report(label)
 	}

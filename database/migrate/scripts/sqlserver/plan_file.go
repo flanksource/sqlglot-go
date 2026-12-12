@@ -2,6 +2,7 @@ package sqlserver
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -159,10 +160,14 @@ func (p PlanFile) action(id string) scripts.Pending {
 // moved lists what differs between p and fresh, a plan of the same bundle
 // made now: the ledger, the observations and the actions they select.
 func (p PlanFile) moved(fresh PlanFile) []string {
+	sources := make(map[string]string, len(p.Actions))
+	for _, action := range p.Actions {
+		sources[action.Script.ID] = action.Script.SourceName()
+	}
 	var out []string
 	for _, id := range unionKeys(p.Ledger, fresh.Ledger) {
 		if before, after := p.Ledger[id], fresh.Ledger[id]; before.Hash != after.Hash || before.Outcome != after.Outcome {
-			out = append(out, "ledger row "+id+" changed")
+			out = append(out, "ledger row "+cmp.Or(sources[id], id)+" changed")
 		}
 	}
 	for _, key := range unionKeys(p.Observations, fresh.Observations) {
@@ -182,19 +187,20 @@ func (p PlanFile) moved(fresh PlanFile) []string {
 }
 
 func actionChange(before, after scripts.Pending) string {
+	source := "action " + before.Script.SourceName()
 	switch {
 	case before.Script.ID != after.Script.ID:
-		return "action " + before.Script.ID + " is now " + after.Script.ID
+		return source + " is now " + after.Script.SourceName()
 	case before.Selected != after.Selected || before.Script.NoStatements != after.Script.NoStatements || !slices.Equal(before.Reasons, after.Reasons):
-		return "action " + before.Script.ID + " now " + describeSelection(after)
+		return source + " now " + describeSelection(after)
 	case !slices.Equal(before.Blocked, after.Blocked):
-		return "action " + before.Script.ID + " blocked by " + strings.Join(after.Blocked, ", ")
+		return source + " blocked by " + strings.Join(after.Blocked, ", ")
 	case before.State.Hash != after.State.Hash:
-		return "action " + before.Script.ID + " source, policy or inputs changed"
+		return source + " source, policy or inputs changed"
 	case before.State.EffectsHash != after.State.EffectsHash || !slices.Equal(before.EffectsUnknown, after.EffectsUnknown):
-		return "action " + before.Script.ID + " effects changed"
+		return source + " effects changed"
 	case !slices.EqualFunc(before.Reads, after.Reads, func(a, b scripts.PlannedRead) bool { return a.SQL == b.SQL }):
-		return "action " + before.Script.ID + " reads changed"
+		return source + " reads changed"
 	}
 	return ""
 }

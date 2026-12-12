@@ -68,7 +68,7 @@ func (w tableWork) compareSQL() string {
 		selects = append(selects, "s."+bracket(field), "t."+bracket(field))
 	}
 	return "WITH staged AS (SELECT *,DENSE_RANK() OVER (ORDER BY " + order + ") AS [__csv_rank] FROM " + staging +
-		") SELECT " + strings.Join(selects, ",") + " FROM staged AS s LEFT JOIN " + qualified(w.meta.Name) +
+		") SELECT " + strings.Join(selects, ",") + " FROM staged AS s LEFT JOIN " + w.filter.target(w.meta.Name) +
 		" AS t ON " + keyJoin(w.key) + " ORDER BY s.[__csv_rank],s." + recordID
 }
 
@@ -216,16 +216,16 @@ func (w tableWork) stageOmissions(ctx context.Context, tx *sql.Tx) error {
 		nulls[i] = field + " IS NULL"
 	}
 	var invalid bool
-	query := "SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM " + qualified(w.meta.Name) + " AS t WHERE " + strings.Join(nulls, " OR ") + ") THEN 1 ELSE 0 END AS bit)"
+	query := "SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM " + w.filter.target(w.meta.Name) + " AS t WHERE " + strings.Join(nulls, " OR ") + ") THEN 1 ELSE 0 END AS bit)"
 	if err := tx.QueryRowContext(ctx, query).Scan(&invalid); err != nil {
 		return err
 	}
 	if invalid {
 		return fmt.Errorf("%s: snapshot contains target NULL keys", w.meta.Name)
 	}
-	// #nosec G202 -- The dynamic SQL contains only quoted catalog identifiers.
+	// #nosec G202 -- The dynamic SQL uses quoted catalog identifiers and the validated predicate.
 	_, err := tx.ExecContext(ctx, "INSERT INTO "+staging+" ("+recordID+","+strings.Join(fields, ",")+") SELECT -ROW_NUMBER() OVER (ORDER BY "+
-		strings.Join(columns, ",")+"),"+strings.Join(columns, ",")+" FROM "+qualified(w.meta.Name)+" AS t WHERE NOT EXISTS (SELECT 1 FROM "+staging+" AS s WHERE "+keyJoin(w.key)+")")
+		strings.Join(columns, ",")+"),"+strings.Join(columns, ",")+" FROM "+w.filter.target(w.meta.Name)+" AS t WHERE NOT EXISTS (SELECT 1 FROM "+staging+" AS s WHERE "+keyJoin(w.key)+")")
 	return err
 }
 

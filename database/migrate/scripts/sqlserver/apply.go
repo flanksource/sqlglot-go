@@ -1,7 +1,6 @@
 package sqlserver
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -78,11 +77,11 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 		if len(item.Blocked) > 0 {
 			result.Blocked = append(result.Blocked, item.Script.ID)
 			if file.Bundle.Stage != nil {
-				return result, fmt.Errorf("stage %s: script %s is blocked: %s", file.Bundle.Stage.Name, item.Script.ID, strings.Join(item.Blocked, "; "))
+				return result, fmt.Errorf("stage %s: script %s is blocked: %s", file.Bundle.Stage.Name, item.Script.SourceName(), strings.Join(item.Blocked, "; "))
 			}
 		}
 	}
-	if err := cfg.report(ctx, ProgressCheck, "", func(ctx context.Context) error { return s.verify(ctx, file) }); err != nil {
+	if err := cfg.report(ctx, ProgressCheck, scripts.Script{}, func(ctx context.Context) error { return s.verify(ctx, file) }); err != nil {
 		return result, err
 	}
 	if err := s.absorb(ctx); err != nil {
@@ -175,7 +174,7 @@ func (r *applyRun) schema(ctx context.Context, result *Result) error {
 		return nil
 	}
 	applied := 0
-	err := r.cfg.report(ctx, ProgressSchema, "", func(ctx context.Context) (err error) {
+	err := r.cfg.report(ctx, ProgressSchema, scripts.Script{}, func(ctx context.Context) (err error) {
 		applied, err = runSchema(ctx, r.s.opts.DB, r.s.conn, *step, r.cfg.schemaLockTimeout)
 		return err
 	})
@@ -228,7 +227,7 @@ func (r *applyRun) phase(ctx context.Context, result *Result, phase scripts.Phas
 		r.markStale(item.Script.ID)
 		if len(item.EffectsUnknown) > 0 {
 			r.unverified = true
-			if err := r.cfg.report(ctx, ProgressCheck, item.Script.ID, func(ctx context.Context) error { return r.unpredicted(ctx, item.Script.ID, result.Applied) }); err != nil {
+			if err := r.cfg.report(ctx, ProgressCheck, item.Script, func(ctx context.Context) error { return r.unpredicted(ctx, item.Script, result.Applied) }); err != nil {
 				return errors.Join(append(r.failures, err)...)
 			}
 		}
@@ -238,7 +237,7 @@ func (r *applyRun) phase(ctx context.Context, result *Result, phase scripts.Phas
 
 func (r *applyRun) runScript(ctx context.Context, result *Result, planned scripts.Pending) (scripts.Pending, bool, error) {
 	p := Progress{Step: ProgressScript, Script: planned.Script.ID}
-	ctx, finish := migrationprogress.Start(ctx, "Run script "+cmp.Or(planned.Script.Name, planned.Script.ID))
+	ctx, finish := migrationprogress.Start(ctx, "Run script "+planned.Script.SourceName())
 	defer func() { finish(p.Err) }()
 	r.cfg.emit(p)
 	p.Done = true
@@ -282,7 +281,7 @@ func (r *applyRun) settle(ctx context.Context, planned scripts.Pending) (scripts
 		}
 		for _, key := range stale {
 			if observed[key].Error != "" {
-				return planned, &StalePlanError{Moved: []string{fmt.Sprintf("input %s of %s cannot be observed after its writers: %s", key, planned.Script.ID, observed[key].Error)}}
+				return planned, &StalePlanError{Moved: []string{fmt.Sprintf("input %s of %s cannot be observed after its writers: %s", key, planned.Script.SourceName(), observed[key].Error)}}
 			}
 			delete(r.stale, key)
 			r.values[key] = observed[key].Value
@@ -303,7 +302,7 @@ func (r *applyRun) settle(ctx context.Context, planned scripts.Pending) (scripts
 		}
 		value, observed := r.snapshot.values[key]
 		if !observed {
-			return planned, fmt.Errorf("script %s input %s is missing from the plan snapshot", planned.Script.ID, key)
+			return planned, fmt.Errorf("script %s input %s is missing from the plan snapshot", planned.Script.SourceName(), key)
 		}
 		item.State.Inputs[key] = value
 	}
@@ -331,7 +330,7 @@ func (r *applyRun) markStale(writer string) {
 // unpredicted re-plans after writer, a script with unknown effects, and
 // refuses the rest of the plan when that blocks a script the file did not. What
 // it would newly select is the next plan's work.
-func (r *applyRun) unpredicted(ctx context.Context, writer string, applied []string) error {
+func (r *applyRun) unpredicted(ctx context.Context, writer scripts.Script, applied []string) error {
 	fresh, err := plan(ctx, r.s.conn, r.s.opts)
 	if err != nil {
 		return err
@@ -343,11 +342,11 @@ func (r *applyRun) unpredicted(ctx context.Context, writer string, applied []str
 		switch {
 		case slices.Contains(applied, item.Script.ID), r.unmet[item.Script.ID]:
 		case len(item.Blocked) > 0 && len(planned.Blocked) == 0:
-			moved = append(moved, fmt.Sprintf("%s is now blocked by %s", item.Script.ID, strings.Join(item.Blocked, ", ")))
+			moved = append(moved, fmt.Sprintf("%s is now blocked by %s", item.Script.SourceName(), strings.Join(item.Blocked, ", ")))
 		}
 	}
 	if len(moved) == 0 {
 		return nil
 	}
-	return &StalePlanError{Moved: append([]string{"script " + writer + " with unknown effects changed the plan"}, moved...)}
+	return &StalePlanError{Moved: append([]string{"script " + writer.SourceName() + " with unknown effects changed the plan"}, moved...)}
 }

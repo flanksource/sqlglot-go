@@ -15,6 +15,7 @@ type Artifact struct {
 	Target          string                  `json:"target"`
 	Source          string                  `json:"source"`
 	Phase           string                  `json:"phase,omitempty"`
+	SelectedTables  []string                `json:"selectedTables,omitempty"`
 	Files           []File                  `json:"files"`
 	Unmatched       []string                `json:"unmatched,omitempty"`
 	Filters         map[string][]string     `json:"filters"`
@@ -93,6 +94,9 @@ func (a Artifact) Validate(hash string, acknowledgements []string) error {
 	}
 	if a.Kind != ArtifactKind || a.Version != 1 || a.Hash == "" || a.Hash != hash || a.Hash != a.fingerprint() {
 		return fmt.Errorf("reviewed CSV hash does not match artifact")
+	}
+	if err := a.validateTables(); err != nil {
+		return err
 	}
 	provided := slices.Clone(acknowledgements)
 	slices.Sort(provided)

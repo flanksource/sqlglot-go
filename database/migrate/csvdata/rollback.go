@@ -16,7 +16,7 @@ import (
 	mssql "github.com/microsoft/go-mssqldb"
 )
 
-func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bundle, phase string) (_ []TablePlan, returnErr error) {
+func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bundle, phase string, tasks tableTasks) (_ []TablePlan, returnErr error) {
 	migrationprogress.Update(ctx, "Acquiring CSV migration lock", 0, 0)
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -38,15 +38,19 @@ func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bu
 			returnErr = errors.Join(returnErr, err, discardCSVConnection(conn))
 		}
 	}()
-	works, err := preflightTables(ctx, conn, request, input, phase)
+	works, err := preflightTables(ctx, conn, request, input, phase, tasks)
 	if err != nil {
 		return nil, err
 	}
 	var committed []TablePlan
 	var failures []error
 	for i, work := range works {
-		migrationprogress.Update(ctx, "Applying CSV table "+work.meta.Name, i, len(works))
-		rejected, fatal := applyTable(ctx, conn, work)
+		migrationprogress.Update(ctx, "", i, len(works))
+		name := work.plan.Table
+		tableCtx := tasks[name].ctx
+		trackTableWork(tableCtx, work)
+		rejected, fatal := applyTable(tableCtx, conn, work)
+		tasks.finish(name, errors.Join(rejected, fatal))
 		if fatal != nil {
 			return committed, errors.Join(errors.Join(failures...), rejected, fatal)
 		}
@@ -56,7 +60,7 @@ func applyTables(ctx context.Context, db *sql.DB, request ApplyOptions, input Bu
 		}
 		committed = append(committed, work.plan)
 	}
-	migrationprogress.Update(ctx, "Finished CSV tables", len(works), len(works))
+	migrationprogress.Update(ctx, "", len(works), len(works))
 	return committed, errors.Join(failures...)
 }
 
@@ -68,13 +72,13 @@ func discardCSVConnection(conn *sql.Conn) error {
 	return err
 }
 
-func preflightTables(ctx context.Context, conn *sql.Conn, request ApplyOptions, input Bundle, phase string) (_ []tableWork, returnErr error) {
+func preflightTables(ctx context.Context, conn *sql.Conn, request ApplyOptions, input Bundle, phase string, tasks tableTasks) (_ []tableWork, returnErr error) {
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return nil, err
 	}
 	defer rollback(tx, &returnErr)
-	works, err := inspectReviewedPhase(ctx, tx, request, input, phase)
+	works, err := inspectReviewedPhase(ctx, tx, request, input, phase, tasks)
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +86,12 @@ func preflightTables(ctx context.Context, conn *sql.Conn, request ApplyOptions, 
 }
 
 func applyTable(ctx context.Context, conn *sql.Conn, expected tableWork) (rejected, fatal error) {
-	ctx, finish := migrationprogress.Start(ctx, "Apply CSV table "+expected.meta.Name)
-	defer func() { finish(errors.Join(rejected, fatal)) }()
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return nil, err
 	}
 	defer rollback(tx, &fatal)
-	work, err := prepareTable(ctx, tx, expected.meta.Name, expected.files, expected.baseFiles)
+	work, err := prepareTable(ctx, tx, expected.meta.Name, expected.files, expected.baseFiles, expected.filter)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +115,7 @@ func applyTable(ctx context.Context, conn *sql.Conn, expected tableWork) (reject
 	if _, err := tx.ExecContext(ctx, "DROP TABLE "+staging); err != nil {
 		return nil, err
 	}
-	migrationprogress.Update(ctx, "Committing CSV table "+work.meta.Name, 0, 0)
+	migrationprogress.Update(ctx, "Commit changes", 0, 0)
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("CSV commit for %s could not be confirmed: %w", work.meta.Name, err)
 	}

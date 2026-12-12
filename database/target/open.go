@@ -29,6 +29,8 @@ type OpenOptions struct {
 	// ResolveConnection is required when DSN is a connection:// reference.
 	ResolveConnection ResolveConnection
 	ReadOnly          bool
+	// SQLServerLifetime cancels I/O on connections owned by a single operation.
+	SQLServerLifetime context.Context
 }
 
 // Connection is an open, pinged database with its resolved dialect and schema.
@@ -97,7 +99,13 @@ func Open(ctx context.Context, opts OpenOptions) (Connection, error) {
 			schema = "public"
 		}
 	}
-	db, err := sql.Open(dialect, dsn)
+	var db *sql.DB
+	var err error
+	if dialect == "sqlserver" && opts.SQLServerLifetime != nil {
+		db, err = openSQLServer(dsn, opts.SQLServerLifetime)
+	} else {
+		db, err = sql.Open(dialect, dsn)
+	}
 	if err != nil {
 		return Connection{}, err
 	}
