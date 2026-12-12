@@ -3,6 +3,7 @@ package migrationtui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -102,6 +103,27 @@ var _ = Describe("Reviewed migration", func() {
 		Expect(m.plan).To(BeNil())
 		Expect(m.acknowledged).To(BeEmpty())
 		Expect(m.working).To(BeTrue())
+	})
+
+	It("shows a readable apply error and names the schema objects that already applied", func() {
+		const committed, rejected = "internal-commit-id", "internal-failure-id"
+		m := &model{opts: Options{NoColor: true}, width: 54, height: 20, plan: &Plan{Result: workflow.PlanResult{
+			Units: []workflow.Unit{{ID: committed, Objects: []migrate.Name{{Schema: "main", Name: "items"}}}},
+		}}}
+		m.complete(finished{next: showResult, err: errors.New("add column main.orders.customer: statement 1: the new column requires a default value"),
+			value: workflow.ApplyResult{Hash: "reviewed-hash", Outcome: engine.Failed, Units: []engine.UnitResult{
+				{ID: committed, Outcome: engine.Applied}, {ID: rejected, Outcome: engine.Failed},
+			}},
+		})
+		Expect(m.View()).To(And(
+			ContainSubstring("main.orders.customer"),
+			ContainSubstring("default value"),
+			ContainSubstring("Applied before failure"),
+			ContainSubstring("main.items"),
+			Not(ContainSubstring(committed)),
+			Not(ContainSubstring(rejected)),
+			Not(ContainSubstring("reviewed-hash")),
+		))
 	})
 
 	It("prints embedded control characters as visible data", func() {

@@ -23,6 +23,37 @@ var _ = Describe("Migration TUI CLI", func() {
 		Expect(root.Execute()).To(MatchError(ContainSubstring("requires a terminal")))
 	}, Entry("short flag", "-i"), Entry("long flag", "--tui"))
 
+	It("starts staged projects with their default source selection and honors an explicit label override", func() {
+		dir := GinkgoT().TempDir()
+		files := map[string]string{
+			".sqlglot-go.yaml": `version: 1
+csvRoot: .
+select: ['!scope=vendor']
+mappings:
+  - match: tenant.hcl
+    labels: {scope: [tenant]}
+  - match: vendor.hcl
+    labels: {scope: [vendor]}
+stages:
+  tenant: {order: 10, schema: true, select: [scope=tenant]}
+  vendor: {order: 20, schema: true, select: [scope=vendor]}
+`,
+			"tenant.hcl": "schema \"dbo\" {}",
+			"vendor.hcl": "schema \"dbo\" {}",
+		}
+		for name, content := range files {
+			Expect(os.WriteFile(filepath.Join(dir, name), []byte(content), 0600)).To(Succeed())
+		}
+		opts := MigrationOptions{Bundle: dir}
+		Expect(terminalStages(opts)).To(Equal([]string{"tenant"}))
+		opts.Labels = []string{"scope=vendor"}
+		Expect(terminalStages(opts)).To(Equal([]string{"vendor"}))
+		opts.Stage = "vendor"
+		Expect(terminalStages(opts)).To(BeEmpty())
+		Expect(loadCLIMigrationProject(&opts, pathsAreSources)).To(Succeed())
+		Expect(opts.project.Files()).To(ConsistOf(HaveField("Path", "vendor.hcl")))
+	})
+
 	It("applies the reviewed bytes to the selected database after the connection file and plan file change", func() {
 		dir := GinkgoT().TempDir()
 		GinkgoT().Chdir(dir)
@@ -53,9 +84,11 @@ var _ = Describe("Migration TUI CLI", func() {
 		path := filepath.Join(dir, "reviewed.json")
 		var progress []string
 		report := func(stage string) { progress = append(progress, stage) }
-		plan, err := planForTerminal(GinkgoT().Context(), terminalPlanOptions{
+		input := terminalPlanOptions{
 			MigrationOptions: opts, target: migrationtui.Target{DSN: "connection://inventory"}, path: path, run: "terminal-plan", progress: report,
-		})
+			connection: &terminalConnection{},
+		}
+		plan, err := planForTerminal(GinkgoT().Context(), input)
 		Expect(err).NotTo(HaveOccurred())
 		root, err := os.OpenRoot(dir)
 		Expect(err).NotTo(HaveOccurred())
@@ -68,12 +101,16 @@ var _ = Describe("Migration TUI CLI", func() {
 		result, err := plan.Apply(GinkgoT().Context(), nil, report)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(BeAssignableToTypeOf(workflow.ApplyResult{}))
-		unit := plan.Result.Units[0].ID
-		Expect(progress).To(ContainElements("Inspecting target schema", "Applying schema unit "+unit+" (0/1)", "Completed schema unit "+unit+" (1/1)"))
+		Expect(progress).To(ContainElements("Inspecting target schema", "Applying schema for main.items (0/1)", "Completed schema for main.items (1/1)"))
 		var originalCount, replacementCount int
 		const query = "SELECT count(*) FROM sqlite_schema WHERE name = 'items'"
 		Expect(first.QueryRow(query).Scan(&originalCount)).To(Succeed())
 		Expect(second.QueryRow(query).Scan(&replacementCount)).To(Succeed())
 		Expect([]int{originalCount, replacementCount}).To(Equal([]int{1, 0}))
+		input.path = filepath.Join(dir, "next-stage.json")
+		input.run = "next-stage"
+		next, err := planForTerminal(GinkgoT().Context(), input)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(next.Result.Changes).To(BeEmpty(), "the next stage plans against the already-updated original target")
 	})
 })

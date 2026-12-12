@@ -16,6 +16,8 @@ The plan file carries its own hash, which guards only its integrity: there is no
 
 `--lock-timeout` accepts positive durations and defaults to `5s`. Apply runs the units in order, each in its own transaction where the database has transactional DDL. A unit whose changes are already present is skipped and reported `already-applied`, so an apply that stopped halfway resumes where it stopped. A failed precondition names the check and rolls back its unit. If the target changed since the plan, `apply` fails naming what moved (`drifted from the artifact baseline`, or `plan is stale` for a script plan) and runs nothing: run `migrate plan` again.
 
+Apply errors identify the affected schema object or SQL script file and show the database error or failed check.
+
 A plan file written by an older version of sqlglot (a SQL Server artifact of version 1, or a PostgreSQL or SQLite artifact with HCL snapshots) is refused by `review` and `apply` with an error that says it must be re-planned. Plans are never converted: plan again against the live schema.
 
 ## Plan and apply in one command
@@ -185,6 +187,7 @@ tables:
 - `values.blank` accepts `empty-string` (the default), `sql-null`, or `error`. The default NULL token is `\N`. Use `values.nullTokens`, `values.nullTokenCase` (`sensitive` or `insensitive`), and `values.columns.<column>` to customize decoding.
 - `delete: explicit` is the default. Set `$delete` to `true` on a row to delete its exact key. `delete: disabled` rejects delete rows. Table-level `delete: snapshot` deletes target keys absent from the selected dataset. List exactly the untagged base CSVs in `snapshotFiles` and retain at least one effective row to insert or update.
 - Table-level `delete: snapshot-if-base` uses snapshot deletion when the declared base files are selected. A selection containing only tagged overlays uses explicit deletes and preserves omitted keys. A partial or unexpected base selection fails planning.
+- Table-level `filter` is a T-SQL predicate over unqualified target columns. Comparisons, updates, and deletions use that row scope, including snapshot deletions. CSV upserts must supply the referenced columns and satisfy the predicate. A table's `export` settings describe how it is exported and can share this mapping with migrations.
 
 ### Layer and phase selection
 

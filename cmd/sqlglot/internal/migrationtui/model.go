@@ -13,7 +13,11 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
+	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
+	"github.com/flanksource/sqlglot-go/internal/tablescope"
+	"github.com/flanksource/sqlglot-go/migrate"
 )
 
 type Target struct {
@@ -25,17 +29,26 @@ type Target struct {
 type Plan struct {
 	Result workflow.PlanResult
 	Target string
+	Path   string
 	Apply  func(context.Context, []string, func(string)) (any, error)
+	tables []migrate.Name
+}
+
+type PlanRequest struct {
+	Target     Target
+	Stage      string
+	StageCount int
+	Progress   func(string)
 }
 
 type Options struct {
-	Input    io.Reader
-	Output   io.Writer
-	NoColor  bool
-	PlanPath string
-	Target   Target
-	Targets  func() ([]Target, error)
-	Plan     func(context.Context, Target, func(string)) (Plan, error)
+	Input   io.Reader
+	Output  io.Writer
+	NoColor bool
+	Target  Target
+	Targets func() ([]Target, error)
+	Stages  []string
+	Plan    func(context.Context, PlanRequest) (Plan, error)
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -56,6 +69,7 @@ type screen uint8
 
 const (
 	chooseTarget screen = iota
+	chooseStages
 	review
 	confirm
 	showResult
@@ -68,6 +82,12 @@ type model struct {
 	running       sync.Mutex
 	workErr       error
 	progress      atomic.Pointer[string]
+	queue         *migrationprogress.Queue
+	queueCursor   int
+	browseQueue   bool
+	showQueue     bool
+	livePreviews  *livePreviews
+	liveDiff      string
 	working       bool
 	stopping      bool
 	screen        screen
@@ -75,6 +95,9 @@ type model struct {
 	plan          *Plan
 	target        Target
 	targets       []Target
+	checkedStages map[string]bool
+	stageQueue    []string
+	stageIndex    int
 	entries       []entry
 	acknowledged  map[string]bool
 	cursor        int
@@ -87,6 +110,10 @@ type model struct {
 	notice        string
 	preview       []string
 	previewKey    previewKey
+	tableRequests <-chan tableRequest
+	tablePicker   *tableRequest
+	checkedTables map[migrate.Name]bool
+	lastTables    []migrate.Name
 	spinner       int
 	value         any
 	err           error
@@ -112,19 +139,22 @@ func (m *model) Init() tea.Cmd {
 	if m.target.Label == "" {
 		return m.loadTargets()
 	}
-	return m.planTarget(m.target)
+	return m.selectTarget(m.target)
 }
 
 func (m *model) work(label string, fn func(context.Context) finished) tea.Cmd {
 	m.working, m.notice = true, ""
+	m.queue, m.queueCursor, m.browseQueue, m.showQueue = &migrationprogress.Queue{}, 0, false, false
+	m.liveDiff = ""
 	m.setProgress(label)
+	ctx := migrationprogress.WithQueue(m.ctx, m.queue)
 	return tea.Batch(heartbeat, func() tea.Msg {
 		m.running.Lock()
 		defer m.running.Unlock()
-		if err := m.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return finished{err: err}
 		}
-		result := fn(m.ctx)
+		result := fn(ctx)
 		m.workErr = result.err
 		return result
 	})
@@ -141,15 +171,30 @@ func (m *model) loadTargets() tea.Cmd {
 }
 
 func (m *model) planTarget(target Target) tea.Cmd {
+	if m.target != target {
+		m.lastTables = nil
+	}
 	m.target, m.plan, m.value, m.err = target, nil, nil, nil
 	m.screen = review
 	m.entries, m.acknowledged = nil, nil
 	m.resetPosition()
+	previews := &livePreviews{tables: map[string]csvdata.TablePreview{}}
+	m.livePreviews = previews
+	requests := make(chan tableRequest, 1)
+	m.tableRequests = requests
+	request := PlanRequest{Target: target, Stage: m.currentStage(), StageCount: len(m.stageQueue), Progress: m.setProgress}
 	return m.work("Planning migration", func(ctx context.Context) finished {
-		plan, err := m.opts.Plan(ctx, target, m.setProgress)
+		var tables []migrate.Name
+		ctx = tablescope.WithPicker(ctx, func(ctx context.Context, prompt tablescope.Prompt) (tablescope.Choice, error) {
+			choice, err := requestTables(ctx, requests, prompt)
+			tables = choice.Tables
+			return choice, err
+		})
+		plan, err := m.opts.Plan(csvdata.WithTablePreview(ctx, previews.record), request)
 		if err != nil {
 			return finished{next: review, err: err}
 		}
+		plan.tables = tables
 		m.setProgress("Preparing the review")
 		return finished{next: review, plan: &plan, entries: planEntries(plan), err: nil}
 	})
@@ -170,8 +215,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(1, msg.Width), max(1, msg.Height)
+		m.updatePreview()
 	case tick:
 		if m.working {
+			m.receiveTableRequest()
 			m.spinner++
 			return m, heartbeat
 		}
@@ -180,6 +227,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.stopping {
 			return m, tea.Quit
 		}
+		return m, m.advanceStage(msg)
 	case tea.KeyMsg:
 		cmd := m.key(msg)
 		m.updatePreview()
@@ -190,6 +238,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) complete(msg finished) {
 	m.working = false
+	m.tableRequests, m.tablePicker = nil, nil
 	if m.stopping && msg.err == nil {
 		m.notice = "Operation finished"
 	}
@@ -208,6 +257,9 @@ func (m *model) complete(msg finished) {
 		m.plan = msg.plan
 		m.entries = msg.entries
 		m.acknowledged = make(map[string]bool, len(msg.plan.Result.Acks))
+	}
+	if m.liveDiff != "" && msg.next == review {
+		return
 	}
 	m.resetPosition()
 	m.updatePreview()
@@ -229,11 +281,44 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		m.cancel()
 		return nil
 	}
+	if m.liveDiff != "" {
+		if key == "esc" || key == "enter" {
+			m.liveDiff = ""
+			m.resetPosition()
+		} else {
+			m.scroll(key, m.liveDiffHeight(len(m.header())))
+		}
+		return nil
+	}
 	if m.working {
+		if m.tablePicker != nil && !m.stopping {
+			m.tableKey(msg)
+			return nil
+		}
+		if key == "enter" {
+			m.openLiveDiff()
+		} else {
+			m.navigateQueue(key)
+		}
 		return nil
 	}
 	if m.filtering {
 		m.editFilter(msg)
+		return nil
+	}
+	if m.showQueue {
+		switch key {
+		case "t", "esc":
+			m.showQueue = false
+		case "q":
+			return tea.Quit
+		default:
+			m.navigateQueue(key)
+		}
+		return nil
+	}
+	if key == "t" && (m.screen == review || m.screen == showResult) && m.queue.Len() > 0 {
+		m.showQueue = true
 		return nil
 	}
 	switch m.screen {
@@ -255,10 +340,13 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		case "c":
 			return m.loadTargets()
 		default:
-			m.scroll(key, m.height-6)
+			height, _ := m.resultLayout(len(m.header()) + 1)
+			m.scroll(key, height)
 		}
 	case chooseTarget:
 		return m.targetKey(key)
+	case chooseStages:
+		return m.stageKey(key)
 	case review:
 		return m.reviewKey(key)
 	}
@@ -278,7 +366,7 @@ func (m *model) targetKey(key string) tea.Cmd {
 		m.resetPosition()
 	case "enter":
 		if m.cursor < len(targets) {
-			return m.planTarget(targets[m.cursor])
+			return m.selectTarget(targets[m.cursor])
 		}
 	case "/":
 		m.filtering = true
@@ -330,6 +418,8 @@ func (m *model) confirmApply() {
 		return
 	case !m.plan.Result.Applicable:
 		m.notice = "This plan is advisory"
+	case hasBlockedStageScripts(m.plan.Result):
+		m.notice = "The stage has blocked scripts"
 	case !hasWork(m.plan.Result):
 		m.notice = "The plan has no changes to apply"
 	case len(m.plan.Result.Acks) != m.ackCount():
@@ -422,7 +512,7 @@ func (m *model) visibleEntries() []entry {
 	}
 	var visible []entry
 	for _, item := range m.entries {
-		if matchesFilter(item.label+" "+item.ack, m.filter) {
+		if matchesFilter(item.label+" "+item.phase+" "+item.ack, m.filter) {
 			visible = append(visible, item)
 		}
 	}
@@ -446,6 +536,9 @@ func (m *model) summary() string {
 		return m.target.Label
 	}
 	line := m.plan.Target + "  ·  " + m.plan.Result.Schema
+	if len(m.plan.tables) > 0 {
+		line += fmt.Sprintf("  ·  Tables selected %d", len(m.plan.tables))
+	}
 	if count := len(m.plan.Result.Acks); count != 0 {
 		line += fmt.Sprintf("  ·  destructive acknowledgements %d/%d", m.ackCount(), count)
 	}
