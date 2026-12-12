@@ -135,6 +135,10 @@ func sqlServerTables(schemaFS fs.FS, cfg options) (*schema.Realm, error) {
 	if len(loaded.Security.Roles) > 0 || len(loaded.Security.Permissions) > 0 {
 		return nil, errors.New("SQL Server migrations do not support roles or permissions")
 	}
+	return evaluateSQLServerTables(loaded, cfg)
+}
+
+func evaluateSQLServerTables(loaded loadedHCL, cfg options) (*schema.Realm, error) {
 	realm := &schema.Realm{}
 	if err := sqlserver.EvalHCL.Eval(loaded.Parser, realm, cfg.input); err != nil {
 		return nil, fmt.Errorf("evaluate HCL schemas for SQL Server: %w", err)

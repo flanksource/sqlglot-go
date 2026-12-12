@@ -1,7 +1,10 @@
 // Package scripts owns migration source identity, dependencies and consumed fingerprints.
 package scripts
 
-import "strconv"
+import (
+	"cmp"
+	"strconv"
+)
 
 type Phase string
 
@@ -52,6 +55,11 @@ type Script struct {
 	// alters (each also listed in Effects.Writes). A script calling one of
 	// them later in the bundle reaches these effects instead of the catalog's.
 	Defines map[ObjectName]Effects `json:"defines,omitempty"`
+}
+
+// SourceName identifies the script in human-readable output.
+func (s Script) SourceName() string {
+	return cmp.Or(s.Path, s.Name, s.ID)
 }
 
 type State struct {

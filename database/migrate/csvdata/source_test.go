@@ -15,6 +15,64 @@ func TestCSVData(t *testing.T) {
 }
 
 var _ = Describe("CSV sources", func() {
+	DescribeTable("loads shared CSV migration and export settings with strict validation", func(setting, diagnostic string) {
+		files := fstest.MapFS{
+			ConfigName: {Data: []byte(`version: 1
+tables:
+  dbo.Rates:
+    sources: [rates.csv]
+    filter: Description IS NOT NULL AND Description NOT LIKE 'Draft%'
+    export:
+      partition: [Description]
+      path: 'rates/{Description}/rates.csv'
+      describe: [Description]
+      match: [Description, Criteria]
+      normalize: {partition: [GroupID], row: [RowID]}
+      overrideRoot: region
+` + setting + `layers:
+  region: {values: [US], match: ['**/*_${value}.csv']}
+`)},
+			"rates.csv": {Data: []byte("RowID,Description,Criteria\n1,Current,Base\n")},
+		}
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo"})
+		if diagnostic != "" {
+			Expect(err).To(MatchError(ContainSubstring(diagnostic)))
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(bundle.Files).To(HaveLen(1))
+		Expect(bundle.Files[0].Table).To(Equal("dbo.Rates"))
+		Expect(bundle.tableFilters["dbo.Rates"].columns).To(Equal([]string{"description"}))
+	},
+		Entry("a CSV mapping with row filter and export routing", "", ""),
+		Entry("an unknown export option", "      other: true\n", "field other not found"),
+	)
+
+	DescribeTable("rejects filters outside the target row", func(filter string) {
+		_, err := compileRowFilter(filter)
+		Expect(err).To(HaveOccurred())
+	},
+		Entry("a subquery", "EXISTS (SELECT 1 FROM dbo.Other)"),
+		Entry("a qualified column", "Rates.Description IS NOT NULL"),
+		Entry("an incomplete expression", "Description LIKE"),
+	)
+
+	DescribeTable("counts the physical lines of a captured CSV source", func(body string, lines int) {
+		files := fstest.MapFS{
+			"Items.csv.yaml": {Data: []byte("version: 1\ntable: dbo.Items\n")},
+			"Items.csv":      {Data: []byte(body)},
+		}
+		bundle, err := Load(context.Background(), Options{Files: files, Schema: "dbo"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(bundle.Files).To(HaveLen(1))
+		Expect(bundle.Files[0].sourceLines).To(Equal(lines))
+	},
+		Entry("LF with a final newline", "ID\n1\n2\n", 3),
+		Entry("CRLF with a multiline field and no final newline", "ID,Label\r\n1,\"first\r\nsecond\"\r\n2,last", 4),
+		Entry("bare CR", "ID\r1\r2\r", 3),
+		Entry("header only", "ID", 1),
+	)
+
 	DescribeTable("selects every layer value by default and honors configured or explicit filters", func(config string, filters map[string]string, expected []string) {
 		files := fstest.MapFS{
 			ConfigName: {Data: []byte(`version: 1

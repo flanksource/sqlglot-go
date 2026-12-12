@@ -20,12 +20,13 @@ import (
 // run. A non-empty Advisory marks a bundle whose scripts or security blocks the
 // artifact does not carry, so it must not be applied as the whole migration.
 type Preview struct {
-	Artifact   *engine.Artifact       `json:"artifact,omitempty"`
-	Advisory   []string               `json:"advisory,omitempty"`
-	Scripts    []ScriptAnalysis       `json:"scripts,omitempty"`
-	ScriptPlan *scriptserver.PlanFile `json:"scriptPlan,omitempty"`
-	Warnings   []string               `json:"warnings,omitempty"`
-	Error      string                 `json:"error,omitempty"`
+	Artifact       *engine.Artifact       `json:"artifact,omitempty"`
+	Advisory       []string               `json:"advisory,omitempty"`
+	Scripts        []ScriptAnalysis       `json:"scripts,omitempty"`
+	ScriptPlan     *scriptserver.PlanFile `json:"scriptPlan,omitempty"`
+	Warnings       []string               `json:"warnings,omitempty"`
+	Error          string                 `json:"error,omitempty"`
+	TableSelection bool                   `json:"-"`
 }
 
 // PreviewBundle inspects and plans without executing scripts or creating metadata.
@@ -47,6 +48,14 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		if err := refuseScriptPolicy(cfg, dialect); err != nil {
 			return result, err
 		}
+	}
+	selectedTables, err := previewSelectedTables(ctx, db, dialect, files, cfg)
+	if err != nil {
+		return result, err
+	}
+	if selectedTables != nil {
+		result.Artifact, result.TableSelection = selectedTables, true
+		return result, nil
 	}
 	scripts, err := loadScripts(files, cfg)
 	if err != nil {
@@ -109,19 +118,7 @@ func previewSchema(ctx context.Context, db *sql.DB, dialect string, in previewIn
 	if in.cfg.routines != "" {
 		return unreviewedSelection{}, fmt.Errorf("bundle previews do not support routines")
 	}
-	var step schemaStep
-	var err error
-	switch dialect {
-	case "sqlite":
-		if in.cfg.schema != defaultSchema {
-			return unreviewedSelection{}, fmt.Errorf("SQLite bundle schema must be public")
-		}
-		step, err = sqliteStep(in.hcl, in.cfg)
-	case "postgres":
-		step, err = postgresStep(in.hcl, in.cfg)
-	default:
-		err = fmt.Errorf("unsupported bundle preview dialect %q", dialect)
-	}
+	step, err := previewSchemaStep(dialect, in.hcl, in.cfg)
 	if err != nil {
 		return unreviewedSelection{}, err
 	}
@@ -130,4 +127,18 @@ func previewSchema(ctx context.Context, db *sql.DB, dialect string, in previewIn
 		return unreviewedSelection{Artifact: &full}, err
 	}
 	return step.planUnreviewed(ctx, db)
+}
+
+func previewSchemaStep(dialect string, hcl loadedHCL, cfg options) (schemaStep, error) {
+	switch dialect {
+	case "sqlite":
+		if cfg.schema != defaultSchema {
+			return schemaStep{}, fmt.Errorf("SQLite bundle schema must be public")
+		}
+		return sqliteStep(hcl, cfg)
+	case "postgres":
+		return postgresStep(hcl, cfg)
+	default:
+		return schemaStep{}, fmt.Errorf("unsupported bundle preview dialect %q", dialect)
+	}
 }

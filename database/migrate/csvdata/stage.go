@@ -38,17 +38,18 @@ type tableWork struct {
 	hasUpsert     bool
 	files         []File
 	baseFiles     []string
+	filter        rowFilter
 	previewLimit  int
 	previews      []RowPreview
 	previewCounts map[string]int
 }
 
-func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, snapshotFiles []string) (tableWork, error) {
+func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, snapshotFiles []string, filter rowFilter) (tableWork, error) {
 	meta, err := tableMetadata(ctx, tx, name)
 	if err != nil {
 		return tableWork{}, err
 	}
-	work := tableWork{meta: meta, plan: TablePlan{Table: meta.Name, Phase: files[0].settings.Phase}, files: files, baseFiles: snapshotFiles}
+	work := tableWork{meta: meta, plan: TablePlan{Table: meta.Name, Phase: files[0].settings.Phase}, files: files, baseFiles: snapshotFiles, filter: filter}
 	columns := make(map[string]column, len(meta.Columns))
 	for _, column := range meta.Columns {
 		fold := strings.ToLower(column.Name)
@@ -67,8 +68,12 @@ func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, sn
 		return work, err
 	}
 	fieldSet := map[string]bool{}
-	for i, file := range files {
-		migrationprogress.Update(ctx, file.Path, i, len(files))
+	totalLines, readLines := 0, 0
+	for _, file := range files {
+		totalLines += file.sourceLines
+	}
+	for _, file := range files {
+		migrationprogress.Update(ctx, "Read "+file.Path, readLines, totalLines)
 		key, err := resolveKey(columns, file.settings.Key)
 		if err != nil || !slices.Equal(key, work.key) || file.settings.Phase != work.plan.Phase ||
 			((snapshotPolicy(file.settings.Delete) || snapshotPolicy(policy)) && file.settings.Delete != policy) {
@@ -82,6 +87,11 @@ func prepareTable(ctx context.Context, tx *sql.Tx, name string, files []File, sn
 			return work, fmt.Errorf("%s: %w", file.Path, err)
 		}
 		work.rows = append(work.rows, records...)
+		readLines += file.sourceLines
+	}
+	migrationprogress.Update(ctx, "Read source lines", readLines, totalLines)
+	if err := filter.checkColumns(work.rows, columns); err != nil {
+		return work, fmt.Errorf("%s: %w", name, err)
 	}
 	work.fields = sortedKeys(fieldSet)
 	work.plan.SchemaHash = jsonDigest(meta)

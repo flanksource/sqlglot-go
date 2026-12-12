@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing/fstest"
 
+	"github.com/flanksource/sqlglot-go/internal/tablescope"
+	"github.com/flanksource/sqlglot-go/migrate"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
@@ -121,6 +124,18 @@ transformers:
 		after, err := load(db)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.Hash).NotTo(Equal(before.Hash))
+	})
+
+	It("offers captured transformer output before beginning the planning transaction", func() {
+		write(map[string]string{ConfigName: mapping("echo")})
+		cancelled := errors.New("stop at the table picker")
+		ctx := tablescope.WithPicker(context.Background(), func(_ context.Context, prompt tablescope.Prompt) (tablescope.Choice, error) {
+			Expect(prompt.Tables).To(Equal([]tablescope.Candidate{{Name: migrate.Name{Schema: "dbo", Name: "Items"}, Phase: "post-rules", Files: 1, Lines: 2}}))
+			return tablescope.Choice{}, cancelled
+		})
+		_, err := Plan(ctx, nil, Options{Files: Disk(root), Schema: "dbo", Phase: "post-rules", Transform: db})
+		Expect(err).To(MatchError(cancelled))
+		Expect(requests()).To(HaveLen(1))
 	})
 
 	It("hands a file target to the transformer", func() {

@@ -21,11 +21,12 @@ const (
 // baseline nor at its desired state.
 type DriftError struct {
 	Unit    string
+	Objects []migrate.Name
 	Changes []migrate.Change
 }
 
 func (e *DriftError) Error() string {
-	return fmt.Sprintf("engine: unit %s has drifted from the artifact baseline: %d catalog changes since preview", e.Unit, len(e.Changes))
+	return fmt.Sprintf("schema for %s has drifted from the artifact baseline: %d catalog changes since preview", unitObjectNames(e.Objects), len(e.Changes))
 }
 
 // PartialError reports a unit whose own changes are in place but a dependent
@@ -33,6 +34,7 @@ func (e *DriftError) Error() string {
 // pending, and re-running it would not bring the dependent back.
 type PartialError struct {
 	Unit    string
+	Objects []migrate.Name
 	Missing []Dependent
 }
 
@@ -41,7 +43,15 @@ func (e *PartialError) Error() string {
 	for i, d := range e.Missing {
 		lines[i] = fmt.Sprintf("%s %s dropped by this unit and not re-created", d.Kind, dependentLabel(d))
 	}
-	return fmt.Sprintf("engine: unit %s is partially applied: %s", e.Unit, strings.Join(lines, "; "))
+	return fmt.Sprintf("schema for %s is partially applied: %s", unitObjectNames(e.Objects), strings.Join(lines, "; "))
+}
+
+func unitObjectNames(objects []migrate.Name) string {
+	names := make([]string, len(objects))
+	for i, object := range objects {
+		names[i] = nameLabel(object)
+	}
+	return strings.Join(names, ", ")
 }
 
 // Check classifies every unit of a validated artifact against the database as
@@ -70,21 +80,33 @@ func Check(ctx context.Context, q Querier, a Artifact) (map[string]UnitState, er
 // objects still equal the baseline, and drifted otherwise.
 func classifyUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit) (UnitState, error) {
 	own := ownChanges(a, u)
+	subject := unitObjectNames(u.Objects)
 	if len(own) == 0 {
-		return "", fmt.Errorf("engine: unit %s has no planned change of its own", u.ID)
+		return "", fmt.Errorf("schema for %s has no planned change", subject)
 	}
-	insp, err := d.Inspect(ctx, q, Scope{Mode: ScopeDeclared, Schemas: a.Scope.Schemas, Objects: u.Objects})
+	desired := narrow(a.Desired, u.Objects)
+	refs := slices.DeleteFunc(tableReferences(desired.Tables, a.Scope.Objects), func(name migrate.Name) bool {
+		return !slices.Contains(a.Context, name)
+	})
+	readScope := Scope{Mode: ScopeDeclared, Schemas: a.Scope.Schemas, Objects: u.Objects}
+	if len(refs) > 0 {
+		readScope.Objects = canonicalNames(slices.Concat(readScope.Objects, refs))
+	}
+	insp, err := d.Inspect(ctx, q, readScope)
 	if err != nil {
-		return "", fmt.Errorf("engine: inspect unit %s: %w", u.ID, err)
+		return "", fmt.Errorf("inspect schema for %s: %w", subject, err)
+	}
+	if err := checkTableReferences(insp.Schema, desired.Tables, refs); err != nil {
+		return "", err
 	}
 	actual := narrow(insp.Schema, u.Objects)
-	desired, err := d.Reconcile(ctx, q, actual, narrow(a.Desired, u.Objects))
+	desired, err = d.Reconcile(ctx, q, actual, desired)
 	if err != nil {
-		return "", fmt.Errorf("engine: reconcile unit %s: %w", u.ID, err)
+		return "", fmt.Errorf("reconcile schema for %s: %w", subject, err)
 	}
 	toDesired, err := d.Diff(actual, desired)
 	if err != nil {
-		return "", fmt.Errorf("engine: diff unit %s to desired: %w", u.ID, err)
+		return "", fmt.Errorf("compare schema for %s to desired state: %w", subject, err)
 	}
 	if !slices.ContainsFunc(toDesired.Changes(), func(c migrate.Change) bool { return own[c.ID] }) {
 		if err := verifyRebuilt(ctx, d, q, a, u, actual); err != nil {
@@ -94,10 +116,10 @@ func classifyUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit)
 	}
 	toBaseline, err := d.Diff(actual, narrow(a.Baseline, u.Objects))
 	if err != nil {
-		return "", fmt.Errorf("engine: diff unit %s to baseline: %w", u.ID, err)
+		return "", fmt.Errorf("compare schema for %s to baseline: %w", subject, err)
 	}
 	if drifted := toBaseline.Changes(); len(drifted) > 0 {
-		return "", &DriftError{Unit: u.ID, Changes: drifted}
+		return "", &DriftError{Unit: u.ID, Objects: u.Objects, Changes: drifted}
 	}
 	return UnitPending, nil
 }
@@ -129,7 +151,7 @@ func verifyRebuilt(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit
 	slices.SortFunc(columns, compareColumnRef)
 	live, err := d.Dependents(ctx, q, actual, slices.Compact(columns))
 	if err != nil {
-		return fmt.Errorf("engine: read dependents of unit %s: %w", u.ID, err)
+		return fmt.Errorf("read schema dependents of %s: %w", unitObjectNames(u.Objects), err)
 	}
 	var missing []Dependent
 	for _, dep := range rebuilt {
@@ -147,7 +169,7 @@ func verifyRebuilt(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit
 		}
 	}
 	if len(missing) > 0 {
-		return &PartialError{Unit: u.ID, Missing: missing}
+		return &PartialError{Unit: u.ID, Objects: u.Objects, Missing: missing}
 	}
 	return nil
 }
@@ -162,7 +184,7 @@ func rebuiltIn(a Artifact, u Unit) ([]Dependent, error) {
 		probe := Dependent{Kind: DependentKind(c.Kind), Table: c.Object, Name: c.Member}
 		i := slices.IndexFunc(a.Dependents, func(dep Dependent) bool { return compareDependent(dep, probe) == 0 })
 		if i < 0 {
-			return nil, fmt.Errorf("engine: rebuild %s of unit %s has no recorded dependent", c.ID, u.ID)
+			return nil, fmt.Errorf("%s has no recorded dependent", schemaChangeName(c))
 		}
 		out = append(out, a.Dependents[i])
 	}
