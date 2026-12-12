@@ -16,6 +16,7 @@ type previewKey struct {
 	screen screen
 	row    int
 	filter string
+	width  int
 }
 
 type viewerLayout struct {
@@ -37,20 +38,24 @@ func (m *model) layout() viewerLayout {
 func (m *model) View() string {
 	header := m.header()
 	switch {
+	case m.tablePicker != nil && !m.stopping:
+		return m.renderTablePicker(header)
+	case m.liveDiff != "":
+		return m.renderLiveDiff(header)
 	case m.working:
-		pulse := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-		stage := "Working"
-		if progress := m.progress.Load(); progress != nil {
-			stage = *progress
-		}
-		if m.stopping {
-			stage = "Cancelling and waiting for the migration to finish"
-		}
-		return m.frame(append(header, "", pulse[m.spinner%len(pulse)]+" "+oneLine(stage), "", "Ctrl+C cancel"))
+		return m.renderWorking(header)
+	case m.showQueue:
+		return m.renderQueue(header, "", "↑/↓ scroll  ·  t back")
 	case m.screen == chooseTarget:
 		return m.renderTargets(header)
+	case m.screen == chooseStages:
+		return m.renderStages(header)
 	case m.screen == confirm:
-		return m.frame(append(header, "", "Apply the reviewed plan to this database?", m.plan.Result.Hash, "", "y apply  ·  Esc back"))
+		lines := append(header, "", "Apply the reviewed plan to this database?")
+		if names := m.plan.reviewTableNames(); len(names) > 0 {
+			lines = append(lines, strings.Join(names, ", "))
+		}
+		return m.frame(append(lines, m.plan.Result.Hash, "", "y apply  ·  Esc back"))
 	case m.screen == showResult:
 		return m.renderResult(header)
 	default:
@@ -63,14 +68,17 @@ func (m *model) header() []string {
 	if summary := oneLine(m.summary()); summary != "" {
 		header = append(header, strings.Split(ansi.Hardwrap(summary, m.width, true), "\n")...)
 	}
+	if stage := m.currentStage(); stage != "" {
+		header = append(header, m.styled(fmt.Sprintf("Stage %d/%d  ·  %s", m.stageIndex+1, len(m.stageQueue), stage), "font-bold"))
+	}
 	return header
 }
 
 func (m *model) renderTargets(header []string) string {
 	targets := m.visibleTargets()
-	rows := make([]string, len(targets))
+	rows := make([]listRow, len(targets))
 	for i, target := range targets {
-		rows[i] = oneLine(target.Label)
+		rows[i].label = oneLine(target.Label)
 	}
 	if m.err != nil {
 		header = append(header, m.styled(oneLine(m.err.Error()), "text-red-500"))
@@ -83,15 +91,19 @@ func (m *model) renderReview(header []string) string {
 	next := m.notice
 	if m.err != nil {
 		next = m.err.Error()
-	} else if next == "" && m.plan != nil {
-		next = "Plan saved to " + m.opts.PlanPath
+	} else if next == "" && m.plan != nil && m.plan.Path != "" {
+		next = "Plan saved to " + m.plan.Path
 	}
 	header = append(header, oneLine(next))
 	if m.plan == nil {
-		return m.frame(append(header, "", "r retry  ·  c connection  ·  q quit"))
+		help := "r retry  ·  c connection  ·  q quit"
+		if m.queue.Len() > 0 {
+			help = "t tasks  ·  " + help
+		}
+		return m.frame(append(header, "", help))
 	}
 	layout := m.layout()
-	left := m.renderList("Changes", m.entryLabels(), layout.listWidth, layout.listHeight, !m.detailFocused)
+	left := m.renderList("Changes", m.reviewRows(), layout.listWidth, layout.listHeight, !m.detailFocused)
 	title := "Preview"
 	if item, ok := m.selectedEntry(); ok {
 		title = item.label
@@ -113,42 +125,76 @@ func (m *model) reviewHelp() []string {
 	if m.plan != nil && len(m.plan.Result.Acks) > 0 {
 		actions = "Space acknowledge  ·  " + actions
 	}
+	if m.queue.Len() > 0 {
+		actions = "t tasks  ·  " + actions
+	}
 	return strings.Split(ansi.Wrap(navigation+"\n"+actions, m.width, ""), "\n")
 }
 
 func (m *model) renderResult(header []string) string {
 	status := m.styled("Apply finished", "text-green-500")
+	title := "Result"
 	if m.err != nil {
 		status = m.styled("Apply failed", "text-red-500")
+		title = "Failure details"
 	}
 	header = append(header, status)
-	body := m.renderDetail("Result", m.width, max(1, m.height-len(header)-1))
-	return m.frame(append(append(header, body...), "↑/↓ scroll  ·  r replan  ·  c connection  ·  q quit"))
+	height, footer := m.resultLayout(len(header))
+	body := m.renderDetail(title, m.width, height)
+	return m.frame(append(append(header, body...), footer...))
 }
 
-func (m *model) renderList(title string, rows []string, width, height int, focused bool) []string {
+func (m *model) resultLayout(headerHeight int) (int, []string) {
+	help := "↑/↓ scroll  ·  r replan  ·  c connection  ·  q quit"
+	if m.queue.Len() > 0 {
+		help = "t tasks  ·  " + help
+	}
+	footer := strings.Split(ansi.Wrap(help, m.width, ""), "\n")
+	return max(1, m.height-headerHeight-len(footer)), footer
+}
+
+func (m *model) renderList(title string, rows []listRow, width, height int, focused bool) []string {
 	lines := make([]string, height)
 	if height == 0 {
 		return lines
 	}
 	lines[0] = m.paneTitle(title, focused)
-	start, end := visibleRange(m.cursor, len(rows), height-1)
-	for i := start; i < end; i++ {
-		label := "  " + rows[i]
-		if i == m.cursor {
-			label = m.styled("› "+rows[i], "text-cyan-400 font-bold")
+	start, end := groupedRange(rows, m.cursor, height-1)
+	visible := make([]listRow, end-start)
+	name, columns := listWidths(rows, width-2)
+	for i, row := range rows[start:end] {
+		label := row.label
+		if len(row.cells) > 0 && columns.width() > 0 {
+			label = pad(label, name) + "  " + columns.render(row.cells)
 		}
-		lines[i-start+1] = ansi.Truncate(label, width, "…")
+		if start+i == m.cursor {
+			label = m.styled("› ", "text-cyan-400 font-bold") + label
+		} else {
+			label = "  " + label
+		}
+		visible[i] = listRow{label: ansi.Truncate(label, width, "…"), phase: row.phase}
 	}
+	copy(lines[1:], m.groupedRows(visible, height-1))
 	if len(rows) == 0 && height > 1 {
 		lines[1] = "  No matching entries"
 	}
 	return lines
 }
 
-func visibleRange(cursor, count, height int) (int, int) {
-	start := max(0, min(count-height, cursor-height+1))
-	return start, min(count, start+height)
+func listWidths(rows []listRow, width int) (int, tableColumns) {
+	name, size := 0, 0
+	for _, row := range rows {
+		name = max(name, ansi.StringWidth(row.label))
+		size = max(size, len(row.cells))
+	}
+	columns := make(tableColumns, size)
+	for _, row := range rows {
+		columns.measure(row.cells)
+	}
+	for i := len(columns) - 1; i >= 0 && columns.width() > width-3; i-- {
+		columns[i] = 0
+	}
+	return max(1, min(name, width-columns.width()-2)), columns
 }
 
 func (m *model) renderDetail(title string, width, height int) []string {
@@ -156,7 +202,7 @@ func (m *model) renderDetail(title string, width, height int) []string {
 	if height == 0 {
 		return lines
 	}
-	lines[0] = m.paneTitle(oneLine(title), m.detailFocused || m.screen == showResult)
+	lines[0] = m.paneTitle(oneLine(title), m.detailFocused || m.screen == showResult || m.liveDiff != "")
 	start := min(m.vertical, m.maxScroll(height))
 	for i, line := range m.preview[start:min(len(m.preview), start+height-1)] {
 		lines[i+1] = ansi.Cut(line, m.horizontal, m.horizontal+width)
@@ -176,9 +222,9 @@ func (m *model) frame(lines []string) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) entryLabels() []string {
+func (m *model) reviewRows() []listRow {
 	entries := m.visibleEntries()
-	labels := make([]string, len(entries))
+	rows := make([]listRow, len(entries))
 	for i, item := range entries {
 		label := oneLine(item.label)
 		if item.ack != "" {
@@ -188,9 +234,13 @@ func (m *model) entryLabels() []string {
 			}
 			label = box + m.styled(label, "text-yellow-500")
 		}
-		labels[i] = label
+		rows[i] = listRow{label: label, phase: item.phase}
+		if hasRowChanges(item.changes) {
+			rows[i].cells = changeCells(item.changes)
+			m.colorChanges(rows[i].cells)
+		}
 	}
-	return labels
+	return rows
 }
 
 func (m *model) filterLine() string {
@@ -204,10 +254,13 @@ func (m *model) filterLine() string {
 }
 
 func (m *model) updatePreview() {
-	if m.working || (m.screen != review && m.screen != showResult) {
+	if m.liveDiff != "" || m.working || (m.screen != review && m.screen != showResult) {
 		return
 	}
-	key := previewKey{m.screen, m.cursor, m.filter}
+	key := previewKey{screen: m.screen, row: m.cursor, filter: m.filter}
+	if m.screen == showResult && m.err != nil {
+		key.width = m.width
+	}
 	if m.preview != nil && key == m.previewKey {
 		return
 	}
@@ -217,18 +270,17 @@ func (m *model) updatePreview() {
 
 func (m *model) previewText() string {
 	if m.screen == showResult {
-		var body string
 		if m.err != nil {
-			body = terminalText(m.err.Error()) + "\n\n"
+			return m.applyFailureText()
 		}
 		if m.value != nil {
 			data, err := json.MarshalIndent(m.value, "", "  ")
 			if err != nil {
-				return body + fmt.Sprintf("Render apply result: %v", err)
+				return fmt.Sprintf("Render apply result: %v", err)
 			}
-			body += m.code("json", string(data))
+			return m.code("json", string(data))
 		}
-		return body
+		return ""
 	}
 	item, ok := m.selectedEntry()
 	if !ok {
@@ -238,12 +290,17 @@ func (m *model) previewText() string {
 	if item.ack != "" {
 		blocks = append(blocks, m.styled("Destructive change · Space to acknowledge", "text-yellow-500"), oneLine(item.ack))
 	}
-	for _, section := range item.sections {
+	return strings.Join(append(blocks, m.renderSections(item.sections)...), "\n\n")
+}
+
+func (m *model) renderSections(sections []section) []string {
+	var blocks []string
+	for _, section := range sections {
 		if strings.TrimSpace(section.text) != "" {
 			blocks = append(blocks, m.code(section.language, section.text))
 		}
 	}
-	return strings.Join(blocks, "\n\n")
+	return blocks
 }
 
 func (m *model) code(language, text string) string {

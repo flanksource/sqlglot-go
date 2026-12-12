@@ -184,7 +184,14 @@ func (project *localMigrationProject) configureCLISources(opts *MigrationOptions
 	if mapped {
 		var err error
 		opts.project, err = project.sources()
-		return err
+		if err != nil {
+			return err
+		}
+		if opts.Stage != "" && opts.project != nil && len(opts.Labels) > 0 {
+			opts.project, err = opts.project.Select(opts.Labels)
+			opts.Labels = nil
+			return err
+		}
 	}
 	return nil
 }

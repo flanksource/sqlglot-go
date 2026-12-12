@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -63,25 +64,107 @@ func runMigrationTerminal(ctx context.Context, terminal migrationTerminal, opts 
 		return fmt.Errorf("select either --dsn or --target")
 	}
 	out := cmp.Or(opts.Output, defaultPlanPath)
+	stages, err := terminalStages(opts)
+	if err != nil {
+		return err
+	}
 	options := migrationtui.Options{
-		Input: terminal.input, Output: terminal.output, NoColor: terminal.noColor, PlanPath: out,
+		Input: terminal.input, Output: terminal.output, NoColor: terminal.noColor, Stages: stages,
 		Target:  migrationtui.Target{Alias: opts.Target, DSN: opts.DSN, Label: cmp.Or(opts.Target, history.Redact(opts.DSN))},
 		Targets: func() ([]migrationtui.Target, error) { return migrationTargets(opts) },
 	}
 	nextRun := opts.Run
-	options.Plan = func(ctx context.Context, target migrationtui.Target, progress func(string)) (migrationtui.Plan, error) {
+	var pin terminalConnection
+	options.Plan = func(ctx context.Context, request migrationtui.PlanRequest) (migrationtui.Plan, error) {
 		run := cmp.Or(nextRun, uuid.NewString())
 		nextRun = ""
-		return planForTerminal(ctx, terminalPlanOptions{MigrationOptions: opts, target: target, run: run, path: out, progress: progress})
+		current, path := opts, out
+		var connection *terminalConnection
+		if request.Stage != "" {
+			current.Stage = request.Stage
+			connection = &pin
+			if request.StageCount > 1 {
+				ext := filepath.Ext(out)
+				path = strings.TrimSuffix(out, ext) + "." + request.Stage + ext
+			}
+		}
+		return planForTerminal(ctx, terminalPlanOptions{
+			MigrationOptions: current, target: request.Target, run: run, path: path, progress: request.Progress, connection: connection,
+		})
 	}
 	return migrationtui.Run(ctx, options)
 }
 
+func terminalStages(opts MigrationOptions) ([]string, error) {
+	if opts.Stage != "" || opts.CSVRoot != "" || opts.CSVPhase != "" || len(opts.Layer) > 0 ||
+		opts.Desired != "" || opts.Source.Kind != "" || len(opts.ArtifactContent) > 0 {
+		return nil, nil
+	}
+	dir, err := explicitMigrationDirectory(opts)
+	if err != nil {
+		return nil, err
+	}
+	if dir == "" && len(opts.Paths) != 0 {
+		return nil, nil
+	}
+	var project *localMigrationProject
+	if dir != "" {
+		project, err = readLocalMigrationProject(dir)
+	} else {
+		project, err = terminalMigrationProject(opts)
+	}
+	if err != nil || project == nil || len(project.config.Stages) == 0 {
+		return nil, err
+	}
+	sources, err := project.sources()
+	if err != nil {
+		return nil, err
+	}
+	if sources == nil {
+		return nil, fmt.Errorf("project defines deployment stages without source mappings")
+	}
+	sources, err = sources.Select(opts.Labels)
+	if err != nil {
+		return nil, err
+	}
+	stages, err := sources.DeploymentStages(nil)
+	if err == nil && len(stages) == 0 {
+		return nil, fmt.Errorf("the project selection matches no deployment stages")
+	}
+	return stages, err
+}
+
 type terminalPlanOptions struct {
 	MigrationOptions
-	target    migrationtui.Target
-	run, path string
-	progress  func(string)
+	target     migrationtui.Target
+	run, path  string
+	progress   func(string)
+	connection *terminalConnection
+}
+
+type terminalConnection struct {
+	target  migrationtui.Target
+	dsn     string
+	label   string
+	resolve dbtarget.ResolveConnection
+}
+
+func (c *terminalConnection) pin(ctx context.Context, target migrationtui.Target, opts *MigrationOptions) (string, error) {
+	if c == nil {
+		return pinMigrationTarget(ctx, opts)
+	}
+	if c.label != "" && c.target == target {
+		if c.dsn != opts.DSN {
+			return "", fmt.Errorf("the selected connection changed during the deployment")
+		}
+		opts.resolve = c.resolve
+		return c.label, nil
+	}
+	label, err := pinMigrationTarget(ctx, opts)
+	if err == nil {
+		*c = terminalConnection{target: target, dsn: opts.DSN, label: label, resolve: opts.resolve}
+	}
+	return label, err
 }
 
 func planForTerminal(ctx context.Context, input terminalPlanOptions) (migrationtui.Plan, error) {
@@ -94,7 +177,7 @@ func planForTerminal(ctx context.Context, input terminalPlanOptions) (migrationt
 	if err != nil {
 		return migrationtui.Plan{}, err
 	}
-	target, err := pinMigrationTarget(ctx, &resolved)
+	target, err := input.connection.pin(ctx, input.target, &resolved)
 	if err != nil {
 		return migrationtui.Plan{}, err
 	}
@@ -115,7 +198,7 @@ func planForTerminal(ctx context.Context, input terminalPlanOptions) (migrationt
 	// if someone changes the saved file or the named connection during review.
 	resolved.ArtifactContent, resolved.Parent, resolved.Run = result.Plan.Original, input.run, ""
 	return migrationtui.Plan{
-		Result: *result.Plan, Target: target,
+		Result: *result.Plan, Target: target, Path: input.path,
 		Apply: func(ctx context.Context, ack []string, progress func(string)) (any, error) {
 			options := resolved
 			options.Acks, options.progress = ack, progress
