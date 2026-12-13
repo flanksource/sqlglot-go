@@ -3,6 +3,7 @@ package atlasdriver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ariga.io/atlas/sql/schema"
@@ -28,13 +29,29 @@ func excludedPatterns(ctx context.Context) []string {
 }
 
 // Exclude removes the objects the patterns name from an evaluated schema, so a
-// declared schema hides the same objects an inspected one does.
+// declared schema hides the same objects an inspected one does. A foreign key
+// into an excluded table goes with it: kept, it would reference a table the
+// snapshot no longer holds, and the snapshot could not be evaluated.
 func Exclude(s *schema.Schema, patterns []string) error {
 	if len(patterns) == 0 {
 		return nil
 	}
+	before := make(map[string]bool, len(s.Tables))
+	for _, t := range s.Tables {
+		before[t.Name] = true
+	}
 	if _, err := schema.ExcludeSchema(s, patterns); err != nil {
 		return fmt.Errorf("apply exclusion patterns %s: %w", strings.Join(patterns, ", "), err)
+	}
+	excluded := func(fk *schema.ForeignKey) bool {
+		_, kept := s.Table(fk.RefTable.Name)
+		return before[fk.RefTable.Name] && !kept && sameSchema(fk, s.Name)
+	}
+	for _, t := range s.Tables {
+		t.ForeignKeys = slices.DeleteFunc(t.ForeignKeys, excluded)
+		for _, c := range t.Columns {
+			c.ForeignKeys = slices.DeleteFunc(c.ForeignKeys, excluded)
+		}
 	}
 	return nil
 }
