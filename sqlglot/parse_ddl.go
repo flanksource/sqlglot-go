@@ -947,6 +947,10 @@ func (p *parser) parseInsert() (*Expression, error) {
 		// The parentheses are the QUERY's, and the reference keeps them as a
 		// Subquery around it -- which may then be one side of a UNION.
 		expression, err = p.parseQueryBody()
+	case p.at(TokEXECUTE) && p.tables.ExecuteBuildsExecute:
+		// T-SQL inserts the result set a procedure returns: `INSERT INTO t
+		// EXEC proc args`. The body is the Execute statement itself.
+		expression, err = p.parseExecute()
 	case defaultValues:
 		// Nothing to read: DEFAULT VALUES was the body.
 	default:

@@ -58,8 +58,12 @@ type ProjectConfig struct {
 	Version  int              `yaml:"version"`
 	Mappings []ProjectMapping `yaml:"mappings"`
 	// Select is the default label selector, used when no explicit selectors are given.
-	Select        []string                `yaml:"select"`
-	Ignore        []string                `yaml:"ignore"`
+	Select []string `yaml:"select"`
+	Ignore []string `yaml:"ignore"`
+	// Exclude names database objects (`schema.object`, globs allowed) a
+	// comparison of the live database leaves out, such as objects a tool
+	// generates there. Ignore is for source files; Exclude is for objects.
+	Exclude       []string                `yaml:"exclude"`
 	Connections   map[string]string       `yaml:"connections" json:"-"`
 	CSVRoot       string                  `yaml:"csvRoot"`
 	Stages        map[string]ProjectStage `yaml:"stages"`
@@ -68,6 +72,19 @@ type ProjectConfig struct {
 	History       *ProjectHistory         `yaml:"history"`
 	RequireMapped []string                `yaml:"requireMapped"`
 	RejectHeaders []string                `yaml:"rejectHeaders"`
+	// Functions are the SQL Server functions whose sampled result selects the
+	// scripts calling them. Every planner of the project registers these, so
+	// each records the same script policies in a shared ledger.
+	Functions []ProjectFunction `yaml:"functions"`
+}
+
+// ProjectFunction is a function the project tracks: its name, the type its
+// result is sampled as, and the scripts that must run before it is sampled.
+type ProjectFunction struct {
+	Name          string   `yaml:"name"`
+	Type          string   `yaml:"type"`
+	Nullable      bool     `yaml:"nullable"`
+	Prerequisites []string `yaml:"prerequisites"`
 }
 
 type ProjectMapping struct {
@@ -153,6 +170,20 @@ func ParseProjectConfig(data []byte) (ProjectConfig, error) {
 		if !validProjectGlob(pattern) {
 			return cfg, fmt.Errorf("invalid ignore glob %q", pattern)
 		}
+	}
+	if err := validateExclude(cfg.Exclude); err != nil {
+		return cfg, err
+	}
+	functions := map[string]bool{}
+	for _, function := range cfg.Functions {
+		key := strings.ToLower(strings.TrimSpace(function.Name))
+		if key == "" || strings.TrimSpace(function.Type) == "" {
+			return cfg, fmt.Errorf("function %q requires a name and a type", function.Name)
+		}
+		if functions[key] {
+			return cfg, fmt.Errorf("function %q is declared twice", function.Name)
+		}
+		functions[key] = true
 	}
 	if _, err := parseLabelSelectors(cfg.Select); err != nil {
 		return cfg, fmt.Errorf("select: %w", err)

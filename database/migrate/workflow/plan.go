@@ -11,6 +11,7 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/internal/tablescope"
 	"github.com/flanksource/sqlglot-go/migrate"
@@ -144,6 +145,16 @@ type planPreview struct {
 	Sources []ProjectSource `json:"sources,omitempty"`
 }
 
+// projectFunctions are a project's declared functions as the SQL Server
+// script planner registers them.
+func projectFunctions(declared []ProjectFunction) []backend.Function {
+	out := make([]backend.Function, len(declared))
+	for i, f := range declared {
+		out[i] = backend.Function{Name: f.Name, Type: f.Type, Nullable: f.Nullable, Prerequisites: slices.Clone(f.Prerequisites)}
+	}
+	return out
+}
+
 func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
 	files, project, err := bundleProject(opts)
 	if err != nil {
@@ -171,6 +182,9 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 		}
 		files, sources = mapped, inventory
 		options = append(options, bundle.WithScriptSources(scripts))
+		if functions := project.config.Functions; len(functions) > 0 {
+			options = append(options, bundle.WithScriptPolicy(bundle.ScriptPolicy{Functions: projectFunctions(functions)}))
+		}
 	}
 	variables, err := Variables(opts.Variables)
 	if err != nil {
