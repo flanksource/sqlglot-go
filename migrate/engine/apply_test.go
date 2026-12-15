@@ -237,6 +237,7 @@ var _ = Describe("Apply", func() {
 		Expect(errors.As(err, &drift)).To(BeTrue())
 		Expect(drift.Unit).To(Equal(a.Units[0].ID))
 		Expect(err.Error()).To(And(ContainSubstring("dbo.items"), Not(ContainSubstring(drift.Unit))))
+		Expect(err.Error()).To(ContainSubstring(drift.Changes[0].ID), "the error names each change the target moved by")
 		Expect(result.Outcome).To(Equal(engine.Failed))
 		Expect(x.server.logged("INSPECT", "BEGIN", "ROLLBACK", "SESSION")).To(BeEmpty())
 	})

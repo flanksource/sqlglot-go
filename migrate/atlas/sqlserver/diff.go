@@ -188,7 +188,7 @@ func IndexDefinitionChanged(from, to []schema.Attr) bool {
 	}
 	i1, _ := attrOf[*IndexInclude](from)
 	i2, _ := attrOf[*IndexInclude](to)
-	if !slices.EqualFunc(includeOf(i1), includeOf(i2), strings.EqualFold) {
+	if !slices.Equal(includeSet(i1), includeSet(i2)) {
 		return true
 	}
 	p1, ok1 := attrOf[*IndexPredicate](from)
@@ -196,11 +196,19 @@ func IndexDefinitionChanged(from, to []schema.Attr) bool {
 	return ok1 != ok2 || ok1 && p1.canonical() != p2.canonical()
 }
 
-func includeOf(i *IndexInclude) []string {
+// includeSet is an index's INCLUDE columns, lower-cased and sorted: SQL Server
+// keeps them in creation order, which carries no meaning, so a sorted baseline
+// and a live inspection list the same index differently.
+func includeSet(i *IndexInclude) []string {
 	if i == nil {
 		return nil
 	}
-	return i.Columns
+	set := make([]string, len(i.Columns))
+	for n, column := range i.Columns {
+		set[n] = strings.ToLower(column)
+	}
+	slices.Sort(set)
+	return set
 }
 
 // IndexPartAttrChanged reports no index-part attribute changes.

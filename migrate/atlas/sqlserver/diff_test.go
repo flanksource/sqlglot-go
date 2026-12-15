@@ -135,3 +135,18 @@ func ordersTable(def schema.Expr, check *schema.Check) *schema.Table {
 	schema.New("dbo").AddTables(t)
 	return t
 }
+
+var _ = Describe("SQL Server index definition diff", func() {
+	include := func(columns ...string) []schema.Attr {
+		return []schema.Attr{&planner.IndexInclude{Columns: columns}}
+	}
+
+	DescribeTable("compares included columns as a set, as SQL Server stores them",
+		func(from, to []schema.Attr, changed bool) {
+			Expect(planner.IndexDefinitionChanged(from, to)).To(Equal(changed))
+		},
+		Entry("in another order (creation order against a sorted baseline)", include("SuspenseNumber", "Amount"), include("amount", "SuspenseNumber"), false),
+		Entry("with a column added", include("Amount"), include("Amount", "SuspenseNumber"), true),
+		Entry("with a column replaced", include("Amount", "FirstName"), include("Amount", "LastName"), true),
+	)
+})

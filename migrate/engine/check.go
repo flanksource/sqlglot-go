@@ -26,7 +26,12 @@ type DriftError struct {
 }
 
 func (e *DriftError) Error() string {
-	return fmt.Sprintf("schema for %s has drifted from the artifact baseline: %d catalog changes since preview", unitObjectNames(e.Objects), len(e.Changes))
+	ids := make([]string, 0, len(e.Changes))
+	for _, c := range e.Changes {
+		ids = append(ids, c.ID)
+	}
+	return fmt.Sprintf("schema for %s has drifted from the artifact baseline: %d catalog changes since preview (%s)",
+		unitObjectNames(e.Objects), len(e.Changes), strings.Join(ids, "; "))
 }
 
 // PartialError reports a unit whose own changes are in place but a dependent
