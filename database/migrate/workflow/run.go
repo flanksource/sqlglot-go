@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 )
 
 type RunOptions struct {
+	SQLFiles        fs.FS
 	Mode            string
 	Target          dbtarget.OpenOptions
 	Plan            Options
@@ -78,7 +80,7 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	if timeout <= 0 {
 		return payload, fmt.Errorf("lock timeout must be positive")
 	}
-	apply := ApplyOptions{Acks: opts.Acks, Artifact: opts.ArtifactContent, LockTimeout: timeout}
+	apply := ApplyOptions{SQLFiles: opts.SQLFiles, Acks: opts.Acks, Artifact: opts.ArtifactContent, LockTimeout: timeout}
 	if opts.Mode == "apply" && len(apply.Artifact) > 0 {
 		if err := Validate(apply); err != nil {
 			return payload, err

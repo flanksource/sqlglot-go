@@ -43,10 +43,10 @@ type planFile struct {
 	schema *engine.Artifact
 }
 
-// IsCSVPlan identifies a saved plan that needs its original CSV sources to apply.
-func IsCSVPlan(data []byte) (bool, error) {
+// PlanSources identifies the original files needed to apply a saved plan.
+func PlanSources(data []byte) (csv, sqlRefs bool, err error) {
 	pf, err := readPlanFile(data)
-	return pf.csv != nil, err
+	return pf.csv != nil, pf.script != nil && pf.script.HasSQLRefs(), err
 }
 
 func readPlanFile(data []byte) (planFile, error) {

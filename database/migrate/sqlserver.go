@@ -37,7 +37,7 @@ func applySQLServer(ctx context.Context, db *sql.DB, schemaFS fs.FS, cfg options
 	for _, warning := range warnings {
 		log.Warnf("%s", warning)
 	}
-	result, err := backend.Apply(ctx, db, file)
+	result, err := backend.Apply(ctx, db, file, backend.WithSQLFiles(schemaFS))
 	if err != nil {
 		return err
 	}

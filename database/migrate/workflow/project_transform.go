@@ -15,11 +15,13 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"github.com/antchfx/xmlquery"
 	"github.com/flanksource/gomplate/v4"
+	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 )
 
 var errIgnoredProjectRead = errors.New("transform reads an ignored file")
 
 type sourceTransform struct {
+	SQLRef *string             `json:"sqlRef"`
 	SQL    *string             `json:"sql"`
 	HCL    *string             `json:"hcl"`
 	ID     *string             `json:"id"`
@@ -48,6 +50,29 @@ func (mapping ProjectMapping) resolve(fsys fs.FS, name string, ignored func(stri
 		if err != nil {
 			return file, err
 		}
+		if transform.SQLRef != nil {
+			if transform.SQL != nil || transform.HCL != nil || mapping.Template {
+				return file, fmt.Errorf("sqlRef cannot be combined with sql, hcl or template")
+			}
+			if !validProjectPath(*transform.SQLRef) {
+				return file, fmt.Errorf("sqlRef %q must be relative to the source directory", *transform.SQLRef)
+			}
+			bodyPath := path.Join(path.Dir(name), *transform.SQLRef)
+			if ignored(bodyPath) {
+				return file, errIgnoredProjectRead
+			}
+			body, err := readProjectFile(fsys, bodyPath)
+			if err != nil {
+				return file, err
+			}
+			content := string(body)
+			transform.SQL = &content
+			file.SQLRef = &scripts.SQLRef{Path: bodyPath, SHA256: scripts.SourceHash(content)}
+			if bodyPath != name && !slices.Contains(reads, bodyPath) {
+				reads = append(reads, bodyPath)
+				slices.Sort(reads)
+			}
+		}
 		if err := file.apply(transform); err != nil {
 			return file, err
 		}
@@ -58,6 +83,9 @@ func (mapping ProjectMapping) resolve(fsys fs.FS, name string, ignored func(stri
 	}
 	if (mapping.Always || mapping.Template) && file.Kind != SQLContent {
 		return file, fmt.Errorf("always and template require a SQL source")
+	}
+	if file.Kind == SQLContent && mapping.Transform == "" && !mapping.Template {
+		file.SQLRef = &scripts.SQLRef{Path: name, SHA256: scripts.SourceHash(file.Content)}
 	}
 	file.Always, file.Template = mapping.Always, mapping.Template
 	file.BundlePath = strings.TrimSuffix(name, path.Ext(name)) + "." + string(file.Kind)

@@ -23,7 +23,7 @@ mappings:
     always: true
     transform: &deploymentDescriptor >-
       {
-        "sql": read(xmlpath(file.content, "/root/entry[@name='SQLDATA']/@file")),
+        "sqlRef": xmlpath(file.content, "/root/entry[@name='SQLDATA']/@file"),
         "id": xmlpath(file.content, "/root/entry[@name='SQLSCRIPTGUID']").trim().lower(),
         "name": xmlpath(file.content, "/root/entry[@name='SCRIPTNAME']").trim(),
         "labels": {

@@ -12,6 +12,26 @@ import (
 )
 
 var _ = Describe("project API for other modules", func() {
+	It("pins a descriptor's SQL companion by relative path and SHA-256", func() {
+		project, err := LoadProject(fstest.MapFS{
+			ProjectConfigName: {Data: []byte(`version: 1
+mappings:
+  - match: 'scripts/*/data.xml'
+    transform: '{"sqlRef": xmlpath(file.content, "/root/@sql")}'
+`)},
+			"scripts/one/data.xml": {Data: []byte(`<root sql="body.sql"/>`)},
+			"scripts/one/body.sql": {Data: []byte("SELECT 1\r\n")},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		fsys, sources, _, err := project.Bundle()
+		Expect(err).NotTo(HaveOccurred())
+		items, err := scripts.Load(scripts.LoadOptions{FS: fsys, Sources: sources})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].SQLRef).To(Equal(&scripts.SQLRef{Path: "scripts/one/body.sql", SHA256: scripts.SourceHash("SELECT 1\r\n")}))
+		Expect(project.Files()[0].Inputs).To(Equal([]string{"scripts/one/data.xml", "scripts/one/body.sql"}))
+	})
+
 	It("parses a config from bytes and builds the same one in code", func() {
 		parsed, err := ParseProjectConfig([]byte(`version: 1
 mappings:
@@ -39,6 +59,7 @@ ignore: ['scripts/old/**']
 		Expect(err).NotTo(HaveOccurred())
 		Expect(project.Files()).To(Equal([]ProjectFile{{
 			ProjectSource: ProjectSource{Path: "a.sql", Kind: SQLContent, ID: "a.sql", Labels: map[string][]string{"scope": {"tenant"}}},
+			SQLRef:        &scripts.SQLRef{Path: "a.sql", SHA256: scripts.SourceHash("SELECT 1")},
 			BundlePath:    "a.sql", Content: "SELECT 1", Inputs: []string{"a.sql"},
 		}}))
 	})
@@ -113,8 +134,8 @@ mappings:
 		fsys, sources, inventory, err := project.Bundle()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sources).To(Equal(map[string]scripts.Source{
-			"scripts/PostDeployment_Renamed_BW_SZ/data.sql": {ID: "aa", Name: "Renamed", Path: "scripts/PostDeployment_Renamed_BW_SZ/data.xml", Phase: scripts.Post, Labels: map[string][]string{"country": {"BW", "SZ"}}},
-			"scripts/PreDeployment_Install/data.sql":        {ID: "bb", Name: "Install", Path: "scripts/PreDeployment_Install/data.xml", Phase: scripts.Pre},
+			"scripts/PostDeployment_Renamed_BW_SZ/data.sql": {ID: "aa", Name: "Renamed", Path: "scripts/PostDeployment_Renamed_BW_SZ/data.xml", Phase: scripts.Post, Labels: map[string][]string{"country": {"BW", "SZ"}}, SQLRef: &scripts.SQLRef{Path: "scripts/PostDeployment_Renamed_BW_SZ/SQLData.xml", SHA256: scripts.SourceHash("SELECT 1")}},
+			"scripts/PreDeployment_Install/data.sql":        {ID: "bb", Name: "Install", Path: "scripts/PreDeployment_Install/data.xml", Phase: scripts.Pre, SQLRef: &scripts.SQLRef{Path: "scripts/PreDeployment_Install/SQLData.xml", SHA256: scripts.SourceHash("SELECT 2")}},
 		}))
 		Expect(inventory).To(HaveLen(2))
 		body, err := fs.ReadFile(fsys, "scripts/PreDeployment_Install/data.sql")

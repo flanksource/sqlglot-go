@@ -16,9 +16,8 @@ import (
 const (
 	// PlanFileKind identifies a plan file among migration artifacts.
 	PlanFileKind = "sqlglot-go/script-plan"
-	// PlanFileVersion is the plan file format this package writes. Version 3
-	// carries the declared-schema step as an engine.Artifact.
-	PlanFileVersion = 3
+	// Version 6 stores execution decisions and fingerprints separately from review data.
+	PlanFileVersion = 6
 	// planFileScriptsVersion is the last format whose schema step was a list of
 	// statements; a file of it without a schema step still reads.
 	planFileScriptsVersion = 2
@@ -33,8 +32,8 @@ type PlanTarget struct {
 
 func (t PlanTarget) String() string { return t.Server + "/" + t.Database + "/" + t.Scope }
 
-// PlanBundle is everything apply needs to run the plan without the sources:
-// the prepared scripts with their SQL and effects, the registered functions
+// PlanBundle holds prepared scripts with SQL or verified file references,
+// their effects, the registered functions
 // and the declared-schema step, a reviewed engine artifact.
 type PlanBundle struct {
 	Scripts   []scripts.Script `json:"scripts"`
@@ -44,7 +43,7 @@ type PlanBundle struct {
 	History   *HistoryImport   `json:"history,omitempty"`
 }
 
-// PlanFile is a self-contained, terraform-style plan: what the target looked
+// PlanFile describes what the target looked
 // like (its ledger and every observed input) and the ordered actions apply
 // takes. Hash covers every other field; it guards the file's integrity and
 // nothing else.
@@ -56,11 +55,13 @@ type PlanFile struct {
 	Ledger  map[string]scripts.State `json:"ledger"`
 	// Absorbed are the other ledger scopes the plan read, newest row per path
 	// with Target.Scope, and apply moves into it.
-	Absorbed     []string          `json:"absorbed,omitempty"`
-	Observations map[string]string `json:"observations"`
-	Actions      []scripts.Pending `json:"actions"`
-	Warnings     []string          `json:"warnings,omitempty"`
-	Hash         string            `json:"hash"`
+	Absorbed        []string          `json:"absorbed,omitempty"`
+	Observations    map[string]string `json:"observations"`
+	Actions         []scripts.Pending `json:"actions"`
+	Warnings        []string          `json:"warnings,omitempty"`
+	Hash            string            `json:"hash"`
+	otherLedgerHash string
+	readHashes      map[string]string
 }
 
 // StalePlanError refuses a plan whose target moved since it was made.
@@ -88,10 +89,15 @@ func (p *PlanFile) UnmarshalJSON(data []byte) error {
 	if head.Version == planFileScriptsVersion && len(head.Bundle.Schema) > 0 && !bytes.Equal(head.Bundle.Schema, []byte("null")) {
 		return errLegacySchemaStep
 	}
-	type plain PlanFile
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode((*plain)(p))
+	if head.Version == 6 {
+		return p.decodeExecution(decoder)
+	}
+	if head.Version == 5 {
+		return p.decodeIndexed(decoder)
+	}
+	return decoder.Decode((*plainPlan)(p))
 }
 
 var errLegacySchemaStep = fmt.Errorf("plan file version %d carries a schema step of statements: it was made by an older version and must be re-planned (run sqlglot migrate plan again)", planFileScriptsVersion)
@@ -107,6 +113,9 @@ func (p PlanFile) digest() (string, error) {
 
 // seal sets the integrity hash.
 func (p PlanFile) seal() (PlanFile, error) {
+	if err := p.compactSQL(); err != nil {
+		return PlanFile{}, err
+	}
 	hash, err := p.digest()
 	p.Hash = hash
 	return p, err
@@ -117,8 +126,8 @@ func (p PlanFile) Verify() error {
 	if p.Kind == PlanFileKind && p.Version == 1 {
 		return fmt.Errorf("plan file version 1 predates absorbed ledger scopes; re-run sqlglot migrate plan")
 	}
-	if p.Kind != PlanFileKind || (p.Version != PlanFileVersion && p.Version != planFileScriptsVersion) {
-		return fmt.Errorf("not a version %d or %d %s file (kind %q, version %d)", planFileScriptsVersion, PlanFileVersion, PlanFileKind, p.Kind, p.Version)
+	if p.Kind != PlanFileKind || p.Version < planFileScriptsVersion || p.Version > PlanFileVersion {
+		return fmt.Errorf("not a version 2, 3, 4, 5 or 6 %s file (kind %q, version %d)", PlanFileKind, p.Kind, p.Version)
 	}
 	if p.Version == planFileScriptsVersion && p.Bundle.Schema != nil {
 		return errLegacySchemaStep
@@ -130,7 +139,7 @@ func (p PlanFile) Verify() error {
 	if p.Hash == "" || hash != p.Hash {
 		return fmt.Errorf("plan file integrity check failed: hash %q does not match its content", p.Hash)
 	}
-	return nil
+	return p.validateRefs()
 }
 
 func (p PlanFile) ValidateAcknowledgements(acks []string) error {
@@ -165,6 +174,13 @@ func (p PlanFile) moved(fresh PlanFile) []string {
 		sources[action.Script.ID] = action.Script.SourceName()
 	}
 	var out []string
+	if p.otherLedgerHash != "" {
+		var other string
+		fresh.Ledger, other = fresh.splitLedger()
+		if other != p.otherLedgerHash {
+			out = append(out, "ledger rows outside the bundle changed")
+		}
+	}
 	for _, id := range unionKeys(p.Ledger, fresh.Ledger) {
 		if before, after := p.Ledger[id], fresh.Ledger[id]; before.Hash != after.Hash || before.Outcome != after.Outcome {
 			out = append(out, "ledger row "+cmp.Or(sources[id], id)+" changed")
@@ -179,8 +195,12 @@ func (p PlanFile) moved(fresh PlanFile) []string {
 		return append(out, fmt.Sprintf("the bundle plans %d actions, the file %d", len(fresh.Actions), len(p.Actions)))
 	}
 	for i, before := range p.Actions {
-		if change := actionChange(before, fresh.Actions[i]); change != "" {
+		after := fresh.Actions[i]
+		if change := actionChange(before, after); change != "" {
 			out = append(out, change)
+		} else if p.Version == 6 && p.readHash(before) != fresh.readHash(after) ||
+			p.Version < 6 && !slices.EqualFunc(before.Reads, after.Reads, func(a, b scripts.PlannedRead) bool { return a.SQL == b.SQL }) {
+			out = append(out, "action "+before.Script.SourceName()+" reads changed")
 		}
 	}
 	return out
@@ -199,8 +219,6 @@ func actionChange(before, after scripts.Pending) string {
 		return source + " source, policy or inputs changed"
 	case before.State.EffectsHash != after.State.EffectsHash || !slices.Equal(before.EffectsUnknown, after.EffectsUnknown):
 		return source + " effects changed"
-	case !slices.EqualFunc(before.Reads, after.Reads, func(a, b scripts.PlannedRead) bool { return a.SQL == b.SQL }):
-		return source + " reads changed"
 	}
 	return ""
 }

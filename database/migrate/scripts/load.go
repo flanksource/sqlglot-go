@@ -19,6 +19,7 @@ type LoadOptions struct {
 
 // Source supplies metadata for a script at a bundle-relative SQL path.
 type Source struct {
+	SQLRef *SQLRef
 	ID     string
 	Name   string
 	Path   string
@@ -59,6 +60,7 @@ func Load(opts LoadOptions) ([]Script, error) {
 			return err
 		}
 		if mapped {
+			s.SQLRef = source.SQLRef
 			s.Path, s.ID, s.Name, s.Labels = source.Path, source.ID, source.Name, source.Labels
 			s.Always = s.Always || source.Always
 			if source.Phase != "" {

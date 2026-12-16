@@ -71,7 +71,7 @@ func discardConnection(conn *sql.Conn) error {
 // verify re-plans file's bundle on the session connection and keeps the target
 // it read, refusing a file for another target or one the target moved away
 // from.
-func (s *session) verify(ctx context.Context, file PlanFile) error {
+func (s *session) verify(ctx context.Context, file *PlanFile) error {
 	fresh, err := plan(ctx, s.conn, s.opts)
 	if err != nil {
 		return err
@@ -86,14 +86,19 @@ func (s *session) verify(ctx context.Context, file PlanFile) error {
 		return err
 	}
 	s.database, s.states = fresh.Target.Database, fresh.Ledger
+	if file.Version == 6 {
+		// The fresh actions have the complete analysis and ledger inputs. Sealing
+		// removed their referenced SQL, so reuse the bytes verified before open.
+		for i := range fresh.Actions {
+			fresh.Actions[i].Script.SQL = file.Actions[i].Script.SQL
+		}
+		file.Actions = fresh.Actions
+	}
 	return nil
 }
 
 // options are the prepared options of file's bundle on db.
 func (file PlanFile) options(ctx context.Context, db *sql.DB, cfg applyConfig) (Options, error) {
-	if err := file.Verify(); err != nil {
-		return Options{}, err
-	}
 	return prepare(ctx, Options{DB: db, Scope: file.Target.Scope, absorbed: file.Absorbed, Scripts: file.Bundle.Scripts, Functions: file.Bundle.Functions,
 		Schema: file.Bundle.Schema, Stage: file.Bundle.Stage, History: file.Bundle.History, Analysis: cfg.analysis, AnalysisTTL: cfg.analysisTTL})
 }

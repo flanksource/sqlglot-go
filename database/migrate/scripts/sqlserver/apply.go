@@ -51,6 +51,13 @@ func Apply(ctx context.Context, db *sql.DB, file PlanFile, options ...ApplyOptio
 	if cfg.schemaLockTimeout <= 0 {
 		return result, fmt.Errorf("schema lock timeout must be positive, got %s", cfg.schemaLockTimeout)
 	}
+	if err := file.Verify(); err != nil {
+		return result, err
+	}
+	file, err := file.resolveSQL(cfg.sqlFiles)
+	if err != nil {
+		return result, err
+	}
 	opts, err := file.options(ctx, db, cfg)
 	if err != nil {
 		return result, err
@@ -81,7 +88,7 @@ func (s *session) apply(ctx context.Context, file PlanFile, cfg applyConfig) (Re
 			}
 		}
 	}
-	if err := cfg.report(ctx, ProgressCheck, scripts.Script{}, func(ctx context.Context) error { return s.verify(ctx, file) }); err != nil {
+	if err := cfg.report(ctx, ProgressCheck, scripts.Script{}, func(ctx context.Context) error { return s.verify(ctx, &file) }); err != nil {
 		return result, err
 	}
 	if err := s.absorb(ctx); err != nil {

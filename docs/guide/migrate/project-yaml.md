@@ -22,7 +22,7 @@ mappings:
   - match: 'descriptors/**/*.xml'
     kind: sql
     transform: >-
-      {"sql": read(xmlpath(file.content, "/migration/@script")),
+      {"sqlRef": xmlpath(file.content, "/migration/@script"),
        "id": xmlpath(file.content, "/migration/@id").trim().lower(),
        "phase": "post"}
 ignore:
@@ -74,11 +74,16 @@ Hidden files and directories are skipped during discovery. A file can match at m
 
 ## Transform result
 
-Return a map with exactly one content field, `sql` or `hcl`. Its kind must agree with any explicit or inferred kind.
+Version 6 SQL Server execution plans store each script once in `bundle.scripts`. The planning preview shows the dependency queries and results. The saved file records the order and selection, fingerprints of the reads and answers, and changed results by query key. Use `sqlglot migrate review plan.json` to inspect those decisions offline. Apply rebuilds the analysis from verified SQL and checks the decisions and fingerprints under the migration lock before writing.
+
+Return a map with exactly one content field, `sqlRef`, `sql` or `hcl`. Its kind must agree with any explicit or inferred kind.
+
+SQL Server plans store a project-relative path and SHA-256 for direct SQL files and `sqlRef` companions. Apply reads every referenced file and verifies its exact bytes before executing any script. Run `sqlglot migrate apply plan.json --target dev` from the project or pass `--sql-root ./checkout` with a saved plan. A missing or changed file requires restoring the reviewed bytes or planning again. Generated SQL and rendered templates stay inline.
 
 | Key | Type | Rule |
 | --- | --- | --- |
 | `sql` | String | SQL text to plan. |
+| `sqlRef` | String | Path to a SQL body relative to the descriptor directory. The project ignore rules apply. |
 | `hcl` | String | HCL declaration to plan. |
 | `id` | String | Optional stable source ID. For HCL it must be a project-relative `.hcl` path. For SQL it is the ledger ID and the name other scripts use in `dependsOn`. |
 | `name` | String | Optional SQL display name. Defaults to the ID and determines the order of ready scripts within a phase. |

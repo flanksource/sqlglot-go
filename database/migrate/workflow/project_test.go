@@ -167,6 +167,7 @@ ignore: ['migrations/archive/**']
 				ProjectSource: ProjectSource{Path: dir + "/data.xml", Kind: SQLContent, ID: "2c6fb790-39c6-4dff-853d-427f5b53fb23",
 					Name: "Readable Script", Phase: example.phase, Labels: example.labels},
 				BundlePath: dir + "/data.sql", Content: body,
+				SQLRef: &scripts.SQLRef{Path: dir + "/SQLData.xml", SHA256: scripts.SourceHash(body)},
 				Inputs: []string{dir + "/data.xml", dir + "/SQLData.xml"},
 			}}))
 		}
@@ -188,6 +189,7 @@ ignore: ['scripts/ignored']
 		Expect(err).NotTo(HaveOccurred())
 		Expect(project.Files()).To(Equal([]ProjectFile{{
 			ProjectSource: ProjectSource{Path: "override.hcl", ID: "override.sql", Kind: SQLContent},
+			SQLRef:        &scripts.SQLRef{Path: "override.hcl", SHA256: scripts.SourceHash("SELECT 1")},
 			BundlePath:    "override.sql", Content: "SELECT 1", Inputs: []string{"override.hcl"},
 		}}))
 	})

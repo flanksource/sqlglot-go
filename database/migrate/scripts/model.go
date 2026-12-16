@@ -34,13 +34,19 @@ type Dependency struct {
 	Name string `json:"name"`
 }
 
+type SQLRef struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
 type Script struct {
 	ID   string `json:"id"`
 	Path string `json:"path"`
 	Name string `json:"name"`
 	// Labels are the project labels of the source, carried into the plan file.
 	Labels               map[string][]string `json:"labels,omitempty"`
-	SQL                  string              `json:"sql"`
+	SQL                  string              `json:"sql,omitempty"`
+	SQLRef               *SQLRef             `json:"sqlRef,omitempty"`
 	NoStatements         bool                `json:"noStatements,omitempty"`
 	Phase                Phase               `json:"phase"`
 	HeaderPhase          Phase               `json:"-"`
@@ -127,6 +133,7 @@ func (a ReadAnswer) String() string {
 // and now. A read with no recorded answer is not run.
 type PlannedRead struct {
 	Read
+	QueryKey string      `json:"queryKey,omitempty"`
 	Recorded *ReadAnswer `json:"recorded,omitempty"`
 	Answer   *ReadAnswer `json:"answer,omitempty"`
 	Changed  bool        `json:"changed,omitempty"`

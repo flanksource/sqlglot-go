@@ -213,6 +213,11 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if err != nil {
 		return PlanResult{}, err
 	}
+	if preview.ScriptPlan != nil {
+		result, err := reviewScriptPlan(data, preview.ScriptPlan, preview.Warnings, opts.Dialect, opts.Schema)
+		result.Sources = sources
+		return result, err
+	}
 	return Review(data, opts.Dialect, opts.Schema)
 }
 

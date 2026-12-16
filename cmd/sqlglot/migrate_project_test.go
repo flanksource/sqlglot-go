@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"io/fs"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,25 @@ table "items" {
 `
 
 var _ = Describe("migration project discovery", func() {
+	It("resolves HTTP apply references only from mapped SQL in the server project", func() {
+		dir := GinkgoT().TempDir()
+		for name, content := range map[string]string{
+			".sqlglot-go.yaml": "version: 1\nmappings: [{match: 'setup.sql'}]\n",
+			"setup.sql":        "SELECT 1",
+			"other.sql":        "SELECT 2",
+		} {
+			Expect(os.WriteFile(filepath.Join(dir, name), []byte(content), 0600)).To(Succeed())
+		}
+		ctx := context.WithValue(context.Background(), projectDirectoryKey{}, dir)
+		req := httptest.NewRequestWithContext(ctx, "POST", "/", nil)
+		opts := MigrationOptions{ArtifactContent: []byte(`{"kind":"sqlglot-go/script-plan","version":4,"bundle":{"scripts":[{"sqlRef":{"path":"setup.sql"}}]}}`)}
+		Expect(loadHTTPMigrationProject(&opts, pathIsApplyPlanFile, req)).To(Succeed())
+		Expect(opts.sqlFiles).NotTo(BeNil())
+		Expect(fs.ReadFile(opts.sqlFiles, "setup.sql")).To(Equal([]byte("SELECT 1")))
+		_, err := fs.ReadFile(opts.sqlFiles, "other.sql")
+		Expect(err).To(MatchError(fs.ErrNotExist))
+	})
+
 	DescribeTable("uses the CSV root relative to the project config from a subdirectory", func(role pathRole, input MigrationOptions) {
 		dir := GinkgoT().TempDir()
 		Expect(os.Mkdir(filepath.Join(dir, ".git"), 0700)).To(Succeed())
