@@ -134,7 +134,7 @@ func (p PlanFile) Verify() error {
 	}
 	hash, err := p.digest()
 	if err != nil {
-		return err
+		return fmt.Errorf("plan file integrity check failed: %w", err)
 	}
 	if p.Hash == "" || hash != p.Hash {
 		return fmt.Errorf("plan file integrity check failed: hash %q does not match its content", p.Hash)

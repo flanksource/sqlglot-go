@@ -76,7 +76,7 @@ func (p PlanFile) readHash(item scripts.Pending) string {
 	if len(item.Reads) == 0 {
 		return ""
 	}
-	fields := make([]string, 0, 3*len(item.Reads))
+	fields := make([]string, 0, len(item.Reads))
 	for _, read := range item.Reads {
 		fields = append(fields, read.SQL)
 		for _, answer := range []*scripts.ReadAnswer{read.Recorded, read.Answer} {

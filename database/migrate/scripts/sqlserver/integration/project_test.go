@@ -55,6 +55,8 @@ table "vendor_fixture" {
 `)},
 	})
 	Expect(err).NotTo(HaveOccurred())
+	files, err := project.SQLFiles()
+	Expect(err).NotTo(HaveOccurred())
 	db := sqlservertest.OpenDisposable(ctx)
 	const label = "O'Neill"
 	plan := func(stage string) workflow.PlanResult {
@@ -65,14 +67,14 @@ table "vendor_fixture" {
 	}
 	postBeforePre := plan("finalize-release")
 	Expect(postBeforePre.ScriptPlan.Actions[0].Blocked).To(ContainElement("pending prerequisite outside stage finalize-release: scripts/prepare.sql"))
-	_, err = backend.Apply(ctx, db, *postBeforePre.ScriptPlan)
+	_, err = backend.Apply(ctx, db, *postBeforePre.ScriptPlan, backend.WithSQLFiles(files))
 	Expect(err).To(MatchError(ContainSubstring("pending prerequisite outside stage")))
 
 	before := plan("prepare-release")
 	Expect(before.ScriptPlan.Selected()).To(Equal([]string{"scripts/prepare.sql"}))
 	Expect(before.ScriptPlan.Target.Scope).To(Equal("fixture-deployment"))
 	Expect(before.ScriptPlan.Bundle.Schema).NotTo(BeNil())
-	_, err = backend.Apply(ctx, db, *before.ScriptPlan)
+	_, err = backend.Apply(ctx, db, *before.ScriptPlan, backend.WithSQLFiles(files))
 	Expect(err).NotTo(HaveOccurred())
 	var count int
 	Expect(db.QueryRowContext(ctx, "SELECT count(*) FROM dbo.tenant_fixture").Scan(&count)).To(Succeed())
@@ -86,7 +88,7 @@ table "vendor_fixture" {
 	after := plan("finalize-release")
 	Expect(after.ScriptPlan.Selected()).To(Equal([]string{"scripts/finalize.sql"}))
 	Expect(after.ScriptPlan.Bundle.Schema).To(BeNil())
-	_, err = backend.Apply(ctx, db, *after.ScriptPlan)
+	_, err = backend.Apply(ctx, db, *after.ScriptPlan, backend.WithSQLFiles(files))
 	Expect(err).NotTo(HaveOccurred())
 	var id int
 	Expect(db.QueryRowContext(ctx, "SELECT id FROM dbo.tenant_fixture").Scan(&id)).To(Succeed())
@@ -140,7 +142,9 @@ mappings:
 	Expect(result.ScriptPlan.Selected()).To(Equal([]string{"scripts/create.sql"}))
 	Expect(result.ScriptPlan.Actions[0].Script.Path).To(Equal(source))
 	Expect(result.ScriptPlan.Actions[0].Blocked).To(BeEmpty())
-	applied, err := backend.Apply(ctx, db, *result.ScriptPlan)
+	files, err := project.SQLFiles()
+	Expect(err).NotTo(HaveOccurred())
+	applied, err := backend.Apply(ctx, db, *result.ScriptPlan, backend.WithSQLFiles(files))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(applied.Applied).To(Equal([]string{"scripts/create.sql"}))
 })

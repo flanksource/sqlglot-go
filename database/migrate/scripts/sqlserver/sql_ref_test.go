@@ -37,6 +37,7 @@ var _ = Describe("SQL file references", func() {
 	})
 	It("refuses an edited action even when its script ID is unchanged", func() {
 		plan.Actions[0].Script.Name = "other"
+		Expect(plan.Verify()).To(MatchError(And(ContainSubstring("integrity check failed"), ContainSubstring("differs from its bundle"))))
 		_, err := json.Marshal(plan)
 		Expect(err).To(MatchError(ContainSubstring("differs from its bundle")))
 	})
