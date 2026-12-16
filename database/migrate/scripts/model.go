@@ -165,9 +165,12 @@ type Pending struct {
 	// Reads are the queries answering what the script reads; one whose answer
 	// changed since its last run selects it. UntrackedReads are the tables it
 	// reads in no query of its own, or through a routine: they never select it.
-	Reads          []PlannedRead     `json:"reads,omitempty"`
-	UntrackedReads []ObjectName      `json:"untrackedReads,omitempty"`
-	AfterApply     []AfterApplyInput `json:"afterApply,omitempty"`
+	Reads          []PlannedRead `json:"reads,omitempty"`
+	UntrackedReads []ObjectName  `json:"untrackedReads,omitempty"`
+	// Writes are the objects the script changes: its own writes, the routines
+	// it defines, and what the routines its calls reach write.
+	Writes     []ObjectName      `json:"writes,omitempty"`
+	AfterApply []AfterApplyInput `json:"afterApply,omitempty"`
 	// SelfWritten lists the input keys whose observed objects the script's
 	// own writes reach: apply observes exactly these again after the script
 	// runs, since a script must not change its own inputs.

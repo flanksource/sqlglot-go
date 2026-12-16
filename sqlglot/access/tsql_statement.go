@@ -43,6 +43,7 @@ func (b *tsqlBody) runStatements(start, end int) []tsqlStatement {
 		if read.err == nil {
 			b.f.file.Routines = append(b.f.file.Routines, read.defined.Routines...)
 			b.f.file.Diagnostics = append(b.f.file.Diagnostics, read.defined.Diagnostics...)
+			b.assign(read.read.assigned)
 		}
 		out = append(out, read)
 		k += m + 1
@@ -78,6 +79,7 @@ func (b *tsqlBody) statementAccess(start, end int) tsqlStatement {
 		ctx := statementContext{
 			StatementOptions: StatementOptions{Dialect: "tsql", DefaultSchema: tsqlDefaultSchema, Line: out.line},
 			dynamic:          func(sql string) ([]Node, error) { return dynamic.readDynamic(sql, out.line), nil },
+			variable:         b.variable,
 		}
 		out.read, out.err = readStatement(text, ctx)
 		out.defined = dynamic.file

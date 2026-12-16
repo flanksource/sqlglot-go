@@ -169,6 +169,41 @@ END;`
 		Entry("sp_executesql of a variable", "EXEC sp_executesql @sql"),
 	)
 
+	DescribeTable("reads the dynamic SQL a variable holds when each assignment is literals around quoted values",
+		func(body string, want []string) {
+			file := readTSQL(body)
+			Expect(file.Diagnostics).To(BeEmpty())
+			Expect(targets(file.Script.Body)).To(Equal(want))
+		},
+		Entry("a SELECT assignment run by sp_executesql in a cursor loop",
+			"DECLARE @g varchar(40), @sql nvarchar(max)\nWHILE @@FETCH_STATUS = 0\nBEGIN\n  SELECT @sql = '\n    INSERT INTO AsPolicyField VALUES (''' + @g + ''',''Option'',NULL);\n  '\n  execute sp_executesql @sql;\nEND",
+			[]string{"write dbo.AsPolicyField"}),
+		Entry("SET assignments in both branches, run by EXEC",
+			"DECLARE @sql nvarchar(max)\nIF @@ROWCOUNT = 0\n  SET @sql = N'DELETE FROM dbo.A'\nELSE\n  SET @sql = N'DELETE FROM dbo.B'\nEXEC (@sql)",
+			[]string{"write dbo.A", "write dbo.B"}),
+	)
+
+	DescribeTable("reports the dynamic SQL a variable holds when an assignment does not fold",
+		func(body string) {
+			file := readTSQL(body)
+			Expect(targets(file.Script.Body)).To(BeEmpty())
+			Expect(file.Diagnostics).To(ConsistOf(HaveField("Message", "unsupported SQL statement: dynamic SQL")))
+		},
+		Entry("a value spliced in as a name", "DECLARE @sql nvarchar(max), @t sysname\nSET @sql = 'DELETE FROM ' + @t\nEXEC (@sql)"),
+		Entry("no assignment before the EXEC", "DECLARE @sql nvarchar(max)\nEXEC (@sql)"),
+		Entry("one assignment of two appends to itself", "DECLARE @sql nvarchar(max)\nSET @sql = N'DELETE FROM dbo.A'\nSET @sql = @sql + N'; DELETE FROM dbo.B'\nEXEC (@sql)"),
+	)
+
+	It("defines functions whose body follows the RETURNS clause without AS", func() {
+		file := readTSQL("SET ANSI_NULLS ON\nGO\nCREATE OR ALTER   FUNCTION [dbo].[PMT]\n\t(@Rate FLOAT\n\t,@Type INT)\nRETURNS FLOAT\n    BEGIN\n\tDECLARE @Result AS FLOAT = 0;\n\tSELECT @Result = Rate FROM dbo.Rates\n\tRETURN -@Result\n    END;\nGO\nCREATE FUNCTION dbo.Report (@d date)\nRETURNS @A TABLE (a varchar(40), b decimal(18,2) default 0)\nBegin\n  INSERT INTO @A (a) SELECT Name as a FROM dbo.Plans\n  RETURN\nEND")
+
+		Expect(file.Diagnostics).To(BeEmpty())
+		Expect(routineViews(file)).To(Equal([]routineView{
+			{Name: "dbo.PMT", Line: 3, Params: []string{"@Rate", "@Type"}, Edges: []edge{{Kind: read, To: "dbo.Rates", Line: 9, Guards: []string{}}}},
+			{Name: "dbo.Report", Line: 13, Params: []string{"@d"}, Edges: []edge{{Kind: read, To: "dbo.Plans", Line: 16, Guards: []string{}}}},
+		}))
+	})
+
 	It("reads a routine an EXEC literal defines as a routine of the file", func() {
 		file := readTSQL("EXEC('CREATE OR ALTER FUNCTION dbo.Country() RETURNS varchar(2) AS\nBEGIN\n  RETURN (SELECT TOP 1 Code FROM dbo.AsEnv WHERE EnvKey = ''current'')\nEND')")
 

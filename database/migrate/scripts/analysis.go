@@ -40,7 +40,7 @@ type AnalysisOptions struct {
 
 // AnalysisVersion versions every cached analysis. Bump it whenever the
 // analyser, the batch splitter or canonicalisation changes what it produces.
-const AnalysisVersion = "8"
+const AnalysisVersion = "9"
 
 // CachedAnalysis is what a backend stores for one body: its analysis, the
 // canonical text of a module definition, and the batch error of a script body

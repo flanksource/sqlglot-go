@@ -45,6 +45,18 @@ var _ = Describe("Effect propagation in one bundle plan", func() {
 		Expect(plan.Scripts[index("s")].AfterApply).To(Equal([]scripts.AfterApplyInput{{Key: "result:dbo.country", Writers: []string{"w"}}}))
 	})
 
+	It("writes what a script writes itself, the routines it defines and what its calls reach write", func() {
+		opts.Modules[country] = scripts.Effects{Reads: []scripts.ObjectName{asEnv}, Writes: []scripts.ObjectName{unrelated}}
+
+		plan := Must(scripts.Build(opts))
+
+		writes := map[string][]scripts.ObjectName{}
+		for _, item := range plan.Scripts {
+			writes[item.Script.ID] = item.Writes
+		}
+		Expect(writes).To(Equal(map[string][]scripts.ObjectName{"w": {asEnv}, "s": {report, unrelated}, "s2": nil, "u": nil}))
+	})
+
 	It("selects no post script for what the schema step changes", func() {
 		opts.SchemaWrites = []scripts.ObjectName{unrelated, asEnv}
 
