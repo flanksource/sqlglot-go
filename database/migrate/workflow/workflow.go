@@ -102,9 +102,20 @@ type PlanResult struct {
 	Original   json.RawMessage      `json:"-"`
 }
 
+// The review API exposes full actions while Artifact holds the compact file.
+func (p PlanResult) MarshalJSON() ([]byte, error) {
+	type result PlanResult
+	type expanded scriptplan.PlanFile
+	return json.Marshal(struct {
+		result
+		ScriptPlan *expanded `json:"scriptPlan,omitempty"`
+	}{result(p), (*expanded)(p.ScriptPlan)})
+}
+
 // ApplyOptions applies an artifact as reviewed: its own hash guards its
 // integrity, and Acks acknowledge its destructive changes.
 type ApplyOptions struct {
+	SQLFiles    fs.FS
 	Dialect     string
 	Schema      string
 	Artifact    json.RawMessage

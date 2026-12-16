@@ -214,7 +214,7 @@ func (s *session) transaction(ctx context.Context, item scripts.Pending, planHas
 		return err
 	}
 	if err = s.runTransactional(ctx, tx, item.Script, completion); err != nil {
-		return err
+		return &transactionalBatchError{err}
 	}
 	if err = check.afterRun(ctx, s.opts, tx, item); err != nil {
 		return err

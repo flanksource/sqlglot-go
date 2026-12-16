@@ -3,6 +3,8 @@ package workflow
 import (
 	"encoding/json"
 
+	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
+	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 	. "github.com/onsi/ginkgo/v2"
@@ -10,6 +12,18 @@ import (
 )
 
 var _ = Describe("a plan result", func() {
+	It("keeps review actions expanded while the saved artifact uses script IDs", func() {
+		script := scripts.Script{ID: "setup", Name: "Setup", Phase: scripts.Pre}
+		file := backend.PlanFile{Version: backend.PlanFileVersion, Bundle: backend.PlanBundle{Scripts: []scripts.Script{script}},
+			Actions: []scripts.Pending{{Script: script}}}
+		artifact, err := json.Marshal(file)
+		Expect(err).NotTo(HaveOccurred())
+		data, err := json.Marshal(PlanResult{ScriptPlan: &file, Artifact: artifact})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(ContainSubstring(`"script":{"id":"setup"`))
+		Expect(string(artifact)).To(ContainSubstring(`"script":"setup"`))
+	})
+
 	accounts := migrate.Name{Schema: "dbo", Name: "accounts"}
 	table := func(refType string) migrate.Table {
 		return migrate.Table{

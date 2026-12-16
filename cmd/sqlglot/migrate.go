@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,6 +42,7 @@ func (o TargetOptions) open(ctx context.Context, readOnly bool) (dbtarget.Connec
 
 type MigrationOptions struct {
 	TargetOptions
+	SQLRoot         string            `json:"-" flag:"sql-root" help:"Project directory for SQL references when applying a saved plan (defaults to the discovered project, CLI only)"`
 	Target          string            `json:"target,omitempty" flag:"target" help:"Target alias defined in .sqlglot-go.yaml"`
 	Bundle          string            `json:"bundle,omitempty" flag:"bundle" help:"Directory containing HCL and SQL files (CLI only)"`
 	CSVRoot         string            `json:"csv-root,omitempty" flag:"csv-root" help:"Directory containing CSV migration sources (CLI only)"`
@@ -64,6 +66,7 @@ type MigrationOptions struct {
 	Source          workflow.Source   `json:"source" flag:"-"`
 	ArtifactContent json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
 	project         *workflow.Project
+	sqlFiles        fs.FS
 	csvProjectDir   string
 	autoApprove     bool
 	progress        func(string)
@@ -236,7 +239,7 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 		if err := validateStage(opts, role); err != nil {
 			return opts, entity.NewStatusError(http.StatusBadRequest, "invalid_input", err.Error())
 		}
-		if opts.Bundle != "" || opts.CSVRoot != "" || opts.Desired != "" || len(opts.Paths) > 0 || opts.Output != "" || opts.ConnectionsDir != "" {
+		if opts.SQLRoot != "" || opts.Bundle != "" || opts.CSVRoot != "" || opts.Desired != "" || len(opts.Paths) > 0 || opts.Output != "" || opts.ConnectionsDir != "" {
 			return opts, entity.NewStatusError(http.StatusBadRequest, "invalid_input", "HTTP requests require uploaded content, not server paths")
 		}
 		if opts.DSN != "" && opts.Target != "" {
@@ -275,6 +278,9 @@ func migrationInput(ctx context.Context, opts MigrationOptions, role pathRole) (
 			return opts, err
 		}
 		opts.ArtifactContent = data
+	}
+	if opts.SQLRoot != "" && role != pathIsApplyPlanFile {
+		return opts, fmt.Errorf("--sql-root requires a saved SQL plan to apply")
 	}
 	if err := loadCLIMigrationProject(&opts, role); err != nil || opts.project != nil {
 		return opts, err
@@ -373,8 +379,18 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workfl
 			if resolve == nil {
 				resolve = connectionResolver(opts.ConnectionsDir)
 			}
+			sqlFiles := opts.sqlFiles
+			if mode == "apply" && opts.SQLRoot != "" {
+				root, err := os.OpenRoot(opts.SQLRoot)
+				if err != nil {
+					return workflow.RunResult{}, err
+				}
+				defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
+				sqlFiles = root.FS()
+			}
 			return workflow.Execute(ctx, workflow.RunOptions{
-				Mode: mode, Target: dbtarget.OpenOptions{DSN: opts.DSN, Driver: opts.Driver, Schema: opts.Schema, ResolveConnection: resolve},
+				SQLFiles: sqlFiles,
+				Mode:     mode, Target: dbtarget.OpenOptions{DSN: opts.DSN, Driver: opts.Driver, Schema: opts.Schema, ResolveConnection: resolve},
 				Plan: plan, Acks: opts.Acks, ArtifactContent: opts.ArtifactContent, LockTimeout: opts.LockTimeout, AutoApprove: opts.autoApprove, Progress: opts.progress,
 			}, record, t)
 		})

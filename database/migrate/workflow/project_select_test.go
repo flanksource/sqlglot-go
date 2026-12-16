@@ -248,7 +248,7 @@ mappings:
 
 	It("serialises a label-less script exactly as before labels existed, so its plan hash is unchanged", func() {
 		project, err := LoadProject(fstest.MapFS{
-			ProjectConfigName: {Data: []byte("version: 1\nmappings:\n  - match: 'sql/*.sql'\n")},
+			ProjectConfigName: {Data: []byte("version: 1\nmappings:\n  - match: 'sql/*.sql'\n    transform: '{\"sql\": file.content}'\n")},
 			"sql/a.sql":       {Data: []byte("SELECT 1")},
 		})
 		Expect(err).NotTo(HaveOccurred())

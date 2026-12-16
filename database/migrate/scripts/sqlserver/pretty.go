@@ -130,7 +130,11 @@ func (p PlanFile) prettyAction(out api.Text, item scripts.Pending, totals *planT
 	}
 	for _, read := range item.Reads {
 		if read.Changed {
-			out = out.NewLine().Append("      ~ reads ", "text-yellow-600").Append(strings.Join(strings.Fields(read.SQL), " ")).
+			query := strings.Join(strings.Fields(read.SQL), " ")
+			if read.QueryKey != "" {
+				query = "query " + read.QueryKey
+			}
+			out = out.NewLine().Append("      ~ reads ", "text-yellow-600").Append(query).
 				Append("  "+read.Change(), "text-yellow-600")
 		}
 	}

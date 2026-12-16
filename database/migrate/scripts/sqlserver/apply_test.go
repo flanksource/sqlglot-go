@@ -10,6 +10,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"testing/fstest"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
@@ -312,7 +313,9 @@ var _ = Describe("Plan file apply", func() {
 		// ran is the state r records once it ran and its read answered.
 		ran := func(answer func()) scripts.State {
 			opts.Functions = nil
-			opts.Scripts = []scripts.Script{{ID: "r", SQL: "IF NOT EXISTS (SELECT 1 FROM dbo.AsCode WHERE CodeName='A')\nINSERT dbo.AsCode VALUES ('A')", Phase: scripts.Post}}
+			const body = "IF NOT EXISTS (SELECT 1 FROM dbo.AsCode WHERE CodeName='A')\nINSERT dbo.AsCode VALUES ('A')"
+			ref := &scripts.SQLRef{Path: "scripts/check.sql", SHA256: scripts.SourceHash(body)}
+			opts.Scripts = []scripts.Script{{ID: "r", SQL: body, SQLRef: ref, Phase: scripts.Post}}
 			file := plan(nil, none)
 			Expect(file.Actions[0].Reads).To(Equal([]scripts.PlannedRead{{Read: scripts.Read{SQL: condition, Objects: []scripts.ObjectName{scripts.NewObjectName("dbo", "AsCode")}}}}))
 			var recorded []scripts.State
@@ -324,9 +327,15 @@ var _ = Describe("Plan file apply", func() {
 			answer()
 			mock.ExpectExec("MERGE dbo.sqlglot_migrations").WithArgs(opts.Scope, "r", sqlmock.AnyArg(), recordedState{&recorded}).WillReturnResult(sqlmock.NewResult(0, 1))
 			expectRelease(mock)
-			result, err := Apply(GinkgoT().Context(), db, file)
+			encoded, err := json.Marshal(file)
+			Expect(err).NotTo(HaveOccurred())
+			var saved PlanFile
+			Expect(json.Unmarshal(encoded, &saved)).To(Succeed())
+			result, err := Apply(GinkgoT().Context(), db, saved, WithSQLFiles(fstest.MapFS{ref.Path: {Data: []byte(body)}}))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Outcome).To(Equal("applied"))
+			Expect(recorded[0].SourceHash).To(Equal(ref.SHA256))
+			Expect(recorded[0].PolicyHash).NotTo(BeEmpty())
 			connect()
 			return recorded[0]
 		}
@@ -347,6 +356,24 @@ var _ = Describe("Plan file apply", func() {
 			Entry("another answer", "", int64(1), []string{"read-changed"}, func() *scripts.ReadAnswer { return &scripts.ReadAnswer{Value: new("1")} }, `~ reads `+condition+`  "0" → "1"`),
 			Entry("an error", "sqlglot_error", "Invalid object name 'dbo.AsCode'.", nil, func() *scripts.ReadAnswer { return &scripts.ReadAnswer{Error: "Invalid object name 'dbo.AsCode'."} }, "1 unchanged"),
 		)
+
+		It("rejects changed answers after saving even when the script remains selected", func(ctx SpecContext) {
+			ledger := map[string]scripts.State{"r": ran(func() { answered("", int64(0)) })}
+			file := plan(ledger, func() { answered("", int64(1)) })
+			data, err := json.Marshal(file)
+			Expect(err).NotTo(HaveOccurred())
+			var saved PlanFile
+			Expect(json.Unmarshal(data, &saved)).To(Succeed())
+			expectLock(mock)
+			expectIdentity(mock)
+			expectLedger(mock, opts.Scope, ledger)
+			answered("", int64(2))
+			expectRelease(mock)
+			source := opts.Scripts[0]
+			result, err := Apply(ctx, db, saved, WithSQLFiles(fstest.MapFS{source.SQLRef.Path: {Data: []byte(source.SQL)}}))
+			Expect(err).To(MatchError(ContainSubstring("reads changed")))
+			Expect(result.Outcome).To(Equal("stale"))
+		})
 
 		It("fail the plan when the batch answering them stops early", func(ctx SpecContext) {
 			ledger := map[string]scripts.State{"r": ran(func() { answered("", int64(0)) })}
@@ -426,6 +453,7 @@ var _ = Describe("Plan file apply", func() {
 		opts.Scripts = opts.Scripts[1:2]
 		file := planned(nil, "ZW")
 		file.Bundle.Scripts[0].SQL = "SELECT dbo.country() AS edited"
+		file.Actions[0].Script = file.Bundle.Scripts[0]
 		file, err := file.seal()
 		Expect(err).NotTo(HaveOccurred())
 		expectLock(mock)
@@ -582,6 +610,48 @@ var _ = Describe("Plan file apply", func() {
 			Expect(result.Applied).To(Equal([]string{"b"}))
 		})
 
+		It("stops a strict deployment before independent scripts", func(ctx SpecContext) {
+			file := start(scripts.Script{ID: "a", Phase: scripts.Pre, SQL: insert("a")}, scripts.Script{ID: "b", Phase: scripts.Pre, SQL: insert("b")})
+			expectFailure("a", insert("a"))
+			expectSessionCheck(mock)
+			expectRelease(mock)
+			result, err := Apply(ctx, db, file, WithDeploymentPolicy(true))
+			Expect(err).To(MatchError(failedWith("a").Error))
+			Expect(result.Applied).To(BeEmpty())
+			Expect(result.Failed).To(Equal([]ScriptFailure{failedWith("a")}))
+		})
+		It("reports a rolled-back deployment constraint violation as a warning and reaches the deploy barrier and post scripts", func(ctx SpecContext) {
+			file := start(scripts.Script{ID: "a", Phase: scripts.Pre, SQL: insert("a")},
+				scripts.Script{ID: "b", Phase: scripts.Post, SQL: insert("b"), DependsOn: []string{"a"}},
+				scripts.Script{ID: "c", Phase: scripts.Post, SQL: insert("c")})
+			duplicate := mssql.Error{Number: 547, Message: "constraint failure"}
+			expectBegin(mock, scriptRun{scope: opts.Scope, id: "a"})
+			mock.ExpectExec(completionOf(insert("a"), "a")).WillReturnError(duplicate)
+			mock.ExpectRollback()
+			mock.ExpectExec(recordedOutcome("a", "failed")).WillReturnResult(sqlmock.NewResult(0, 1))
+			expectSessionCheck(mock)
+			expectTransaction(mock, scriptRun{scope: opts.Scope, id: "c", body: insert("c")})
+			expectRelease(mock)
+
+			var barrier bool
+			var warning error
+			result, err := Apply(ctx, db, file, WithDeploymentPolicy(false), WithBarrier(func(context.Context, Connection) error {
+				barrier = true
+				return nil
+			}), WithProgress(func(p Progress) {
+				if p.Script == "a" && p.Done {
+					Expect(p.Err).NotTo(HaveOccurred())
+					warning = p.Warning
+				}
+			}))
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(barrier).To(BeTrue())
+			Expect(warning).To(MatchError(ContainSubstring("constraint failure")))
+			Expect(result).To(Equal(Result{Outcome: "applied-with-warnings", Applied: []string{"c"},
+				Warnings: []ScriptFailure{{Script: "a", Outcome: "failed", Error: "script a batch 1: " + duplicate.Error()}},
+				Skipped:  []SkippedScript{{Script: "b", Dependency: "a"}}}))
+		})
 		It("reports a rolled-back primary key violation as a warning and reaches the deploy barrier and post scripts", func(ctx SpecContext) {
 			file := start(scripts.Script{ID: "a", Phase: scripts.Pre, SQL: insert("a")},
 				scripts.Script{ID: "b", Phase: scripts.Post, SQL: insert("b"), DependsOn: []string{"a"}},

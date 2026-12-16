@@ -11,6 +11,12 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 )
 
+// Only a batch failure inside a managed transaction can be downgraded.
+// Failed rollbacks are promoted to commit-unknown by session.transaction.
+type transactionalBatchError struct{ error }
+
+func (e *transactionalBatchError) Unwrap() error { return e.error }
+
 // ScriptFailure is a script whose run failed: Outcome is failed when it was
 // rolled back, partial when a nontransactional script's writes may remain, and
 // commit-unknown when its own transaction control leaves that open. A partial
@@ -90,6 +96,13 @@ func (r *applyRun) failed(ctx context.Context, result *Result, id string, err er
 		return false, errors.Join(err, fmt.Errorf("the session did not survive script %s: %w", r.file.action(id).Script.SourceName(), sessionErr))
 	}
 	r.markUnmet(id)
+	if strict := r.cfg.deploymentStrict; strict != nil {
+		var batch *transactionalBatchError
+		if *strict || outcome != "failed" || !errors.As(err, &batch) {
+			return false, err
+		}
+		return true, nil
+	}
 	if outcome == "failed" && r.cfg.primaryKeyWarnings && isPrimaryKeyViolation(err) {
 		return true, nil
 	}

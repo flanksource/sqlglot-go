@@ -26,7 +26,7 @@ var _ = Describe("Plan file versions", func() {
 	}
 
 	It("writes the current version", func() {
-		Expect(PlanFileVersion).To(Equal(3))
+		Expect(PlanFileVersion).To(Equal(6))
 	})
 
 	It("reads a sealed version 2 file that has no schema step", func() {
@@ -59,7 +59,7 @@ var _ = Describe("Plan file versions", func() {
 		Expect(sealed(version).Verify()).To(MatchError(ContainSubstring(message)))
 	},
 		Entry("version 1", 1, "re-run sqlglot migrate plan"),
-		Entry("a future version", 4, "not a version 2 or 3"),
+		Entry("a future version", 7, "not a version 2, 3, 4, 5 or 6"),
 	)
 
 	It("refuses a plan file with a field it does not know", func() {

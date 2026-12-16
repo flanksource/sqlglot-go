@@ -88,7 +88,7 @@ func Apply(ctx context.Context, db *sql.DB, opts ApplyOptions) (any, error) {
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("script plans require SQL Server")
 		}
-		return scriptplan.Apply(ctx, db, *pf.script, scriptplan.WithAcknowledgements(opts.Acks))
+		return scriptplan.Apply(ctx, db, *pf.script, scriptplan.WithAcknowledgements(opts.Acks), scriptplan.WithSQLFiles(opts.SQLFiles))
 	case pf.csv != nil:
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("CSV migrations require SQL Server")

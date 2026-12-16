@@ -4,7 +4,7 @@ mappings:
   - match: 'scripts/{PreDeployment_*,PostDeployment_*}/data.xml'
     transform: >-
       {
-        "sql": read(xmlpath(file.content, "/root/entry[@name='SQLDATA']/@file")),
+        "sqlRef": xmlpath(file.content, "/root/entry[@name='SQLDATA']/@file"),
         "id": xmlpath(file.content, "/root/entry[@name='SQLSCRIPTGUID']").trim().lower(),
         "name": xmlpath(file.content, "/root/entry[@name='SCRIPTNAME']").trim(),
         "phase": file.path.startsWith("scripts/PreDeployment_") ? "pre" : "post",

@@ -126,9 +126,9 @@ func explicitMigrationDirectory(opts MigrationOptions) (string, error) {
 func loadCLIMigrationProject(opts *MigrationOptions, role pathRole) error {
 	var project *localMigrationProject
 	var err error
-	var csvPlan bool
+	var csvPlan, sqlRefs bool
 	if role == pathIsApplyPlanFile && len(opts.ArtifactContent) != 0 {
-		csvPlan, err = workflow.IsCSVPlan(opts.ArtifactContent)
+		csvPlan, sqlRefs, err = workflow.PlanSources(opts.ArtifactContent)
 		if err != nil {
 			return err
 		}
@@ -152,7 +152,7 @@ func loadCLIMigrationProject(opts *MigrationOptions, role pathRole) error {
 	}
 	implicit := role == pathsAreSources && explicit == "" && opts.Desired == "" && opts.CSVRoot == "" && len(opts.Paths) == 0
 	mapped := project != nil || implicit
-	if project == nil && (implicit || opts.Target != "" || needsCSVRoot) {
+	if project == nil && (implicit || opts.Target != "" || needsCSVRoot || (sqlRefs && opts.SQLRoot == "")) {
 		cwd, err := os.Getwd()
 		if err != nil {
 			return err
@@ -170,6 +170,9 @@ func loadCLIMigrationProject(opts *MigrationOptions, role pathRole) error {
 	}
 	if project == nil {
 		return nil
+	}
+	if opts.SQLRoot == "" && (sqlRefs || mapped) {
+		opts.SQLRoot = project.dir
 	}
 	return project.configureCLISources(opts, mapped, needsCSVRoot)
 }
@@ -198,7 +201,15 @@ func (project *localMigrationProject) configureCLISources(opts *MigrationOptions
 
 func loadHTTPMigrationProject(opts *MigrationOptions, role pathRole, request *http.Request) error {
 	useMappings := opts.Source.Kind == "project"
-	if !useMappings && opts.Target == "" {
+	var sqlRefs bool
+	if role == pathIsApplyPlanFile && len(opts.ArtifactContent) > 0 {
+		var err error
+		_, sqlRefs, err = workflow.PlanSources(opts.ArtifactContent)
+		if err != nil {
+			return entity.NewStatusError(http.StatusBadRequest, "invalid_input", err.Error())
+		}
+	}
+	if !useMappings && opts.Target == "" && !sqlRefs {
 		return nil
 	}
 	if useMappings && (role != pathsAreSources || len(opts.Source.Files) > 0 || opts.Source.Content != "" || len(opts.ArtifactContent) > 0) {
@@ -209,9 +220,15 @@ func loadHTTPMigrationProject(opts *MigrationOptions, role pathRole, request *ht
 	if err == nil {
 		err = project.resolveAlias(opts)
 	}
-	if err == nil && useMappings {
+	if err == nil && (useMappings || sqlRefs) {
 		if project == nil || len(project.config.Mappings) == 0 {
 			err = fmt.Errorf("no local %s with migration mappings was found", workflow.ProjectConfigName)
+		} else if sqlRefs {
+			var mapped *workflow.Project
+			mapped, err = project.sources()
+			if err == nil {
+				opts.sqlFiles, err = mapped.SQLFiles()
+			}
 		} else {
 			opts.project, err = project.sources()
 			opts.Source = workflow.Source{}

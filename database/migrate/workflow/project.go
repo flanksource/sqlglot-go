@@ -45,6 +45,7 @@ type ProjectSource struct {
 // content the bundle holds (a transform's result, not the file's bytes).
 type ProjectFile struct {
 	ProjectSource
+	SQLRef     *scripts.SQLRef `json:"sqlRef,omitempty"`
 	BundlePath string
 	Content    string
 	Always     bool
@@ -325,10 +326,28 @@ func uncoveredBodies(paths []string, files []ProjectFile) []string {
 func (project *Project) Files() []ProjectFile {
 	files := slices.Clone(project.files)
 	for i := range files {
+		if files[i].SQLRef != nil {
+			ref := *files[i].SQLRef
+			files[i].SQLRef = &ref
+		}
 		files[i].Labels = cloneLabels(files[i].Labels)
 		files[i].Inputs = slices.Clone(files[i].Inputs)
 	}
 	return files
+}
+
+// SQLFiles exposes only the mapped bodies, never arbitrary server paths from
+// an uploaded plan.
+func (project *Project) SQLFiles() (fs.FS, error) {
+	var files []File
+	seen := map[string]bool{}
+	for _, file := range project.files {
+		if ref := file.SQLRef; ref != nil && !seen[ref.Path] {
+			files = append(files, File{Path: ref.Path, Content: file.Content})
+			seen[ref.Path] = true
+		}
+	}
+	return BundleFiles(files)
 }
 
 // Bundle assembles the selected sources into a bundle filesystem, the script
@@ -345,7 +364,7 @@ func (project *Project) Bundle() (fs.FS, map[string]scripts.Source, []ProjectSou
 		sources = append(sources, file.ProjectSource)
 		if file.Kind == SQLContent {
 			sql[file.BundlePath] = scripts.Source{ID: file.ID, Name: cmp.Or(file.Name, file.ID), Path: file.Path,
-				Phase: scripts.Phase(file.Phase), Labels: cloneLabels(file.Labels), Always: file.Always}
+				Phase: scripts.Phase(file.Phase), Labels: cloneLabels(file.Labels), Always: file.Always, SQLRef: file.SQLRef}
 		}
 	}
 	fsys, err := BundleFiles(files)
