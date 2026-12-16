@@ -10,6 +10,29 @@ type tsqlBody struct {
 	firstLine int
 	entries   []tsqlEntry
 	next      int
+	// assigned is the SQL each variable of the batch has been assigned so far,
+	// in text order; unfolded names a variable one assignment of which does
+	// not fold.
+	assigned map[string][]string
+	unfolded map[string]bool
+}
+
+// assign records what a statement read assigns, for the statements after it.
+func (b *tsqlBody) assign(assignments []assignment) {
+	for _, a := range assignments {
+		if !a.folds {
+			b.unfolded[a.name] = true
+			continue
+		}
+		b.assigned[a.name] = append(b.assigned[a.name], a.sql)
+	}
+}
+
+// variable is every SQL the variable name has been assigned so far, all
+// folded.
+func (b *tsqlBody) variable(name string) ([]string, bool) {
+	values := b.assigned[name]
+	return values, len(values) > 0 && !b.unfolded[name]
 }
 
 // tsqlEntry is one statement or control-flow marker of a body, in order.

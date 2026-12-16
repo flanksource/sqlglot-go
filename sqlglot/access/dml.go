@@ -27,19 +27,106 @@ func (r *reader) execute(e *sqlglot.Expression) error {
 	return nil
 }
 
-// dynamicSQL reads the statements sql runs when it is a string literal; any
-// other value is only known when it runs.
+// dynamicSQL reads the statements sql runs when it is a string literal, or a
+// variable every earlier assignment of which folds (all of them, as any may be
+// the one that runs); any other value is only known when it runs.
 func (r *reader) dynamicSQL(sql *sqlglot.Expression) error {
-	literal := sql != nil && (sql.Class == "National" || sql.Class == "Literal" && sql.Args["is_string"] == true)
-	if !literal || r.ctx.dynamic == nil {
-		return &UnsupportedSQLError{Class: "dynamic SQL"}
+	unsupported := &UnsupportedSQLError{Class: "dynamic SQL"}
+	if r.ctx.dynamic == nil || sql == nil {
+		return unsupported
 	}
-	nodes, err := r.ctx.dynamic(sql.Name())
-	if err != nil {
-		return err
+	var texts []string
+	switch {
+	case isStringLiteral(sql):
+		texts = []string{sql.Name()}
+	case sql.Class == "Parameter" && r.ctx.variable != nil:
+		values, ok := r.ctx.variable(variableName(sql))
+		if !ok {
+			return unsupported
+		}
+		texts = values
+	default:
+		return unsupported
 	}
-	r.dynamic = append(r.dynamic, nodes...)
+	for _, text := range texts {
+		nodes, err := r.ctx.dynamic(text)
+		if err != nil {
+			return err
+		}
+		r.dynamic = append(r.dynamic, nodes...)
+	}
 	return nil
+}
+
+// assignment is the SQL one `SET @v = …` or `SELECT @v = …` gives a variable,
+// and whether it folds.
+type assignment struct {
+	name  string
+	sql   string
+	folds bool
+}
+
+// assign records each variable the SET or SELECT e assigns.
+func (r *reader) assign(e *sqlglot.Expression) {
+	for _, item := range children(e) {
+		if item.Class == "SetItem" {
+			item = item.This()
+		}
+		if item == nil || item.Class != "EQ" || item.This() == nil || item.This().Class != "Parameter" {
+			continue
+		}
+		sql, folds := foldSQL(child(item, "expression"))
+		r.assigned = append(r.assigned, assignment{name: variableName(item.This()), sql: sql, folds: folds})
+	}
+}
+
+func variableName(parameter *sqlglot.Expression) string {
+	return strings.ToLower(parameter.This().Name())
+}
+
+func isStringLiteral(e *sqlglot.Expression) bool {
+	return e.Class == "National" || e.Class == "Literal" && e.Args["is_string"] == true
+}
+
+// dynamicValue stands for each value of a folded concatenation that is not a
+// string literal.
+const dynamicValue = "sqlglot_dynamic_value"
+
+// foldSQL is the SQL a concatenation of string literals and other values
+// builds, each other value written as dynamicValue. It folds when every such
+// value lands inside a string literal of that SQL, as a GUID spliced into
+// `VALUES ('…')` does: what the SQL reads and writes is then the same whatever
+// the value is. A value spliced in as a name or a keyword does not fold.
+func foldSQL(e *sqlglot.Expression) (string, bool) {
+	var b strings.Builder
+	var fold func(e *sqlglot.Expression)
+	fold = func(e *sqlglot.Expression) {
+		switch {
+		case e != nil && isStringLiteral(e):
+			b.WriteString(e.Name())
+		case e != nil && (e.Class == "Add" || e.Class == "DPipe"):
+			fold(e.This())
+			fold(child(e, "expression"))
+		case e != nil && e.Class == "Paren":
+			fold(e.This())
+		default:
+			b.WriteString(dynamicValue)
+		}
+	}
+	fold(e)
+	sql := b.String()
+	tokens, err := sqlglot.Tokenize(sql, "tsql")
+	if err != nil {
+		return sql, false
+	}
+	quoted := 0
+	for _, token := range tokens {
+		switch token.Type {
+		case sqlglot.TokSTRING, sqlglot.TokNATIONAL_STRING, sqlglot.TokUNICODE_STRING:
+			quoted += strings.Count(token.Text, dynamicValue)
+		}
+	}
+	return sql, quoted == strings.Count(sql, dynamicValue)
 }
 
 func (r *reader) insert(e *sqlglot.Expression) error {

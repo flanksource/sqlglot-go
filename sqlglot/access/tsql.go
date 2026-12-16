@@ -147,7 +147,7 @@ func (f *fileReader) batches() ([]sourceBatch, error) {
 }
 
 func (f *fileReader) body(text string, firstLine int) *tsqlBody {
-	return &tsqlBody{f: f, text: text, firstLine: firstLine}
+	return &tsqlBody{f: f, text: text, firstLine: firstLine, assigned: map[string][]string{}, unfolded: map[string]bool{}}
 }
 
 // readRoutine reads the routine one comment-blanked batch defines, which
@@ -201,6 +201,9 @@ func (f *fileReader) diagnose(line int, statement, message string) {
 // header, an `EXECUTE AS` option not taken for the AS that ends it. A
 // definition with no header is 0.
 func procedureBodyStart(text string) int {
+	if returns := functionReturns.FindStringIndex(text); returns != nil {
+		return functionBodyStart(text, returns[1])
+	}
 	header := procedureHeader.FindStringIndex(text)
 	if header == nil {
 		return 0
@@ -213,6 +216,48 @@ func procedureBodyStart(text string) int {
 	}
 	return start
 }
+
+// functionBodyStart is where a function's body starts, scanning its RETURNS
+// clause from offset from: after the AS that ends the header, or at the BEGIN
+// or RETURN the body opens with when AS is left out, as T-SQL allows. A word
+// inside parentheses, a string or a bracketed name, and the AS of an `EXECUTE
+// AS` option, end nothing. A function with no such word is 0.
+func functionBodyStart(text string, from int) int {
+	depth := 0
+	for i := from; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == '\'':
+			// An escaped quote ('') closes this string and opens the next.
+			for i++; i < len(text) && text[i] != '\''; i++ {
+			}
+		case c == '[':
+			for i < len(text) && text[i] != ']' {
+				i++
+			}
+		case depth == 0 && (i == 0 || !isWordByte(text[i-1])):
+			switch word := strings.ToUpper(functionBodyWord.FindString(text[i:])); word {
+			case "AS":
+				if !executeAsOpen.MatchString(text[:i]) {
+					return i + len(word)
+				}
+			case "BEGIN", "RETURN":
+				return i
+			}
+		}
+	}
+	return 0
+}
+
+// functionReturns is a CREATE/ALTER FUNCTION header up to its RETURNS;
+// functionBodyWord a word that can end the header after it.
+var (
+	functionReturns  = regexp.MustCompile(`(?is)\A\s*(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?FUNCTION\b.*?\bRETURNS\b`)
+	functionBodyWord = regexp.MustCompile(`(?i)\A(?:AS|BEGIN|RETURN)\b`)
+)
 
 // blankComments replaces every comment outside a string literal with spaces,
 // keeping its newlines, and every UTF-8 non-breaking space outside one with

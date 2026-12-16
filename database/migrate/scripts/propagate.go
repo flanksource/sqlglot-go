@@ -89,7 +89,7 @@ func inputObject(key string) (string, ObjectName) {
 // adds its own writes and definitions for the scripts after it.
 func (p *propagation) visit(item *Pending) {
 	closure := p.closure(seed(item.Script, item.State.Inputs))
-	item.EffectsUnknown = closure.Unknown
+	item.EffectsUnknown, item.Writes = closure.Unknown, closure.Writes
 	item.UntrackedReads = append(slices.Clone(item.UntrackedReads), p.routineReads(*item)...)
 	slices.Sort(item.UntrackedReads)
 	item.UntrackedReads = slices.Compact(item.UntrackedReads)

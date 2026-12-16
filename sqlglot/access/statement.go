@@ -42,13 +42,17 @@ type statementContext struct {
 	// dynamic reads the SQL an EXEC runs from a string literal as the
 	// statements it runs. Nil means dynamic SQL is not read.
 	dynamic func(sql string) ([]Node, error)
+	// variable is the SQL every assignment of a variable earlier in the batch
+	// folds to; false when one does not fold, or none was made.
+	variable func(name string) ([]string, bool)
 }
 
 // statementRead is what one statement does: its accesses, then the
-// statements the dynamic SQL it runs holds.
+// statements the dynamic SQL it runs holds, and the variables it assigns.
 type statementRead struct {
 	accesses []Access
 	dynamic  []Node
+	assigned []assignment
 }
 
 // reader walks one parsed statement and records each table it reads or
@@ -62,6 +66,7 @@ type reader struct {
 	writes    []Access
 	reads     []Access
 	dynamic   []Node
+	assigned  []assignment
 	migration bool
 	location  *sqlglot.SourceRange
 	issues    []MigrationIssue
@@ -83,7 +88,7 @@ func readStatement(text string, ctx statementContext) (statementRead, error) {
 	if err := r.statement(root); err != nil {
 		return statementRead{}, err
 	}
-	return statementRead{accesses: append(r.writes, r.reads...), dynamic: r.dynamic}, nil
+	return statementRead{accesses: append(r.writes, r.reads...), dynamic: r.dynamic, assigned: r.assigned}, nil
 }
 
 // statement dispatches one statement; a Block recurses into its own.
@@ -112,7 +117,10 @@ func (r *reader) statement(e *sqlglot.Expression) error {
 			}
 		}
 		return nil
-	case "Declare", "Select", "Union", "Intersect", "Except", "Subquery", "Set":
+	case "Select", "Set":
+		r.assign(e)
+		return r.walk(e)
+	case "Declare", "Union", "Intersect", "Except", "Subquery":
 		return r.walk(e)
 	case "Execute", "ExecuteSql":
 		return r.execute(e)
