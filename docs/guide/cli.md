@@ -38,6 +38,15 @@ printf 'SELECT id FROM users' | sqlglot tokens --format json
 
 Use `sqlglot schema inspect` to read a catalog or export a migration snapshot. See [Set up database connections](./connections) for DSNs and saved connection files, and [Database inspection](./inspection) for a local walkthrough.
 
+Use `sqlglot exec` to run SQL as written, from an argument, `--file` or standard input:
+
+```sh
+sqlglot exec --dsn connection://inventory 'SELECT TOP 5 * FROM dbo.Item ORDER BY ID'
+sqlglot exec --dsn connection://inventory --file permissions.sql
+```
+
+It plans, checks and limits nothing: the statements do whatever the connection's login allows. SQL Server scripts are split at `GO` and run in order on one session, without an added transaction, stopping at the first failing batch. `--format json` returns every result set, message and row count. Runs are not recorded in the run history, and the command is not served by `sqlglot ui`. Use `sqlglot migrate` for changes that should be reviewed and recorded.
+
 ## Migrate
 
 The [migration guides](./migrate/index.md) include separate walkthroughs for [HCL schema migrations](./migrate/hcl), [SQL script migrations](./migrate/sql), and [CSV data migrations](./migrate/csv).
