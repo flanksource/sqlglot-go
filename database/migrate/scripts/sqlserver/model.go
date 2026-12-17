@@ -22,8 +22,10 @@ type Function struct {
 }
 
 type Options struct {
-	DB    *sql.DB
-	Scope string
+	// RetryUncertain requires a bundle of rerunnable scripts.
+	RetryUncertain bool
+	DB             *sql.DB
+	Scope          string
 	// AbsorbScopes, when set, merges the ledgers of the other scopes it accepts
 	// into Scope: Plan reads the newest row of each path across Scope and those
 	// scopes, and Apply moves them into Scope. The plan file records the

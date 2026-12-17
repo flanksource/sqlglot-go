@@ -18,8 +18,7 @@ type loadedModule struct {
 	err      error
 }
 
-// modulesOf names every module observing s may read: its calls, its function
-// dependencies and the registered functions. A script observe skips reads none.
+// modulesOf starts the catalog walk at calls and declared dependencies.
 func (opts Options) modulesOf(s scripts.Script) []string {
 	if len(opts.Functions) == 0 && len(s.Dependencies) == 0 {
 		return nil
@@ -29,9 +28,6 @@ func (opts Options) modulesOf(s scripts.Script) []string {
 		if d.Kind == "function-result" || d.Kind == "function-definition" {
 			names = append(names, d.Name)
 		}
-	}
-	for _, f := range opts.Functions {
-		names = append(names, f.Name)
 	}
 	return names
 }

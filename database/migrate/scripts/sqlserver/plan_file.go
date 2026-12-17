@@ -36,11 +36,12 @@ func (t PlanTarget) String() string { return t.Server + "/" + t.Database + "/" +
 // their effects, the registered functions
 // and the declared-schema step, a reviewed engine artifact.
 type PlanBundle struct {
-	Scripts   []scripts.Script `json:"scripts"`
-	Functions []Function       `json:"functions,omitempty"`
-	Schema    *engine.Artifact `json:"schema,omitempty"`
-	Stage     *scripts.Stage   `json:"stage,omitempty"`
-	History   *HistoryImport   `json:"history,omitempty"`
+	RetryUncertain bool             `json:"retryUncertain,omitempty"`
+	Scripts        []scripts.Script `json:"scripts"`
+	Functions      []Function       `json:"functions,omitempty"`
+	Schema         *engine.Artifact `json:"schema,omitempty"`
+	Stage          *scripts.Stage   `json:"stage,omitempty"`
+	History        *HistoryImport   `json:"history,omitempty"`
 }
 
 // PlanFile describes what the target looked

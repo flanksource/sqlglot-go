@@ -41,6 +41,9 @@ func Build(opts PlanOptions) (Plan, error) {
 		current[script.ID] = item
 		if inStage && (opts.Phase == "" || opts.Phase == script.Phase) {
 			plan.Scripts = append(plan.Scripts, item)
+			if old := opts.Recorded[script.ID]; item.Selected && uncertain(old.Outcome) {
+				plan.Warnings = append(plan.Warnings, fmt.Sprintf("retrying %s after %s: previous changes may have committed", script.SourceName(), old.Outcome))
+			}
 			if item.Selected && len(item.EffectsUnknown) > 0 {
 				plan.Warnings = append(plan.Warnings, unknownWarning(item))
 			}
@@ -63,16 +66,24 @@ func StateHash(s State) string {
 	return Digest("script-v2", s.SourceHash, s.PolicyHash, InputHash(s.Inputs))
 }
 
-func pending(script Script, opts PlanOptions, current map[string]Pending) Pending {
-	old, observations := opts.Recorded[script.ID], opts.Observations[script.ID]
+func uncertain(outcome string) bool {
+	return outcome == "partial" || outcome == "commit-unknown"
+}
+
+func policyHash(script Script, contextPolicy string) string {
 	policy, _ := json.Marshal(struct {
 		Phase                              Phase
 		Always, NonTransactional, Explicit bool
 		DependsOn                          []string
 		Dependencies                       []Dependency
 		ContextPolicy                      string
-	}{script.Phase, script.Always, script.NonTransactional, script.ExplicitDependencies, script.DependsOn, script.Dependencies, script.ContextPolicy})
-	item := Pending{Script: script, State: State{Version: Version, SourceHash: SourceHash(script.SQL), PolicyHash: SourceHash(string(policy)),
+	}{script.Phase, script.Always, script.NonTransactional, script.ExplicitDependencies, script.DependsOn, script.Dependencies, contextPolicy})
+	return SourceHash(string(policy))
+}
+
+func pending(script Script, opts PlanOptions, current map[string]Pending) Pending {
+	old, observations := opts.Recorded[script.ID], opts.Observations[script.ID]
+	item := Pending{Script: script, State: State{Version: Version, SourceHash: SourceHash(script.SQL), PolicyHash: policyHash(script, script.ContextPolicy),
 		EffectsHash: effectsHash(script), Inputs: map[string]string{}}}
 	legacy, tracked := old.Version == legacyVersion, 0
 	for key, input := range observations {
@@ -150,9 +161,9 @@ func pending(script Script, opts PlanOptions, current map[string]Pending) Pendin
 	}
 	item.State.Hash = StateHash(item.State)
 	switch {
-	case old.Outcome == "partial" || old.Outcome == "commit-unknown":
+	case uncertain(old.Outcome) && !opts.RetryUncertain:
 		item.Blocked = append(item.Blocked, "reconciliation required: "+old.Outcome)
-	case old.Outcome == "failed":
+	case old.Outcome == "failed" || uncertain(old.Outcome):
 		item.Reasons = append(item.Reasons, "retry-failed")
 	case old.Hash == "":
 		item.Reasons = append(item.Reasons, "new")
@@ -161,7 +172,9 @@ func pending(script Script, opts PlanOptions, current map[string]Pending) Pendin
 	case legacy && tracked > 0:
 		item.Reasons = append(item.Reasons, "inputs-unrecorded")
 	case !legacy && old.PolicyHash != item.State.PolicyHash && len(item.Reasons) == 0:
-		item.Reasons = append(item.Reasons, "policy-changed")
+		if opts.PreviousContextPolicy == "" || old.PolicyHash != policyHash(script, opts.PreviousContextPolicy) {
+			item.Reasons = append(item.Reasons, "policy-changed")
+		}
 	}
 	if script.Always {
 		item.Reasons = append(item.Reasons, "always")

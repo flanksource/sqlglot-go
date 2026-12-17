@@ -20,7 +20,7 @@ func (e *transactionalBatchError) Unwrap() error { return e.error }
 // ScriptFailure is a script whose run failed: Outcome is failed when it was
 // rolled back, partial when a nontransactional script's writes may remain, and
 // commit-unknown when its own transaction control leaves that open. A partial
-// or commit-unknown script is blocked until it is reconciled.
+// or commit-unknown script requires reconciliation unless RetryUncertain is set.
 type ScriptFailure struct {
 	Script  string `json:"script"`
 	Outcome string `json:"outcome"`

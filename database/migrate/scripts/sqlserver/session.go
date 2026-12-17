@@ -100,7 +100,8 @@ func (s *session) verify(ctx context.Context, file *PlanFile) error {
 // options are the prepared options of file's bundle on db.
 func (file PlanFile) options(ctx context.Context, db *sql.DB, cfg applyConfig) (Options, error) {
 	return prepare(ctx, Options{DB: db, Scope: file.Target.Scope, absorbed: file.Absorbed, Scripts: file.Bundle.Scripts, Functions: file.Bundle.Functions,
-		Schema: file.Bundle.Schema, Stage: file.Bundle.Stage, History: file.Bundle.History, Analysis: cfg.analysis, AnalysisTTL: cfg.analysisTTL})
+		RetryUncertain: file.Bundle.RetryUncertain,
+		Schema:         file.Bundle.Schema, Stage: file.Bundle.Stage, History: file.Bundle.History, Analysis: cfg.analysis, AnalysisTTL: cfg.analysisTTL})
 }
 
 func retryable(err error) bool {

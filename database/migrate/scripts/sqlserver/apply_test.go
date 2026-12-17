@@ -275,6 +275,31 @@ var _ = Describe("Plan file apply", func() {
 		Expect(appliedStates[1].Values).To(HaveKeyWithValue("result:dbo.country", HaveValue(Equal("MW"))), "s records the value it ran with, not the planned one")
 	})
 
+	DescribeTable("retries an uncertain script from a serialized plan and records success", func(ctx SpecContext, outcome string) {
+		ledger := baseline()
+		state := ledger["w"]
+		state.Outcome = outcome
+		ledger["w"] = state
+		opts.RetryUncertain = true
+		data, err := json.Marshal(planned(ledger, "ZW"))
+		Expect(err).NotTo(HaveOccurred())
+		var file PlanFile
+		Expect(json.Unmarshal(data, &file)).To(Succeed())
+		Expect(file.Selected()).To(Equal([]string{"w"}))
+		Expect(file.Warnings).To(ContainElement(ContainSubstring(outcome)))
+		expectLock(mock)
+		expectInspection(mock, opts.Scope, ledger, "ZW")
+		expectStore(mock)
+		expectTransaction(mock, scriptRun{scope: opts.Scope, id: "w", body: "UPDATE dbo.AsEnv"})
+		expectRelease(mock)
+		result, err := Apply(ctx, db, file)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Applied).To(Equal([]string{"w"}))
+		ledger["w"] = appliedStates[0]
+		connect()
+		Expect(planned(ledger, "ZW").Selected()).To(BeEmpty())
+	}, Entry("partial", "partial"), Entry("unknown commit", "commit-unknown"))
+
 	It("leaves to the next plan the callers of a function an upstream script changes", func(ctx SpecContext) {
 		ledger := baseline()
 		file := planned(ledger, "ZW")
@@ -815,7 +840,6 @@ var _ = Describe("Plan file apply", func() {
 			opts.Scripts = []scripts.Script{script}
 			expectIdentity(mock)
 			expectLedger(mock, opts.Scope, nil)
-			expectCountryLevel(mock)
 
 			file, err := Plan(GinkgoT().Context(), opts)
 
@@ -835,7 +859,7 @@ var _ = Describe("Plan file apply", func() {
 		opts.Scripts = []scripts.Script{{ID: "w", Phase: scripts.Post, SQL: "BEGIN TRANSACTION\nSELECT dbo.retired()\nCOMMIT"}}
 		expectIdentity(mock)
 		expectLedger(mock, opts.Scope, nil)
-		expectLevel(mock, []string{"dbo.country", "dbo.retired"}, function("dbo.country", "N'ZW'"))
+		expectLevel(mock, []string{"dbo.retired"})
 
 		file, err := Plan(ctx, opts)
 

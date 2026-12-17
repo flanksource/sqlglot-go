@@ -97,7 +97,7 @@ func (o *observer) module(name string) error {
 		o.warnings = append(o.warnings, "calls "+key+", which runs "+untrackedDynamic)
 	}
 	if !o.nonTransactional && snapshot.Analysis.TransactionControl {
-		o.warnings = append(o.warnings, "calls "+key+", which controls "+ownTransaction)
+		o.warnings = append(o.warnings, "calls "+key+", which controls "+ownTransaction+retryPolicy(o.retryUncertain))
 	}
 	o.inputs["definition:"+key] = scripts.Observation{Kind: scripts.KindDefinition, Hash: snapshot.Hash}
 	o.modules[key] = snapshot

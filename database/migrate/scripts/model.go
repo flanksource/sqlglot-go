@@ -200,8 +200,12 @@ type Plan struct {
 }
 
 type PlanOptions struct {
-	Stage  *Stage
-	Target string
+	// PreviousContextPolicy recognizes ledger hashes from before policy scoping.
+	PreviousContextPolicy string
+	// RetryUncertain allows idempotent scripts to retry partial or unknown commits.
+	RetryUncertain bool
+	Stage          *Stage
+	Target         string
 	// Phase filters the plan to one phase; empty plans the whole bundle in
 	// one pass, pre scripts first.
 	Phase        Phase
