@@ -76,6 +76,11 @@ function ScriptOutcome({ result }: { result: ScriptApplyResult }) {
         </Callout>
       )}
       {result.schema === "applied" && <p className="text-sm">Schema step applied.</p>}
+      {result.security && (
+        <p className="text-sm">
+          Logins and permissions {result.security.outcome.replaceAll("-", " ")}: {quantity(result.security.statements, "statement")} ran.
+        </p>
+      )}
       {!!result.blocked?.length && <p className="text-sm">Blocked: {result.blocked.join(", ")}</p>}
       {!!(result.failed?.length || result.warnings?.length || result.skipped?.length) && (
         <ul aria-label="Script failures" className="space-y-1 text-sm">

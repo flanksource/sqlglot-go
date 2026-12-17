@@ -1,6 +1,7 @@
 package security
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -13,6 +14,9 @@ import (
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
+// Unit names the one transaction the security statements run in.
+const Unit = "security"
+
 // ArtifactVersion is the format of the artifacts Plan writes.
 const ArtifactVersion = 1
 
@@ -21,6 +25,9 @@ const ArtifactVersion = 1
 type Statement struct {
 	SQL         string `json:"sql"`
 	Destructive bool   `json:"destructive,omitempty"`
+	// GeneratePassword is the login whose password Apply generates and puts in
+	// place of the placeholder in SQL.
+	GeneratePassword string `json:"generatePassword,omitempty"`
 }
 
 // Artifact is a reviewed security plan: the request it was planned from and
@@ -29,7 +36,9 @@ type Artifact struct {
 	Version int `json:"version"`
 	PlanRequest
 	Statements []Statement `json:"statements"`
-	Hash       string      `json:"hash"`
+	// Warnings are what the plan leaves out or could not check.
+	Warnings []string `json:"warnings,omitempty"`
+	Hash     string   `json:"hash"`
 }
 
 // Plan derives the statements that bring req.Baseline to req.Spec.
@@ -48,7 +57,14 @@ func Plan(req PlanRequest) (Artifact, error) {
 		if err != nil {
 			return Artifact{}, err
 		}
-		a.Statements = append(a.Statements, Statement{SQL: statement, Destructive: act.destructive()})
+		planned := Statement{SQL: statement, Destructive: act.destructive()}
+		if act.Kind == createLogin && act.PasswordHash == "" {
+			planned.GeneratePassword = act.Role
+		}
+		a.Statements = append(a.Statements, planned)
+	}
+	if req.Server != nil {
+		a.Warnings = req.Server.warnings()
 	}
 	a.Hash, err = artifactHash(a)
 	return a, err
@@ -56,11 +72,10 @@ func Plan(req PlanRequest) (Artifact, error) {
 
 // PlanLive reads the live state and plans toward spec.
 func PlanLive(ctx context.Context, db *sql.DB, req PlanRequest) (Artifact, error) {
-	baseline, err := Inspect(ctx, db, req.Dialect, req.Schema, req.Spec)
+	req, err := inspectAll(ctx, db, req)
 	if err != nil {
 		return Artifact{}, err
 	}
-	req.Baseline = baseline
 	return Plan(req)
 }
 
@@ -87,59 +102,103 @@ func Validate(a Artifact) error {
 	return nil
 }
 
-// ApplyOptions bounds how long a statement waits for a lock.
 type ApplyOptions struct {
+	// LockTimeout bounds how long a statement waits for a lock.
 	LockTimeout time.Duration
+	// PasswordDir receives the generated passwords; empty is DefaultPasswordDir.
+	PasswordDir string
+	// PasswordGenerated is told where each password of a login Apply created is.
+	PasswordGenerated func(PasswordFile)
 }
 
 // Apply validates the artifact and runs its statements as one unit of the
 // dialect's migration session: one transaction, under the migration lock. When
 // the live security drifted from its baseline it does nothing if the database
-// already matches the spec, and refuses the artifact otherwise.
-func Apply(ctx context.Context, db *sql.DB, a Artifact, opts ApplyOptions) (returnErr error) {
+// already matches the spec, and refuses the artifact otherwise. A generated
+// password is on disk before its login is created, and removed if the
+// statements fail; when only the commit fails it is kept, because the server
+// may have committed.
+func Apply(ctx context.Context, db *sql.DB, a Artifact, opts ApplyOptions) (result engine.UnitResult, returnErr error) {
+	result = engine.UnitResult{ID: Unit, Outcome: engine.Failed}
 	if err := Validate(a); err != nil {
-		return err
+		return result, err
 	}
 	if len(a.Statements) == 0 {
-		return nil
+		result.Outcome = engine.AlreadyApplied
+		return result, nil
 	}
 	backend, err := engine.Lookup(a.Dialect)
 	if err != nil {
-		return err
+		return result, err
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("security: connect: %w", err)
+		return result, fmt.Errorf("security: connect: %w", err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, conn.Close()) }()
-	session, err := backend.Open(ctx, conn, engine.SessionOptions{LockTimeout: opts.LockTimeout, Unit: "security", Transactional: true})
+	var passwords []PasswordFile
+	ran := false
+	defer func() {
+		switch {
+		case returnErr != nil && !ran:
+			returnErr = errors.Join(returnErr, removePasswords(passwords))
+			return
+		case returnErr != nil && len(passwords) > 0:
+			returnErr = fmt.Errorf("%w (the login may exist all the same: generated passwords are in %v)", returnErr, passwords)
+			return
+		}
+		for _, file := range passwords {
+			if opts.PasswordGenerated != nil {
+				opts.PasswordGenerated(file)
+			}
+		}
+	}()
+	session, err := backend.Open(ctx, conn, engine.SessionOptions{LockTimeout: opts.LockTimeout, Unit: Unit, Transactional: true})
 	if err != nil {
-		return fmt.Errorf("security: open session: %w", err)
+		return result, fmt.Errorf("security: open session: %w", err)
 	}
-	defer func() { returnErr = errors.Join(returnErr, session.Finish(ctx, returnErr == nil)) }()
-	fresh, err := inspect(ctx, session.Q, a.Dialect, a.Schema, a.Spec)
+	defer func() {
+		if err := session.Finish(ctx, returnErr == nil); err != nil {
+			result.Outcome = engine.Failed
+			if ran {
+				result.Outcome = engine.CommitUnknown
+			}
+			returnErr = errors.Join(returnErr, err)
+		}
+	}()
+	fresh, err := inspectAll(ctx, session.Q, a.PlanRequest)
 	if err != nil {
-		return err
+		return result, err
 	}
-	if drifted(a.Baseline, fresh) {
-		current := a.PlanRequest
-		current.Baseline = fresh
-		replanned, err := Plan(current)
+	if requestDrifted(a.PlanRequest, fresh) {
+		replanned, err := Plan(fresh)
 		if err != nil {
-			return fmt.Errorf("security: roles or grants changed since the plan was made: %w", err)
+			return result, fmt.Errorf("security: roles or grants changed since the plan was made: %w", err)
 		}
 		if len(replanned.Statements) == 0 {
-			// Already applied: a second Apply of the same plan changes nothing.
-			return nil
+			// A second Apply of the same plan changes nothing.
+			result.Outcome = engine.AlreadyApplied
+			return result, nil
 		}
-		return errors.New("security: roles or grants changed since the plan was made: re-plan")
+		return result, errDrift
 	}
 	for _, s := range a.Statements {
-		if _, err := session.Q.ExecContext(ctx, s.SQL); err != nil {
-			return fmt.Errorf("security: %s: %w", s.SQL, err)
+		statement := s.SQL
+		if s.GeneratePassword != "" {
+			password, file, err := generatePassword(cmp.Or(opts.PasswordDir, DefaultPasswordDir()), s.GeneratePassword)
+			if err != nil {
+				return result, err
+			}
+			passwords = append(passwords, file)
+			statement = s.withPassword(password)
+		}
+		if _, err := session.Q.ExecContext(ctx, statement); err != nil {
+			return result, fmt.Errorf("security: %s: %w", s.SQL, err)
 		}
 	}
-	return nil
+	ran = true
+	result.Outcome, result.Statements = engine.Applied, len(a.Statements)
+	return result, nil
 }
 
 func artifactHash(a Artifact) (string, error) {

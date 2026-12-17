@@ -70,12 +70,12 @@ func refuseDuplicateTables(files []parsedHCLFile) error {
 }
 
 // evaluableSource is the file with what the schema evaluator must not see
-// blanked out, keeping every line and offset: the role and permission blocks
+// blanked out, keeping every line and offset: the security blocks
 // (decoded separately) and the repeated schema blocks.
 func evaluableSource(file parsedHCLFile, repeated map[*hclsyntax.Block]bool) []byte {
 	filtered := slices.Clone(file.data)
 	for _, block := range file.body.Blocks {
-		if block.Type != "role" && block.Type != "permission" && !repeated[block] {
+		if !slices.Contains(securityBlocks, block.Type) && !repeated[block] {
 			continue
 		}
 		r := block.Range()

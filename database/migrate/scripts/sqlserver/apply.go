@@ -12,6 +12,7 @@ import (
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
+	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
 type Result struct {
@@ -30,6 +31,20 @@ type Result struct {
 	Failed   []ScriptFailure `json:"failed,omitempty"`
 	Skipped  []SkippedScript `json:"skipped,omitempty"`
 	Warnings []ScriptFailure `json:"warnings,omitempty"`
+	// Security is what the roles and permissions after the scripts did.
+	Security *engine.UnitResult `json:"security,omitempty"`
+}
+
+// AddSecurity counts the security step that ran after the scripts into the outcome.
+func (r *Result) AddSecurity(unit engine.UnitResult) {
+	r.Security = &unit
+	switch {
+	case unit.Outcome == engine.AlreadyApplied:
+	case unit.Outcome == engine.Failed && r.Outcome != "already-applied":
+		r.Outcome = "partial"
+	case unit.Outcome != engine.Applied || r.Outcome == "already-applied":
+		r.Outcome = string(unit.Outcome)
+	}
 }
 
 // Apply runs file on db: it verifies the file's integrity and target, re-plans

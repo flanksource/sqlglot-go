@@ -134,10 +134,7 @@ func canonicalRequest(req PlanRequest) (PlanRequest, error) {
 	if req.SelectNone && len(req.Selection) > 0 {
 		return req, fmt.Errorf("engine: SelectNone and a selection of %d changes exclude each other", len(req.Selection))
 	}
-	if req.Scope.Mode == ScopeDeclared {
-		if len(req.Scope.Objects) == 0 {
-			return req, fmt.Errorf("engine: a declared scope must name the objects it manages in Scope.Objects (PlanLive defaults them to the desired schema's)")
-		}
+	if req.Scope.Mode == ScopeDeclared && len(req.Scope.Objects) > 0 {
 		req.Desired = narrow(req.Desired, req.Scope.Objects)
 	}
 	return req, checkPartialTables(req)

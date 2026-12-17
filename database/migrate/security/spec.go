@@ -1,5 +1,6 @@
 // Package security plans and applies the roles and permissions a migration
-// bundle declares, for PostgreSQL and SQL Server.
+// bundle declares, for PostgreSQL and SQL Server, and on SQL Server its logins,
+// users and server permissions, across the databases a block selects.
 //
 // A role or permission declared without `partial` is complete: what it does
 // not declare is removed. A non-partial role loses the memberships and the
@@ -26,6 +27,7 @@ const (
 // Target kinds. A default target holds the default privileges of the objects
 // the migrating role creates in a schema later.
 const (
+	KindServer           = "server"
 	KindDatabase         = "database"
 	KindSchema           = "schema"
 	KindTable            = "table"
@@ -46,6 +48,8 @@ type Role struct {
 	ConnLimit  *int64          `json:"connLimit,omitempty"`
 	Comment    *string         `json:"comment,omitempty"`
 	MemberOf   []string        `json:"memberOf,omitempty"`
+	// Databases select the databases to hold the role; none is the target.
+	Databases []string `json:"databases,omitempty"`
 }
 
 // Permission grants Privileges on Target to Grantee. Default extends a star
@@ -57,16 +61,22 @@ type Permission struct {
 	Grantable  bool     `json:"grantable,omitempty"`
 	Partial    bool     `json:"partial,omitempty"`
 	Default    bool     `json:"default,omitempty"`
+	// Databases select the databases to grant in; none is the grantee's own.
+	Databases []string `json:"databases,omitempty"`
 }
 
 // Spec is everything a bundle declares about security.
 type Spec struct {
+	Logins      []Login      `json:"logins,omitempty"`
+	Users       []User       `json:"users,omitempty"`
 	Roles       []Role       `json:"roles,omitempty"`
 	Permissions []Permission `json:"permissions,omitempty"`
 }
 
-// Empty reports whether the bundle declares no role and no permission.
-func (s Spec) Empty() bool { return len(s.Roles)+len(s.Permissions) == 0 }
+// Empty reports whether the bundle declares no security at all.
+func (s Spec) Empty() bool {
+	return len(s.Logins)+len(s.Users)+len(s.Roles)+len(s.Permissions) == 0
+}
 
 // Target is a parsed permission target.
 type Target struct {
@@ -75,8 +85,8 @@ type Target struct {
 
 // ParseTarget reads a target reference such as `table:public.orders`.
 func ParseTarget(value string) (Target, error) {
-	if value == KindDatabase {
-		return Target{Kind: KindDatabase}, nil
+	if value == KindDatabase || value == KindServer {
+		return Target{Kind: value}, nil
 	}
 	kind, rest, ok := strings.Cut(value, ":")
 	if !ok {
@@ -107,8 +117,8 @@ func ParseTarget(value string) (Target, error) {
 // String is the reference form ParseTarget reads.
 func (t Target) String() string {
 	switch t.Kind {
-	case KindDatabase:
-		return KindDatabase
+	case KindDatabase, KindServer:
+		return t.Kind
 	case KindSchema, KindDefaultTables, KindDefaultSequences:
 		return t.Kind + ":" + t.Schema
 	case KindColumn:
@@ -133,10 +143,11 @@ func (t Target) privilegeKind() string {
 
 // WithSchema moves every target in schema from onto schema to.
 func (s Spec) WithSchema(from, to string) Spec {
-	out := Spec{Roles: append([]Role(nil), s.Roles...), Permissions: make([]Permission, len(s.Permissions))}
+	out := s
+	out.Permissions = make([]Permission, len(s.Permissions))
 	for i, p := range s.Permissions {
 		p.Privileges = append([]string(nil), p.Privileges...)
-		if t, err := ParseTarget(p.Target); err == nil && t.Kind != KindDatabase && t.Schema == from {
+		if t, err := ParseTarget(p.Target); err == nil && t.Schema != "" && t.Schema == from {
 			t.Schema = to
 			p.Target = t.String()
 		}
@@ -145,11 +156,14 @@ func (s Spec) WithSchema(from, to string) Spec {
 	return out
 }
 
-// Grantees are the grantees the spec names, and the roles it manages, sorted.
+// grantees are the grantees the spec names, and the roles and users it manages, sorted.
 func (s Spec) grantees() []string {
 	seen := map[string]bool{}
 	for _, r := range s.Roles {
 		seen[r.Name] = true
+	}
+	for _, u := range s.Users {
+		seen[u.Name] = true
 	}
 	for _, p := range s.Permissions {
 		seen[p.Grantee] = true

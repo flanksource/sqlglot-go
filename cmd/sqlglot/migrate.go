@@ -21,6 +21,7 @@ import (
 	"github.com/flanksource/sqlglot-go/cmd/sqlglot/internal/csvsource"
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
 	"github.com/flanksource/sqlglot-go/database/operation"
 	dbtarget "github.com/flanksource/sqlglot-go/database/target"
@@ -127,11 +128,27 @@ func (p PlanOutput) Pretty() api.Text {
 	return out.NewLine().Append(fmt.Sprintf("Plan: %d steps (%d destructive).", len(p.Steps), destructive), "font-bold")
 }
 
-type ApplyOutput struct{ Value any }
+// ApplyOutput is an apply's result, with the files of the passwords it generated.
+type ApplyOutput struct {
+	Value     any
+	Passwords []security.PasswordFile
+}
 
-func (o ApplyOutput) MarshalJSON() ([]byte, error) { return json.Marshal(o.Value) }
+func (o ApplyOutput) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(o.Value)
+	if err != nil || len(o.Passwords) == 0 {
+		return data, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	fields["passwords"] = o.Passwords
+	return json.Marshal(fields)
+}
+
 func (o ApplyOutput) Pretty() api.Text {
-	data, err := json.MarshalIndent(o.Value, "", "  ")
+	data, err := json.MarshalIndent(o, "", "  ")
 	if err != nil {
 		panic(err)
 	}
@@ -191,7 +208,12 @@ func newMigrationApplyCommand() *cobra.Command {
 			return ApplyOutput{}, fmt.Errorf("a plan file is required: sqlglot migrate apply %s", defaultPlanPath)
 		}
 		payload, err := migrateRun(ctx, opts, "apply")
-		return ApplyOutput{Value: payload.Result}, err
+		for _, file := range payload.Passwords {
+			if _, printErr := fmt.Fprintf(os.Stderr, "Generated the password of login %q: %s\n", file.Login, file.Path); printErr != nil {
+				err = errors.Join(err, printErr)
+			}
+		}
+		return ApplyOutput{Value: payload.Result, Passwords: payload.Passwords}, err
 	})
 	cmd.Short = "Apply a saved plan or plan and apply directly with --yes"
 	cmd.Long = migrationApplyHelp

@@ -151,6 +151,9 @@ func evaluateSQLServerTables(loaded loadedHCL, cfg options) (*schema.Realm, erro
 	if err := sqlserver.EvalHCL.Eval(loaded.Parser, realm, cfg.input); err != nil {
 		return nil, fmt.Errorf("evaluate HCL schemas for SQL Server: %w", err)
 	}
+	if len(realm.Schemas) == 0 && !loaded.Security.Empty() {
+		return schema.NewRealm(schema.New(sqlServerSchema)), nil
+	}
 	if len(realm.Schemas) != 1 || realm.Schemas[0].Name != sqlServerSchema {
 		return nil, fmt.Errorf("SQL Server HCL must declare exactly schema %q, got %s", sqlServerSchema, schemaNames(realm))
 	}

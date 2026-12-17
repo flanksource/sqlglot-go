@@ -166,16 +166,58 @@ permission {
 }
 ```
 
+### Logins, users and databases on SQL Server
+
+A SQL Server bundle can also declare server logins, the users they map to, and server permissions. Such a bundle needs no `schema` block and no tables.
+
+```hcl
+variable "reporter_hash" { type = string }
+
+login "inventory-reporter" {
+  password_hash = var.reporter_hash
+}
+
+permission {
+  for        = server
+  to         = login["inventory-reporter"]
+  privileges = ["VIEW SERVER STATE"]
+}
+
+role "db_datareader" { external = true }
+
+user "inventory-reporter" {
+  login     = login["inventory-reporter"]
+  member_of = [role.db_datareader]
+  databases = ["inventory_*", "!*_archive"]
+}
+
+permission {
+  for        = database
+  to         = user["inventory-reporter"]
+  privileges = [SHOWPLAN]
+}
+```
+
+`databases` on a `user`, `role` or `permission` selects the databases of the server it applies to, whichever one the connection opens. Each entry is a glob (`*`, `?`, `[a-z]`), compared without case; an entry starting with `!` excludes and wins over the others, and a list of exclusions alone selects everything else. The system databases (`master`, `model`, `msdb`, `tempdb`, `rdsadmin`) are selected only by their exact name. Without `databases`, a block applies to the connection's database, except that a permission follows its declared user or role, and an `external` role is looked up wherever a block names it.
+
+The plan lists the statements for every selected database. A database a glob selects that is offline, read-only or not accessible is left out with a warning; naming one exactly fails the plan, as does a list that selects nothing. If a database that matches appears or goes before the plan is applied, the plan file is refused: plan it again.
+
+A login without `password_hash` gets a generated password when the plan is applied. Apply writes it to its own file, readable only by you, under `$XDG_DATA_HOME/sqlglot-go/passwords` (default `~/.local/share/sqlglot-go/passwords`), and prints the path; the plan shows `<generated when applied>`. Move the password to your secret store and delete the file. An existing login keeps its password. Through `sqlglot ui` the file is on the machine running the ui.
+
+To set the password yourself, declare its hash: the plan file holds the statements, so a plain `password` is refused. `SELECT CONVERT(varchar(512), PWDENCRYPT(N'...'), 1)` gives the hash. Treat the plan file and the HCL as you would the hash. Changing the hash changes the password only when the connection can read the live one (`CONTROL SERVER`); otherwise the plan warns that it was not compared.
+
 ### Complete and partial declarations
 
-A `role` or `permission` block without `partial` is complete: anything it does not declare is removed.
+A `login`, `user`, `role` or `permission` block without `partial` is complete: anything it does not declare is removed.
 
 | Block | Complete (default) | `partial = true` |
 | --- | --- | --- |
 | `role` | Creates the role if it is missing. Sets the attributes and comment it declares and resets the others to their defaults. Drops memberships it does not list. Revokes the role's grants on the database, the schema and its objects that no `permission` block declares. | Creates the role if it is missing. Sets only the attributes and comment it declares. Adds the memberships it lists and keeps the rest. Leaves undeclared grants alone. |
+| `login` | Creates the login if it is missing. Sets the password, `disabled` (default `false`) and `default_database` (default `master`). Drops server roles it does not list and revokes undeclared server permissions, except `CONNECT SQL`. | Sets only what it declares and revokes nothing. |
+| `user` | Creates the user, or maps it to its login again after a restore. Memberships and grants as for a `role`, except that `CONNECT` is never revoked. | Creates or maps the user, adds the memberships it lists and keeps the rest. |
 | `permission` | Grants the declared privileges and revokes the grantee's other privileges on the same target, including a grant option it does not declare. | Grants the declared privileges and revokes nothing. |
 
-An `external` role must already exist and is never changed. It accepts no other attribute. Roles are never dropped. Removing a `permission` block revokes its grants only when its grantee is a complete role. The owner's own privileges on its objects are never revoked.
+An `external` login, user or role must already exist and is never changed. It accepts no other attribute, except `databases` on a user or role. Logins, users and roles are never dropped. Removing a `permission` block revokes its grants only when its grantee is a complete role. The owner's own privileges on its objects are never revoked.
 
 ### Fields
 
@@ -185,9 +227,12 @@ An `external` role must already exist and is never changed. It accepts no other 
 | `role.external` | The role exists and is managed elsewhere. |
 | `role.partial` | Only add what the block declares. |
 | `role.member_of` | List of declared role references, for example `[role.inventory_base]`. |
+| `login "NAME"` | SQL Server. `password_hash` (generated when empty and the login is created), `disabled`, `default_database`, `member_of` (list of server role names), `external`, `partial`. |
+| `user "NAME"` | SQL Server. `login` (required: a login reference or name), `member_of`, `databases`, `external`, `partial`. |
+| `databases` | SQL Server. On `user`, `role` and `permission`: nonempty list of database globs, `!` to exclude. |
 | PostgreSQL role attributes | Booleans `login`, `inherit`, `superuser`, `create_db`, `create_role`, `replication`, `bypass_rls`; integer `conn_limit`; string `comment`. A complete role defaults `inherit` to `true`, `conn_limit` to `-1`, the other booleans to `false`, and has no comment. SQL Server rejects them. |
-| `permission.to` | Required grantee: a role reference, the name of an existing principal, or `PUBLIC` (SQL Server's `public` role). |
-| `permission.for` | Required target: `database`, `schema.NAME`, `table.NAME`, `table.NAME.column.COLUMN`, `sequence.NAME` (PostgreSQL), or a star target `table["*"]` or `sequence["*"]` (PostgreSQL). |
+| `permission.to` | Required grantee: a role or user reference, a login reference for `server`, the name of an existing principal, or `PUBLIC` (SQL Server's `public` role). |
+| `permission.for` | Required target: `server` (SQL Server), `database`, `schema.NAME`, `table.NAME`, `table.NAME.column.COLUMN`, `sequence.NAME` (PostgreSQL), or a star target `table["*"]` or `sequence["*"]` (PostgreSQL). |
 | `permission.privileges` | Required nonempty list. Use privileges valid for the target, or `ALL` or `"*"` for every privilege of the target in the table below. Privileges containing a space are strings, for example `"CREATE TABLE"`. |
 | `permission.default` | Only on a star target: also cover the tables or sequences created later. |
 | `permission.grantable` | Grant `WITH GRANT OPTION`. Default `false`. |
@@ -200,7 +245,8 @@ A star target covers every table (views included) or sequence of the migrated sc
 
 | Target | PostgreSQL | SQL Server (ALL in bold) |
 | --- | --- | --- |
-| Database | `CONNECT`, `CREATE`, `TEMPORARY` | `ALTER`, **`BACKUP DATABASE`**, **`BACKUP LOG`**, `CONNECT`, `CONTROL`, **`CREATE DEFAULT`**, **`CREATE FUNCTION`**, **`CREATE PROCEDURE`**, **`CREATE RULE`**, `CREATE SCHEMA`, **`CREATE TABLE`**, `CREATE TYPE`, **`CREATE VIEW`**, `DELETE`, `EXECUTE`, `INSERT`, `REFERENCES`, `SELECT`, `SHOWPLAN`, `UPDATE`, `VIEW DEFINITION` |
+| Server | Not supported | The permissions of class `SERVER`, such as `VIEW SERVER STATE`, `VIEW ANY DEFINITION` and `ALTER ANY EVENT SESSION`; `ALL` is refused |
+| Database | `CONNECT`, `CREATE`, `TEMPORARY` | `ALTER`, **`BACKUP DATABASE`**, **`BACKUP LOG`**, `CONNECT`, `CONTROL`, **`CREATE DEFAULT`**, **`CREATE FUNCTION`**, **`CREATE PROCEDURE`**, **`CREATE RULE`**, `CREATE SCHEMA`, **`CREATE TABLE`**, `CREATE TYPE`, **`CREATE VIEW`**, `DELETE`, `EXECUTE`, `INSERT`, `REFERENCES`, `SELECT`, `SHOWPLAN`, `UPDATE`, `VIEW DATABASE STATE`, `VIEW DEFINITION` |
 | Schema | `USAGE`, `CREATE` | `ALTER`, `CONTROL`, **`DELETE`**, **`EXECUTE`**, **`INSERT`**, **`REFERENCES`**, **`SELECT`**, **`UPDATE`**, `VIEW DEFINITION` |
 | Table | `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN` (PostgreSQL 17 and later) | `ALTER`, `CONTROL`, **`DELETE`**, **`INSERT`**, **`REFERENCES`**, **`SELECT`**, **`UPDATE`**, `VIEW DEFINITION` |
 | Column | `SELECT`, `INSERT`, `UPDATE`, `REFERENCES` | `SELECT`, `UPDATE`, `REFERENCES` |

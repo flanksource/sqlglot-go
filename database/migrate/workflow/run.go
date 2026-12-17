@@ -12,6 +12,7 @@ import (
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
+	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	dbtarget "github.com/flanksource/sqlglot-go/database/target"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 )
@@ -35,6 +36,8 @@ type RunResult struct {
 	Acks     []string    `json:"acks,omitempty"`
 	Artifact any         `json:"artifact,omitempty"`
 	Result   any         `json:"result,omitempty"`
+	// Passwords are the files holding the passwords generated for new logins.
+	Passwords []security.PasswordFile `json:"passwords,omitempty"`
 }
 
 func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *task.Task) (payload RunResult, returnErr error) {
@@ -134,6 +137,7 @@ func Execute(ctx context.Context, opts RunOptions, record *history.Record, t *ta
 	} else if planOpts.CSV.Files != nil || planOpts.Source.Kind == "csv" {
 		return payload, fmt.Errorf("CSV sources require a reviewed CSV artifact")
 	}
+	apply.PasswordGenerated = func(file security.PasswordFile) { payload.Passwords = append(payload.Passwords, file) }
 	payload.Result, err = Apply(ctx, conn.DB, apply)
 	return payload, err
 }

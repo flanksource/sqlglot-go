@@ -24,19 +24,19 @@ func PlanSchema(ctx context.Context, db *sql.DB, schemaFS fs.FS, opts ...Option)
 	if db == nil {
 		return engine.Artifact{}, errors.New("database is nil")
 	}
-	realm, _, err := sqlServerDesired(schemaFS, resolveOptions(opts))
+	realm, request, err := sqlServerDesired(schemaFS, resolveOptions(opts))
 	if err != nil {
 		return engine.Artifact{}, err
 	}
-	return planSchemaArtifact(ctx, db, sqlServerBundle{realm: realm}, changeSelection{})
+	return planSchemaArtifact(ctx, db, sqlServerBundle{realm: realm, security: request}, changeSelection{})
 }
 
 // planSchemaArtifact plans the bundle's declared tables and routines in one
 // declared-scope batch, so that ordering, forced rebuilds and units span them
 // all; selection limits it to some of the changes.
 func planSchemaArtifact(ctx context.Context, db *sql.DB, bundle sqlServerBundle, selection changeSelection) (engine.Artifact, error) {
-	if !bundle.declaresObjects() {
-		return engine.Artifact{}, errors.New("SQL Server bundle declares no tables or routines to plan")
+	if !bundle.declaresObjects() && bundle.security.Spec.Empty() {
+		return engine.Artifact{}, errors.New("SQL Server bundle declares no tables, routines or permissions to plan")
 	}
 	desired, err := planner.FromAtlas(bundle.realm)
 	if err != nil {

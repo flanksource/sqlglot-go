@@ -39,7 +39,7 @@ func jsonCLICommand(cmd *cobra.Command, showTasks bool) {
 			}
 			return writeDatabaseJSON(cmd, "", result.Original)
 		case ApplyOutput:
-			return writeDatabaseJSON(cmd, "", result.Value)
+			return writeDatabaseJSON(cmd, "", result)
 		case InspectionOutput:
 			if hcl, ok := result.Value.(HCLOutput); ok {
 				return hcl.print(cmd)

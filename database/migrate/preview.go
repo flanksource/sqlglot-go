@@ -82,8 +82,7 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		}
 		result.ScriptPlan = &plan.File
 		result.Warnings = append(result.Warnings, plan.Warnings...)
-		result.Security, err = previewSecurity(ctx, db, plan.Security)
-		return result, err
+		return result, result.addSecurity(ctx, db, plan.Security)
 	}
 	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, PartialInSource: dialect == "sqlserver"})
 	if err != nil {
@@ -108,22 +107,23 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 	if dialect == "sqlserver" {
 		schema = sqlServerSchema
 	}
-	result.Security, err = previewSecurity(ctx, db, loaded.securityRequest(dialect, schema))
-	return result, err
+	return result, result.addSecurity(ctx, db, loaded.securityRequest(dialect, schema))
 }
 
-// previewSecurity plans the declared roles and permissions against the live
+// addSecurity plans the declared roles and permissions against the live
 // database, before the schema step runs: a star target covers the tables the
-// bundle declares as well as the live ones. Nil when the bundle declares none.
-func previewSecurity(ctx context.Context, db *sql.DB, req security.PlanRequest) (*security.Artifact, error) {
+// bundle declares as well as the live ones.
+func (p *Preview) addSecurity(ctx context.Context, db *sql.DB, req security.PlanRequest) error {
 	if req.Spec.Empty() {
-		return nil, nil
+		return nil
 	}
 	artifact, err := security.PlanLive(ctx, db, req)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &artifact, nil
+	p.Security = &artifact
+	p.Warnings = append(p.Warnings, artifact.Warnings...)
+	return nil
 }
 
 // previewInput is the bundle a schema preview plans toward.

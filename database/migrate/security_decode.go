@@ -14,12 +14,27 @@ import (
 // roleAttributes are the boolean PostgreSQL role attributes a role block sets.
 var roleAttributes = []string{"login", "inherit", "superuser", "create_db", "create_role", "replication", "bypass_rls"}
 
+// securityBlocks are the blocks decoded here, which the schema evaluators never see.
+var securityBlocks = []string{"login", "user", "role", "permission"}
+
 func decodeSecurity(files []parsedHCLFile, ctx *hcl.EvalContext) (security.Spec, error) {
 	var out security.Spec
 	seenRoles := map[string]bool{}
 	for _, file := range files {
 		for _, block := range file.body.Blocks {
 			switch block.Type {
+			case "login":
+				login, err := decodeLogin(block, ctx)
+				if err != nil {
+					return out, fmt.Errorf("%s: %w", file.name, err)
+				}
+				out.Logins = append(out.Logins, login)
+			case "user":
+				user, err := decodeUser(block, ctx)
+				if err != nil {
+					return out, fmt.Errorf("%s: %w", file.name, err)
+				}
+				out.Users = append(out.Users, user)
 			case "role":
 				role, err := decodeRole(block, ctx)
 				if err != nil {
@@ -78,6 +93,8 @@ func decodeRole(block *hclsyntax.Block, ctx *hcl.EvalContext) (security.Role, er
 			r.Comment = &comment
 		case name == "member_of":
 			r.MemberOf, err = refList(value, "role:")
+		case name == "databases":
+			r.Databases, err = databaseList(value)
 		default:
 			return r, fmt.Errorf("role %q has unsupported attribute %q", r.Name, name)
 		}
@@ -86,13 +103,13 @@ func decodeRole(block *hclsyntax.Block, ctx *hcl.EvalContext) (security.Role, er
 		}
 	}
 	if r.External && (r.Partial || len(r.Attributes) > 0 || r.ConnLimit != nil || r.Comment != nil || len(r.MemberOf) > 0) {
-		return r, fmt.Errorf("role %q is external: it accepts no other attribute", r.Name)
+		return r, fmt.Errorf("role %q is external: it accepts only databases", r.Name)
 	}
 	return r, nil
 }
 
 func decodePermission(block *hclsyntax.Block, ctx *hcl.EvalContext) ([]security.Permission, error) {
-	allowed := []string{"to", "for", "privileges", "grantable", "partial", "default", "for_each"}
+	allowed := []string{"to", "for", "privileges", "grantable", "partial", "default", "databases", "for_each"}
 	for name := range block.Body.Attributes {
 		if !slices.Contains(allowed, name) {
 			return nil, fmt.Errorf("permission has unsupported attribute %q", name)
@@ -146,14 +163,35 @@ func decodeOnePermission(attrs hclsyntax.Attributes, ctx *hcl.EvalContext) (secu
 	if err != nil {
 		return p, fmt.Errorf("permission to: %w", err)
 	}
-	p.Grantee = strings.TrimPrefix(grantee, "role:")
+	kind, name, isRef := strings.Cut(grantee, ":")
+	if values["to"].Type() == cty.String || !isRef {
+		kind, name = "", grantee
+	}
+	p.Grantee = name
 	if p.Target, err = reference(values["for"]); err != nil {
 		return p, fmt.Errorf("permission for: %w", err)
 	}
 	if _, err := security.ParseTarget(p.Target); err != nil {
 		return p, err
 	}
-	if p.Privileges, err = stringList(values["privileges"]); err != nil {
+	onServer := p.Target == security.KindServer
+	switch {
+	case kind != "" && kind != "login" && kind != "user" && kind != "role":
+		return p, fmt.Errorf("permission to: expected a role, user or login, got %q", grantee)
+	case onServer && kind != "" && kind != "login":
+		return p, fmt.Errorf("permission for server: the grantee is a login, not the %s %q", kind, name)
+	case !onServer && kind == "login":
+		return p, fmt.Errorf("permission for %s: the grantee is a role or user, not the login %q", p.Target, name)
+	}
+	if value, ok := values["databases"]; ok {
+		if onServer {
+			return p, fmt.Errorf("permission for server accepts no databases")
+		}
+		if p.Databases, err = databaseList(value); err != nil {
+			return p, fmt.Errorf("permission databases: %w", err)
+		}
+	}
+	if p.Privileges, err = upperList(values["privileges"]); err != nil {
 		return p, fmt.Errorf("permission privileges: %w", err)
 	}
 	if len(p.Privileges) == 0 {

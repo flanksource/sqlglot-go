@@ -7,10 +7,11 @@ import (
 
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/migrate"
+	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
 // securityUnit names the steps of a plan's security statements.
-const securityUnit = "security"
+const securityUnit = security.Unit
 
 // validateSecurity checks the plan file's security artifact, if it has one,
 // against its own hash and the target.
@@ -53,13 +54,26 @@ func (result *PlanResult) addSecurity(pf planFile, dialect, schema string) error
 	return result.complete()
 }
 
+// addSecurity counts the security step into the result of the schema before it.
+func (r *ApplyResult) addSecurity(unit engine.UnitResult) {
+	r.Units = append(r.Units, unit)
+	r.Steps += unit.Statements
+	if unit.Outcome != engine.AlreadyApplied {
+		r.Outcome = unit.Outcome
+	}
+}
+
 // applySecurity applies the plan file's security artifact, if it has one,
-// after its schema artifact or script plan.
-func applySecurity(ctx context.Context, db *sql.DB, pf planFile, opts ApplyOptions) error {
-	if pf.envelope.Security == nil {
+// after its schema artifact or script plan, and hands add what it did.
+func applySecurity(ctx context.Context, db *sql.DB, pf planFile, opts ApplyOptions, add func(engine.UnitResult)) error {
+	if pf.envelope.Security == nil || len(pf.envelope.Security.Statements) == 0 {
 		return nil
 	}
-	if err := security.Apply(ctx, db, *pf.envelope.Security, security.ApplyOptions{LockTimeout: opts.LockTimeout}); err != nil {
+	result, err := security.Apply(ctx, db, *pf.envelope.Security, security.ApplyOptions{
+		LockTimeout: opts.LockTimeout, PasswordDir: opts.PasswordDir, PasswordGenerated: opts.PasswordGenerated,
+	})
+	add(result)
+	if err != nil {
 		return fmt.Errorf("apply roles and permissions: %w", err)
 	}
 	return nil
