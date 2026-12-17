@@ -205,6 +205,38 @@ var _ = Describe("Batched module observation", func() {
 		db, mock = Options{DB: conn, Scope: "batch"}, m
 	})
 
+	It("limits each policy to registered functions reachable through calls and declarations", func(ctx SpecContext) {
+		db.Scripts = []scripts.Script{
+			{ID: "direct", SQL: "SELECT dbo.country()", Phase: scripts.Post},
+			{ID: "indirect", SQL: "SELECT dbo.region()", Phase: scripts.Post},
+			{ID: "declared", SQL: "SELECT 1", Phase: scripts.Post, Dependencies: []scripts.Dependency{{Kind: "function-result", Name: "dbo.country"}}},
+			{ID: "independent", SQL: "SELECT 2", Phase: scripts.Post},
+		}
+		db.Functions = []Function{{Name: "dbo.country", Type: "nvarchar"}, {Name: "dbo.other", Type: "nvarchar"}}
+		inspect := func() map[string]string {
+			expectTarget(mock)
+			expectLevel(mock, []string{"dbo.country", "dbo.region"}, function("dbo.country", "N'ZW'"), function("dbo.region", "dbo.country()", "dbo.country"))
+			expectProbe(mock, "ZW")
+			file, err := Plan(ctx, db)
+			Expect(err).NotTo(HaveOccurred())
+			hashes := map[string]string{}
+			for _, item := range file.Actions {
+				Expect(item.Blocked).To(BeEmpty())
+				hashes[item.Script.ID] = item.State.PolicyHash
+			}
+			return hashes
+		}
+		before := inspect()
+		db.Functions[1].Nullable = true
+		Expect(inspect()).To(Equal(before))
+		db.Functions[0].Nullable = true
+		after := inspect()
+		Expect(after["independent"]).To(Equal(before["independent"]))
+		for _, id := range []string{"direct", "indirect", "declared"} {
+			Expect(after[id]).NotTo(Equal(before[id]), id)
+		}
+	})
+
 	DescribeTable("issues the same queries however many scripts call the modules",
 		func(ctx SpecContext, scriptCount int) {
 			modules := []fakeModule{function("dbo.country", "N'ZW'"), function("dbo.currency", "N'ZWL'"), function("dbo.region", "N'SADC'")}
@@ -257,7 +289,7 @@ var _ = Describe("Batched module observation", func() {
 		db.Functions = []Function{{Name: "dbo.country", Type: "nvarchar"}}
 		db.Scripts = []scripts.Script{{ID: "caller", Name: "PostDeployment_Caller", SQL: "EXEC dbo.load_codes; EXEC dbo.run_sql;", Phase: scripts.Post}}
 		expectTarget(mock)
-		expectLevel(mock, []string{"dbo.country", "dbo.load_codes", "dbo.run_sql"}, function("dbo.country", "N'ZW'"),
+		expectLevel(mock, []string{"dbo.load_codes", "dbo.run_sql"},
 			procedure("dbo.load_codes", "BEGIN BEGIN TRANSACTION; UPDATE dbo.AsCode SET CodeValue = '1'; COMMIT; END"),
 			procedure("dbo.run_sql", "BEGIN DECLARE @sql nvarchar(max) = N'SELECT 1'; EXEC(@sql); END"))
 
@@ -321,6 +353,27 @@ var _ = Describe("Batched module observation", func() {
 		Entry("its result changed", "N'MW'", "MW", nil, []string{"function-result-changed"}),
 		Entry("its body changed and the script declares that", "UPPER(N'zw')", "ZW", definitionDependencies("dbo.country"), []string{"function-definition-changed"}),
 	)
+
+	It("recognizes the former registry hash without masking other policy changes", func(ctx SpecContext) {
+		db.Functions = []Function{{Name: "dbo.country", Type: "nvarchar"}}
+		db.Scripts = []scripts.Script{{ID: "plain", SQL: "SELECT 1", Phase: scripts.Post}}
+		previous := db.Scripts[0]
+		previous.ContextPolicy = scripts.SourceHash(`[{"name":"dbo.country","type":"nvarchar","nullable":false}]`)
+		old, err := scripts.Build(scripts.PlanOptions{Target: db.Scope, Scripts: []scripts.Script{previous}})
+		Expect(err).NotTo(HaveOccurred())
+		inspect := func() scripts.Pending {
+			expectIdentity(mock)
+			expectLedger(mock, db.Scope, map[string]scripts.State{"plain": old.Scripts[0].State})
+			file, err := Plan(ctx, db)
+			Expect(err).NotTo(HaveOccurred())
+			return file.Actions[0]
+		}
+		current := inspect()
+		Expect(current.Selected).To(BeFalse())
+		Expect(current.State.PolicyHash).NotTo(Equal(old.Scripts[0].State.PolicyHash))
+		db.Scripts[0].NonTransactional = true
+		Expect(inspect().Reasons).To(Equal([]string{"policy-changed"}))
+	})
 
 	It("loads a reference chain one level per edge, following catalog references and definition calls", func(ctx SpecContext) {
 		db.Scripts = []scripts.Script{{ID: "chain", SQL: "SELECT dbo.a()", Phase: scripts.Post, Dependencies: definitionDependencies("dbo.a")}}

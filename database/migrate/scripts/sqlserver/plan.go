@@ -45,10 +45,6 @@ func prepare(ctx context.Context, opts Options) (Options, error) {
 	for i := range opts.Functions {
 		slices.Sort(opts.Functions[i].Prerequisites)
 	}
-	registryJSON, err := json.Marshal(opts.Functions)
-	if err != nil {
-		return Options{}, err
-	}
 	registered := map[string]bool{}
 	for _, f := range opts.Functions {
 		if _, err := scripts.QuoteName(f.Name); err != nil {
@@ -63,7 +59,7 @@ func prepare(ctx context.Context, opts Options) (Options, error) {
 		return Options{}, err
 	}
 	for i := range opts.Scripts {
-		opts.prepareScript(&opts.Scripts[i], scripts.SourceHash(string(registryJSON)))
+		opts.prepareScript(&opts.Scripts[i])
 	}
 	opts.Scripts, err = scripts.Ordered(opts.Scripts)
 	return opts, err
@@ -72,11 +68,11 @@ func prepare(ctx context.Context, opts Options) (Options, error) {
 // prepareScript sets s's effects and definitions from its analysis, adds the
 // prerequisites of the registered functions s calls and sorts its
 // declarations, so preparing a prepared script changes nothing.
-func (opts Options) prepareScript(s *scripts.Script, contextPolicy string) {
+func (opts Options) prepareScript(s *scripts.Script) {
 	analysis := opts.analysis[s.ID]
 	s.NoStatements = analysis.NoStatements
 	effects := analysis.Effects.Normalized()
-	s.Effects, s.Defines, s.ContextPolicy = &effects, analysis.Defines, contextPolicy
+	s.Effects, s.Defines = &effects, analysis.Defines
 	calls := slices.Clone(analysis.Calls)
 	for _, d := range s.Dependencies {
 		if d.Kind == "function-result" {
@@ -138,12 +134,18 @@ func plan(ctx context.Context, q queryer, opts Options) (PlanFile, error) {
 	if err != nil {
 		return PlanFile{}, err
 	}
+	registry, err := json.Marshal(opts.Functions)
+	if err != nil {
+		return PlanFile{}, err
+	}
 	file := PlanFile{Kind: PlanFileKind, Version: PlanFileVersion, Ledger: target.states, Absorbed: opts.absorbed,
 		Target: PlanTarget{Server: target.server, Database: target.database, Scope: opts.Scope},
-		Bundle: PlanBundle{Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema, Stage: opts.Stage, History: opts.History}}
+		Bundle: PlanBundle{RetryUncertain: opts.RetryUncertain, Scripts: opts.Scripts, Functions: opts.Functions, Schema: opts.Schema, Stage: opts.Stage, History: opts.History}}
 	migrationprogress.Update(ctx, "Resolving script execution order", 0, 0)
 	built, err := scripts.Build(scripts.PlanOptions{Target: file.Target.String(), Stage: opts.Stage, Scripts: opts.Scripts, Recorded: target.states,
-		Observations: target.observations, Modules: target.modules, SchemaWrites: schemaWrites(opts.Schema),
+		PreviousContextPolicy: scripts.SourceHash(string(registry)),
+		RetryUncertain:        opts.RetryUncertain,
+		Observations:          target.observations, Modules: target.modules, SchemaWrites: schemaWrites(opts.Schema),
 		Reads: target.reads, UntrackedReads: target.untracked, Answers: target.answers})
 	if err != nil {
 		return PlanFile{}, err
@@ -183,7 +185,7 @@ func planWarnings(file PlanFile, observed map[string][]string) []string {
 			out = append(out, fmt.Sprintf("script %s (%s) %s", item.Script.Name, item.Script.ID, warning))
 		}
 		if item.Script.NonTransactional {
-			out = append(out, fmt.Sprintf("script %s runs outside a transaction: a failure leaves it partial, blocked until reconciled", item.Script.ID))
+			out = append(out, fmt.Sprintf("script %s runs outside a transaction: a failure leaves it partial, %s", item.Script.ID, retryPolicy(file.Bundle.RetryUncertain)))
 		}
 		if (file.Bundle.Stage == nil && item.Script.Phase != scripts.Pre) || item.Script.Effects == nil {
 			continue
@@ -243,6 +245,15 @@ func observeTarget(ctx context.Context, q queryer, opts Options) (observedTarget
 			continue
 		}
 		o := opts.observe(ctx, epoch, s)
+		policy, err := json.Marshal(o.functions)
+		if err != nil {
+			return t, err
+		}
+		opts.Scripts[i].ContextPolicy = scripts.SourceHash(string(policy))
+		if len(o.functions) > 0 {
+			// A scoped hash must never look like a former full registry after a dependency disappears.
+			opts.Scripts[i].ContextPolicy = scripts.Digest("reachable-functions", string(policy))
+		}
 		t.observations[s.ID], t.warnings[s.ID] = o.inputs, o.warnings
 		for _, expression := range o.environment {
 			o.inputs[scripts.KindBuiltin+":"+expression] = epoch.observeEnvironment(ctx, expression)

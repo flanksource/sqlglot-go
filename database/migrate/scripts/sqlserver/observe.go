@@ -33,31 +33,40 @@ func newObservationEpoch(q queryer) *observationEpoch {
 }
 
 const (
-	ownTransaction   = "its own transaction inside the migration's: if it ends that transaction, or leaves one open, it is commit-unknown and blocked until reconciled"
+	ownTransaction   = "its own transaction inside the migration's: if it ends that transaction, or leaves one open, it is commit-unknown and "
 	untrackedDynamic = "dynamic SQL: what it reads is not tracked, so a change to it does not run the script again"
 )
+
+func retryPolicy(retry bool) string {
+	if retry {
+		return "eligible for retry on the next plan"
+	}
+	return "blocked until reconciled"
+}
 
 type observer struct {
 	*observationEpoch
 	visited          map[string]bool
 	inputs           map[string]scripts.Observation
 	modules          map[string]moduleSnapshot
+	functions        []Function
 	warnings         []string
 	environment      []string
 	explicit         bool
 	nonTransactional bool
+	retryUncertain   bool
 }
 
 // observe is what s depends on, observed in epoch: its inputs, and warnings
 // about what running it does that no input shows.
 func (opts Options) observe(ctx context.Context, epoch *observationEpoch, s scripts.Script) *observer {
 	o := &observer{observationEpoch: epoch, visited: map[string]bool{}, inputs: map[string]scripts.Observation{},
-		modules: map[string]moduleSnapshot{}, explicit: s.ExplicitDependencies, nonTransactional: s.NonTransactional}
+		modules: map[string]moduleSnapshot{}, explicit: s.ExplicitDependencies, nonTransactional: s.NonTransactional, retryUncertain: opts.RetryUncertain}
 	a := opts.analysis[s.ID]
 	registry := opts.Functions
 	defer func() { o.reduce(s, a) }()
 	if a.TransactionControl && !s.NonTransactional {
-		o.warnings = append(o.warnings, "controls "+ownTransaction)
+		o.warnings = append(o.warnings, "controls "+ownTransaction+retryPolicy(o.retryUncertain))
 	}
 	if len(registry) == 0 && len(s.Dependencies) == 0 {
 		return o
@@ -103,6 +112,13 @@ func (opts Options) observe(ctx context.Context, epoch *observationEpoch, s scri
 			continue
 		}
 		f := registry[index]
+		if f.Name != key {
+			// Verify differently cased registrations on case-sensitive databases.
+			if err := epoch.load(ctx, opts, []string{f.Name}); err != nil {
+				o.fail(key, err)
+				continue
+			}
+		}
 		registered, err := o.readModule(f.Name)
 		if err != nil {
 			o.fail(key, err)
@@ -111,6 +127,7 @@ func (opts Options) observe(ctx context.Context, epoch *observationEpoch, s scri
 		if registered.Schema+"."+registered.Name != key {
 			continue
 		}
+		o.functions = append(o.functions, f)
 		if err := o.result(ctx, f, key); err != nil {
 			o.fail(key, err)
 		}
