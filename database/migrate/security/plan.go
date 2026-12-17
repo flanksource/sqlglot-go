@@ -16,6 +16,10 @@ type PlanRequest struct {
 	Spec     Spec    `json:"spec"`
 	Declared Objects `json:"declared"`
 	Baseline State   `json:"baseline"`
+	// Server and Databases are the live server and the selected databases other
+	// than the target, for a spec that reaches beyond it.
+	Server    *ServerState `json:"server,omitempty"`
+	Databases []State      `json:"databases,omitempty"`
 }
 
 // desiredGrant is the privileges one grantee should hold on one concrete target.
@@ -30,8 +34,57 @@ type desiredGrant struct {
 
 func (g desiredGrant) key() string { return g.Grantee + "\x00" + g.Target.String() }
 
-// planActions derives the actions that bring the baseline to the spec.
+// planActions derives the actions that bring the baselines to the spec: the
+// server first, whose logins the users need, then each database.
 func planActions(d Dialect, req PlanRequest) ([]action, error) {
+	if err := req.Spec.validateServer(); err != nil {
+		return nil, err
+	}
+	var out []action
+	if req.Spec.usesServer() {
+		if _, ok := d.(serverDialect); !ok {
+			return nil, errNoServer(d)
+		}
+		if req.Server == nil {
+			return nil, fmt.Errorf("security: the request has no server state")
+		}
+		actions, err := serverActions(d, req)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, actions...)
+	}
+	for i, state := range slices.Concat([]State{req.Baseline}, req.Databases) {
+		target := i == 0
+		scoped := req
+		scoped.Baseline = state
+		var err error
+		if scoped.Spec, err = req.Spec.forDatabase(state.Database, target); err != nil {
+			return nil, err
+		}
+		scoped.Spec.Logins = req.Spec.Logins
+		if !target {
+			scoped.Declared = Objects{}
+		}
+		actions, err := databaseActions(d, scoped)
+		if err != nil {
+			if target {
+				return nil, err
+			}
+			return nil, fmt.Errorf("database %q: %w", state.Database, err)
+		}
+		if !target {
+			for i := range actions {
+				actions[i].Database = state.Database
+			}
+		}
+		out = append(out, actions...)
+	}
+	return out, nil
+}
+
+// databaseActions derives the actions of one database.
+func databaseActions(d Dialect, req PlanRequest) ([]action, error) {
 	roles := map[string]Role{}
 	for _, r := range req.Spec.Roles {
 		if _, dup := roles[r.Name]; dup {
@@ -40,7 +93,20 @@ func planActions(d Dialect, req PlanRequest) ([]action, error) {
 		if err := d.validateRole(r); err != nil {
 			return nil, err
 		}
+		if live, ok := req.Baseline.role(r.Name); ok && live.User {
+			return nil, fmt.Errorf("role %q is a user in the database", r.Name)
+		}
 		roles[r.Name] = r
+	}
+	actions := roleActions(req.Baseline, roles, d.roleAttributes())
+	users, err := userActions(req)
+	if err != nil {
+		return nil, err
+	}
+	actions = append(actions, users...)
+	// Users hold memberships and grants as roles do.
+	for _, u := range req.Spec.Users {
+		roles[u.Name] = Role{Name: u.Name, External: u.External, Partial: u.Partial, MemberOf: u.MemberOf}
 	}
 	desired, err := desiredGrants(d, req)
 	if err != nil {
@@ -49,7 +115,6 @@ func planActions(d Dialect, req PlanRequest) ([]action, error) {
 	if err := requirePrincipals(req, roles, desired); err != nil {
 		return nil, err
 	}
-	actions := roleActions(req.Baseline, roles, d.roleAttributes())
 	actions = append(actions, membershipActions(req.Baseline, roles)...)
 	grants, err := grantActions(req.Baseline, roles, desired)
 	return append(actions, grants...), err
@@ -104,7 +169,7 @@ func expandPermission(d Dialect, req PlanRequest, p Permission) ([]Target, []str
 	if t.Kind == KindDefaultTables || t.Kind == KindDefaultSequences {
 		return nil, nil, fmt.Errorf("permission target %q: declare default privileges with `default = true` on a %q target", p.Target, Star)
 	}
-	if t.Kind != KindDatabase && t.Schema != req.Schema {
+	if t.Schema != "" && t.Schema != req.Schema {
 		return nil, nil, fmt.Errorf("permission target %q is outside the migrated schema %q", p.Target, req.Schema)
 	}
 	if p.Default && !t.IsStar() {
@@ -119,6 +184,11 @@ func expandPermission(d Dialect, req PlanRequest, p Permission) ([]Target, []str
 		return nil, nil, err
 	}
 	if !t.IsStar() {
+		if len(p.Databases) > 0 || len(req.Databases) > 0 {
+			if err := requireTable(req, t); err != nil {
+				return nil, nil, err
+			}
+		}
 		return []Target{t}, privileges, nil
 	}
 	if p.Default && d.defaultOnSchema() {
@@ -143,6 +213,19 @@ func expandPermission(d Dialect, req PlanRequest, p Permission) ([]Target, []str
 	return targets, privileges, nil
 }
 
+// requireTable refuses a grant on a table one of several databases lacks: the
+// bundle creates its tables in the target only.
+func requireTable(req PlanRequest, t Target) error {
+	if t.Kind != KindTable && t.Kind != KindColumn {
+		return nil
+	}
+	same := func(name string) bool { return strings.EqualFold(name, t.Object) }
+	if !slices.ContainsFunc(req.Baseline.Tables, same) && !slices.ContainsFunc(req.Declared.Tables, same) {
+		return fmt.Errorf("permission target %q does not exist", t)
+	}
+	return nil
+}
+
 func expandPrivileges(catalog privileges, p Permission) ([]string, error) {
 	if len(p.Privileges) == 0 {
 		return nil, fmt.Errorf("permission for %s on %s has no privileges", p.Grantee, p.Target)
@@ -151,6 +234,8 @@ func expandPrivileges(catalog privileges, p Permission) ([]string, error) {
 	for _, privilege := range p.Privileges {
 		privilege = strings.ToUpper(strings.Join(strings.Fields(privilege), " "))
 		switch {
+		case (privilege == All || privilege == Star) && len(catalog.All) == 0:
+			return nil, fmt.Errorf("privilege %q is not valid for %s: name each privilege", privilege, p.Target)
 		case privilege == All || privilege == Star:
 			out = append(out, catalog.All...)
 		case slices.Contains(catalog.Allowed, privilege):
@@ -295,14 +380,14 @@ func grantActions(baseline State, roles map[string]Role, desired []desiredGrant)
 			continue
 		}
 		for _, privilege := range slices.Sorted(maps.Keys(current)) {
-			if !g.Privileges[privilege] {
+			if !g.Privileges[privilege] && !implied(baseline, Grant{Grantee: g.Grantee, Target: g.Target.String(), Privilege: privilege}) {
 				revokes = append(revokes, action{Kind: revoke, Grantee: g.Grantee, Target: g.Target, Privileges: []string{privilege}, Grantable: current[privilege]})
 			}
 		}
 	}
 	for _, g := range baseline.Grants {
 		r, managed := roles[g.Grantee]
-		if !managed || r.External || r.Partial || wanted[g.Grantee+"\x00"+g.Target] {
+		if !managed || r.External || r.Partial || wanted[g.Grantee+"\x00"+g.Target] || implied(baseline, g) {
 			continue
 		}
 		target, err := ParseTarget(g.Target)
@@ -312,6 +397,13 @@ func grantActions(baseline State, roles map[string]Role, desired []desiredGrant)
 		revokes = append(revokes, action{Kind: revoke, Grantee: g.Grantee, Target: target, Privileges: []string{g.Privilege}, Grantable: g.Grantable})
 	}
 	return mergePrivileges(append(grants, revokes...)), nil
+}
+
+// implied reports the grants CREATE LOGIN and CREATE USER make by themselves:
+// without them the principal could not connect, so they are never revoked.
+func implied(baseline State, g Grant) bool {
+	live, _ := baseline.role(g.Grantee)
+	return g.Target == KindServer && g.Privilege == "CONNECT SQL" || g.Target == KindDatabase && g.Privilege == "CONNECT" && live.User
 }
 
 // mergePrivileges folds the privilege actions that differ only in their

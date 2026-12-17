@@ -46,8 +46,8 @@ func loadSQLServerBundle(schemaFS fs.FS, cfg options) (sqlServerBundle, error) {
 		}
 	}
 	target := realm.Schemas[0]
-	if cfg.stage == nil && len(target.Tables)+len(target.Procs)+len(target.Funcs)+len(items) == 0 {
-		return sqlServerBundle{}, fmt.Errorf("SQL Server migration bundle %q declares no tables, routines or scripts", cfg.name)
+	if cfg.stage == nil && len(target.Tables)+len(target.Procs)+len(target.Funcs)+len(items) == 0 && request.Spec.Empty() {
+		return sqlServerBundle{}, fmt.Errorf("SQL Server migration bundle %q declares no tables, routines, scripts or permissions", cfg.name)
 	}
 	return sqlServerBundle{realm: realm, scripts: items, security: request}, nil
 }
@@ -104,6 +104,7 @@ func PendingSQLServer(ctx context.Context, db *sql.DB, schemaFS fs.FS, opts ...O
 			return SQLServerPending{}, err
 		}
 		pending.Security = &artifact
+		pending.Warnings = append(pending.Warnings, artifact.Warnings...)
 	}
 	for _, statement := range plan.File.SchemaStatements() {
 		pending.Statements = append(pending.Statements, statement.SQL)

@@ -127,6 +127,10 @@ type ApplyOptions struct {
 	LockTimeout time.Duration
 	CSV         csvdata.Options
 	Progress    func(string)
+	// PasswordDir receives the passwords generated for new logins (default
+	// security.DefaultPasswordDir); PasswordGenerated is told where each one is.
+	PasswordDir       string
+	PasswordGenerated func(security.PasswordFile)
 }
 
 // ApplyResult is the outcome of applying a schema artifact: Steps counts the

@@ -63,10 +63,14 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 		}
 		readScope.Objects = canonicalNames(slices.Concat(scope.Objects, references))
 	}
-	migrationprogress.Update(ctx, "Inspecting target schema", 0, 0)
-	insp, err := d.Inspect(ctx, q, readScope)
-	if err != nil {
-		return Artifact{}, fmt.Errorf("engine: %s inspect: %w", req.Dialect, err)
+	var insp Inspection
+	// A declared scope preserves what is not declared, so with nothing declared
+	// there is nothing to compare.
+	if scope.Mode != ScopeDeclared || len(scope.Objects) > 0 {
+		migrationprogress.Update(ctx, "Inspecting target schema", 0, 0)
+		if insp, err = d.Inspect(ctx, q, readScope); err != nil {
+			return Artifact{}, fmt.Errorf("engine: %s inspect: %w", req.Dialect, err)
+		}
 	}
 	if err := checkTableReferences(insp.Schema, req.Desired.Tables, references); err != nil {
 		return Artifact{}, err

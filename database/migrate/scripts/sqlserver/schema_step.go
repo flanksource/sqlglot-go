@@ -81,9 +81,6 @@ func validateSchema(a *engine.Artifact) error {
 	if a.Dialect != schemaDialect {
 		return fmt.Errorf("schema artifact is for dialect %q, not %q", a.Dialect, schemaDialect)
 	}
-	if len(a.Scope.Objects) == 0 {
-		return errors.New("schema artifact declares no objects")
-	}
 	return engine.Validate(*a)
 }
 

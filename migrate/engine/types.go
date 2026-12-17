@@ -32,9 +32,10 @@ const (
 )
 
 type Scope struct {
-	Mode    ScopeMode      `json:"mode"`
-	Schemas []string       `json:"schemas,omitempty"`
-	Objects []migrate.Name `json:"objects,omitempty"` // the managed objects in declared mode
+	Mode    ScopeMode `json:"mode"`
+	Schemas []string  `json:"schemas,omitempty"`
+	// Objects are the managed objects in declared mode; none means all of them.
+	Objects []migrate.Name `json:"objects,omitempty"`
 }
 
 // DroppedKind says what a forcing change removes.

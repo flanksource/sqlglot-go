@@ -136,6 +136,8 @@ func securityEvalContext(files []parsedHCLFile, input map[string]cty.Value) *hcl
 	sequences := map[string]cty.Value{}
 	qualifiedSequences := map[string]map[string]cty.Value{}
 	roles := map[string]cty.Value{}
+	logins := map[string]cty.Value{}
+	users := map[string]cty.Value{}
 	for _, file := range files {
 		for _, block := range file.body.Blocks {
 			if len(block.Labels) == 0 {
@@ -151,6 +153,10 @@ func securityEvalContext(files []parsedHCLFile, input map[string]cty.Value) *hcl
 				schemas[name] = refValue("schema:" + name)
 			case "role":
 				roles[name] = refValue("role:" + name)
+			case "login":
+				logins[name] = refValue("login:" + name)
+			case "user":
+				users[name] = refValue("user:" + name)
 			case "table":
 				schemaName := blockSchema(block, "public")
 				columns := map[string]cty.Value{}
@@ -202,6 +208,9 @@ func securityEvalContext(files []parsedHCLFile, input map[string]cty.Value) *hcl
 		"table":      objectValue(tables),
 		"sequence":   objectValue(sequences),
 		"role":       objectValue(roles),
+		"login":      objectValue(logins),
+		"user":       objectValue(users),
+		"server":     refValue(security.KindServer),
 		"database":   refValue(security.KindDatabase),
 		"var":        objectValue(input),
 		"PUBLIC":     cty.StringVal("PUBLIC"),
@@ -221,6 +230,7 @@ func securityEvalContext(files []parsedHCLFile, input map[string]cty.Value) *hcl
 		"EXECUTE":    cty.StringVal("EXECUTE"),
 		"ALTER":      cty.StringVal("ALTER"),
 		"CONTROL":    cty.StringVal("CONTROL"),
+		"SHOWPLAN":   cty.StringVal("SHOWPLAN"),
 	}
 	return &hcl.EvalContext{Variables: vars}
 }
@@ -269,6 +279,9 @@ func reference(value cty.Value) (string, error) {
 }
 
 func refList(value cty.Value, prefix string) ([]string, error) {
+	if value.IsNull() || !value.CanIterateElements() {
+		return nil, fmt.Errorf("expected a list of %s references", prefix)
+	}
 	var out []string
 	it := value.ElementIterator()
 	for it.Next() {
@@ -285,7 +298,18 @@ func refList(value cty.Value, prefix string) ([]string, error) {
 	return out, nil
 }
 
+func upperList(value cty.Value) ([]string, error) {
+	out, err := stringList(value)
+	for i := range out {
+		out[i] = strings.ToUpper(out[i])
+	}
+	return out, err
+}
+
 func stringList(value cty.Value) ([]string, error) {
+	if value.IsNull() || !value.CanIterateElements() {
+		return nil, fmt.Errorf("expected a list of strings")
+	}
 	var out []string
 	it := value.ElementIterator()
 	for it.Next() {
@@ -294,7 +318,7 @@ func stringList(value cty.Value) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.ToUpper(v))
+		out = append(out, v)
 	}
 	return out, nil
 }

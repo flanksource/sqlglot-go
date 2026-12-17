@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -22,9 +23,11 @@ func (sqlServer) defaultOnSchema() bool { return true }
 // deprecated ALL where it has one, and the data permissions on a schema.
 func (sqlServer) catalog(_ State, kind string) (privileges, bool) {
 	switch kind {
+	case KindServer:
+		return privileges{Allowed: sqlServerServerPermissions}, true
 	case KindDatabase:
 		return privileges{
-			Allowed: []string{"ALTER", "BACKUP DATABASE", "BACKUP LOG", "CONNECT", "CONTROL", "CREATE DEFAULT", "CREATE FUNCTION", "CREATE PROCEDURE", "CREATE RULE", "CREATE SCHEMA", "CREATE TABLE", "CREATE TYPE", "CREATE VIEW", "DELETE", "EXECUTE", "INSERT", "REFERENCES", "SELECT", "SHOWPLAN", "UPDATE", "VIEW DEFINITION"},
+			Allowed: []string{"ALTER", "BACKUP DATABASE", "BACKUP LOG", "CONNECT", "CONTROL", "CREATE DEFAULT", "CREATE FUNCTION", "CREATE PROCEDURE", "CREATE RULE", "CREATE SCHEMA", "CREATE TABLE", "CREATE TYPE", "CREATE VIEW", "DELETE", "EXECUTE", "INSERT", "REFERENCES", "SELECT", "SHOWPLAN", "UPDATE", "VIEW DATABASE STATE", "VIEW DEFINITION"},
 			All:     []string{"BACKUP DATABASE", "BACKUP LOG", "CREATE DEFAULT", "CREATE FUNCTION", "CREATE PROCEDURE", "CREATE RULE", "CREATE TABLE", "CREATE VIEW"},
 		}, true
 	case KindSchema:
@@ -46,7 +49,7 @@ func (sqlServer) catalog(_ State, kind string) (privileges, bool) {
 
 func (sqlServer) validateRole(r Role) error {
 	if len(r.Attributes) > 0 || r.ConnLimit != nil || r.Comment != nil {
-		return fmt.Errorf("role %q: SQL Server roles accept only external, partial and member_of", r.Name)
+		return fmt.Errorf("role %q: SQL Server roles accept only external, partial, member_of and databases", r.Name)
 	}
 	if r.Name == Public {
 		return fmt.Errorf("role %q: declare grants to PUBLIC with `to = PUBLIC`", r.Name)
@@ -84,22 +87,45 @@ func sqlServerPrincipal(name string) string {
 	return sqlServerQuote(name)
 }
 
-func (sqlServer) render(_ State, a action) (string, error) {
+func (d sqlServer) render(_ State, a action) (string, error) {
+	statement, err := d.statement(a)
+	if err != nil {
+		return "", err
+	}
+	database := a.Database
+	if a.Target.Kind == KindServer {
+		// Server permissions can only be granted from master.
+		database = "master"
+	}
+	if database == "" {
+		return statement, nil
+	}
+	return sqlServerIn(database, statement), nil
+}
+
+func (sqlServer) statement(a action) (string, error) {
+	if statement, ok := renderSQLServerLogin(a); ok {
+		return statement, nil
+	}
+	alterRoleOf := "ALTER ROLE "
+	if a.Server {
+		alterRoleOf = "ALTER SERVER ROLE "
+	}
 	role, parent := sqlServerQuote(a.Role), sqlServerQuote(a.Parent)
 	switch a.Kind {
 	case createRole:
 		return "CREATE ROLE " + role, nil
 	case addMember:
-		return "ALTER ROLE " + parent + " ADD MEMBER " + role, nil
+		return alterRoleOf + parent + " ADD MEMBER " + role, nil
 	case dropMember:
-		return "ALTER ROLE " + parent + " DROP MEMBER " + role, nil
+		return alterRoleOf + parent + " DROP MEMBER " + role, nil
 	case alterRole, commentRole:
 		return "", fmt.Errorf("security: SQL Server roles have no attributes or comments (role %q)", a.Role)
 	}
 	t := a.Target
 	var on string
 	switch t.Kind {
-	case KindDatabase:
+	case KindDatabase, KindServer:
 	case KindSchema:
 		on = " ON SCHEMA::" + sqlServerQuote(t.Schema)
 	case KindTable:
@@ -153,41 +179,39 @@ WHERE p.state IN ('G', 'W')
   AND (p.class = 0 OR (p.class = 3 AND s.name = @p1) OR (p.class = 1 AND os.name = @p1 AND o.type IN ('U', 'V')))`
 
 const sqlServerRolesQuery = `
-SELECT r.name, m.name
+SELECT r.name, m.name, CAST(CASE WHEN r.type = 'R' THEN 0 ELSE 1 END AS bit), sp.name
 FROM sys.database_principals r
+LEFT JOIN sys.server_principals sp ON sp.sid = r.sid AND r.type IN ('S', 'U', 'G')
 LEFT JOIN sys.database_role_members rm ON rm.member_principal_id = r.principal_id
 LEFT JOIN sys.database_principals m ON m.principal_id = rm.role_principal_id
-WHERE r.type = 'R' AND r.name IN (%s)
+WHERE r.type IN ('R', 'S', 'U', 'G') AND (r.name IN (%s) OR sp.name IN (%s))
 ORDER BY r.name, m.name`
 
 func (sqlServer) inspect(ctx context.Context, q querier, req inspectRequest) (State, error) {
 	var state State
-	names := make([]string, len(req.Grantees))
-	for i, name := range req.Grantees {
-		names[i] = name
-		if name == Public {
-			names[i] = sqlServerPublic
+	names := sqlServerNames(req.Grantees)
+	if state.Database = req.Database; state.Database == "" {
+		if err := q.QueryRowContext(ctx, `SELECT DB_NAME()`).Scan(&state.Database); err != nil {
+			return state, fmt.Errorf("security: read database: %w", err)
 		}
 	}
-	if err := q.QueryRowContext(ctx, `SELECT DB_NAME()`).Scan(&state.Database); err != nil {
-		return state, fmt.Errorf("security: read database: %w", err)
-	}
 	var err error
-	if state.Tables, err = queryStrings(ctx, q, `SELECT o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id WHERE s.name = @p1 AND o.type IN ('U', 'V')`, req.Schema); err != nil {
+	if state.Tables, err = queryStrings(ctx, q, systemViews(req.Database, `SELECT o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id WHERE s.name = @p1 AND o.type IN ('U', 'V')`), req.Schema); err != nil {
 		return state, fmt.Errorf("security: list tables: %w", err)
 	}
-	if state.Principals, err = queryStrings(ctx, q, `SELECT CASE WHEN name = 'public' THEN 'PUBLIC' ELSE name END FROM sys.database_principals WHERE name IN (`+placeholders(1, len(names))+`)`, anys(names)...); err != nil {
+	if state.Principals, err = queryStrings(ctx, q, systemViews(req.Database, `SELECT CASE WHEN name = 'public' THEN 'PUBLIC' ELSE name END FROM sys.database_principals WHERE name IN (`+placeholders(1, len(names))+`)`), anys(names)...); err != nil {
 		return state, fmt.Errorf("security: list principals: %w", err)
 	}
-	if state.Roles, err = sqlServerRoles(ctx, q, names); err != nil {
+	if state.Roles, err = sqlServerRoles(ctx, q, systemViews(req.Database, fmt.Sprintf(sqlServerRolesQuery, placeholders(1, len(names)), placeholders(len(names)+1, len(req.Logins)))), anys(slices.Concat(names, req.Logins))...); err != nil {
 		return state, err
 	}
-	state.Grants, err = queryGrants(ctx, q, fmt.Sprintf(sqlServerGrantsQuery, placeholders(2, len(names))), append([]any{req.Schema}, anys(names)...)...)
+	state.Grants, err = queryGrants(ctx, q, systemViews(req.Database, fmt.Sprintf(sqlServerGrantsQuery, placeholders(2, len(names)))), append([]any{req.Schema}, anys(names)...)...)
 	return state, err
 }
 
-func sqlServerRoles(ctx context.Context, q querier, names []string) (_ []RoleState, returnErr error) {
-	rows, err := q.QueryContext(ctx, fmt.Sprintf(sqlServerRolesQuery, placeholders(1, len(names))), anys(names)...)
+// sqlServerRoles reads rows of principal, role it is in, whether it is a user, and its login.
+func sqlServerRoles(ctx context.Context, q querier, query string, args ...any) (_ []RoleState, returnErr error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("security: read roles: %w", err)
 	}
@@ -195,12 +219,16 @@ func sqlServerRoles(ctx context.Context, q querier, names []string) (_ []RoleSta
 	var out []RoleState
 	for rows.Next() {
 		var name string
-		var parent *string
-		if err := rows.Scan(&name, &parent); err != nil {
+		var parent, login *string
+		var user bool
+		if err := rows.Scan(&name, &parent, &user, &login); err != nil {
 			return nil, fmt.Errorf("security: read roles: %w", err)
 		}
 		if len(out) == 0 || out[len(out)-1].Name != name {
-			out = append(out, RoleState{Name: name})
+			out = append(out, RoleState{Name: name, User: user})
+			if login != nil {
+				out[len(out)-1].Login = *login
+			}
 		}
 		if parent != nil {
 			out[len(out)-1].MemberOf = append(out[len(out)-1].MemberOf, *parent)

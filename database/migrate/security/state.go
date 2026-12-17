@@ -1,8 +1,6 @@
 package security
 
 import (
-	"context"
-	"database/sql"
 	"reflect"
 	"slices"
 	"sort"
@@ -26,13 +24,15 @@ type State struct {
 	Grants []Grant `json:"grants,omitempty"`
 }
 
-// RoleState is a live role.
+// RoleState is a live role, or a user with the login it maps to.
 type RoleState struct {
 	Name       string          `json:"name"`
 	Attributes map[string]bool `json:"attributes,omitempty"`
 	ConnLimit  int64           `json:"connLimit,omitempty"`
 	Comment    *string         `json:"comment,omitempty"`
 	MemberOf   []string        `json:"memberOf,omitempty"`
+	User       bool            `json:"user,omitempty"`
+	Login      string          `json:"login,omitempty"`
 }
 
 // Grant is one live privilege.
@@ -48,23 +48,6 @@ type Grant struct {
 type Objects struct {
 	Tables    []string `json:"tables,omitempty"`
 	Sequences []string `json:"sequences,omitempty"`
-}
-
-// Inspect reads the live state the spec's roles and grantees have in schema.
-func Inspect(ctx context.Context, db *sql.DB, dialect, schema string, spec Spec) (State, error) {
-	return inspect(ctx, db, dialect, schema, spec)
-}
-
-func inspect(ctx context.Context, q querier, dialect, schema string, spec Spec) (State, error) {
-	d, err := Lookup(dialect)
-	if err != nil {
-		return State{}, err
-	}
-	state, err := d.inspect(ctx, q, inspectRequest{Schema: schema, Grantees: spec.grantees()})
-	if err != nil {
-		return State{}, err
-	}
-	return state.normalized(), nil
 }
 
 func (s State) role(name string) (RoleState, bool) {
@@ -90,6 +73,19 @@ func (s State) normalized() State {
 }
 
 func grantKey(g Grant) string { return g.Grantee + "\x00" + g.Target + "\x00" + g.Privilege }
+
+// requestDrifted reports whether anything fresh read differs from the plan's baselines.
+func requestDrifted(planned, fresh PlanRequest) bool {
+	if drifted(planned.Baseline, fresh.Baseline) || !reflect.DeepEqual(planned.Server, fresh.Server) || len(planned.Databases) != len(fresh.Databases) {
+		return true
+	}
+	for i, state := range planned.Databases {
+		if drifted(state, fresh.Databases[i]) {
+			return true
+		}
+	}
+	return false
+}
 
 // drifted reports whether the security fresh reads differs from baseline. The
 // objects the schema step created since baseline was read are left out, so

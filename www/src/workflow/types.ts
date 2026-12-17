@@ -206,6 +206,8 @@ export type ScriptApplyResult = {
   failed?: ScriptFailure[];
   skipped?: { script: string; dependency: string }[];
   warnings?: ScriptFailure[];
+  /** What the roles and permissions after the scripts did. */
+  security?: UnitResult;
 };
 export type MigrationPayload = {
   mode: "plan" | "apply";

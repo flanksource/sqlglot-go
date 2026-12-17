@@ -14,7 +14,11 @@ type privileges struct {
 
 // action is one change the planner wants, rendered to SQL by a dialect.
 type action struct {
-	Kind       actionKind
+	Kind actionKind
+	// Server marks a change to a login; Database names the database to run in
+	// when it is not the target.
+	Server     bool
+	Database   string
 	Role       string
 	Parent     string
 	Grantee    string
@@ -26,6 +30,8 @@ type action struct {
 	Attributes map[string]bool
 	ConnLimit  *int64
 	Comment    *string
+	// PasswordHash is the hash of a created or changed login.
+	PasswordHash string
 }
 
 type actionKind int
@@ -39,6 +45,13 @@ const (
 	grant
 	revoke
 	revokeGrantOption
+	createLogin
+	setPassword
+	setDefaultDatabase
+	enableLogin
+	disableLogin
+	createUser
+	mapUser
 )
 
 // destructive reports whether the action takes something away.
@@ -71,6 +84,10 @@ type Dialect interface {
 type inspectRequest struct {
 	Schema   string
 	Grantees []string
+	// Database is the database to read when it is not the session's own.
+	Database string
+	// Logins are the logins whose users to read, whatever the users are called.
+	Logins []string
 }
 
 // Lookup returns the security dialect of a migration dialect.

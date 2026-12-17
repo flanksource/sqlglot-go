@@ -27,11 +27,29 @@ var _ = Describe("Declared scope", func() {
 		Expect(engine.Validate(a)).To(Succeed())
 	})
 
-	It("is an error without objects to manage", func() {
+	It("manages every object when it names none, still preserving the undeclared ones", func() {
 		req := f.request(engine.ScopeDeclared)
 		req.Scope.Objects = nil
-		_, err := engine.Plan(req)
-		Expect(err).To(MatchError(ContainSubstring("declared scope must name the objects it manages")))
+		req.Current = worldSchema(map[string]string{"orders": "int", "parent": "int", "retired": "int"})
+		retired := changeID("drop", "table", "retired", "")
+		f.changes = []migrate.Change{{ID: retired, Action: "drop", Kind: "table", Object: tableName("retired")}}
+		req.Desired = worldSchema(map[string]string{"orders": "int", "parent": "int"})
+		a, err := engine.Plan(req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(a.Desired.Tables).To(HaveLen(2))
+		Expect(a.Changes).To(BeEmpty())
+		Expect(changeIDs(a.Preserved)).To(Equal([]string{retired}))
+		Expect(engine.Validate(a)).To(Succeed())
+	})
+
+	It("plans nothing live, and inspects nothing, when nothing is declared", func() {
+		a, err := engine.PlanLive(context.Background(), unusedQuerier{}, engine.PlanLiveRequest{
+			Dialect: f.name, Scope: engine.Scope{Mode: engine.ScopeDeclared, Schemas: []string{"dbo"}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(f.scopes).To(BeEmpty())
+		Expect(a.Units).To(BeEmpty())
+		Expect(engine.Validate(a)).To(Succeed())
 	})
 
 	It("is defaulted by PlanLive to every object of the desired schema, and recorded in the artifact scope", func() {

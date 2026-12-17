@@ -102,7 +102,8 @@ func Apply(ctx context.Context, db *sql.DB, opts ApplyOptions) (any, error) {
 		if err != nil {
 			return result, err
 		}
-		return result, applySecurity(ctx, db, pf, opts)
+		err = applySecurity(ctx, db, pf, opts, result.AddSecurity)
+		return result, err
 	case pf.csv != nil:
 		if opts.Dialect != "sqlserver" {
 			return nil, fmt.Errorf("CSV migrations require SQL Server")
@@ -113,16 +114,17 @@ func Apply(ctx context.Context, db *sql.DB, opts ApplyOptions) (any, error) {
 	if err != nil {
 		return result, err
 	}
-	return result, applySecurity(ctx, db, pf, opts)
+	err = applySecurity(ctx, db, pf, opts, result.addSecurity)
+	return result, err
 }
 
 // applySchema forgets what the bundle ledger recorded for the artifact's
 // schemas before the first unit can commit, so even a failed run makes the
 // next Apply plan, and again afterwards, for an Apply that recorded its plan
 // while this one ran.
-func applySchema(ctx context.Context, db *sql.DB, a engine.Artifact, opts ApplyOptions) (any, error) {
+func applySchema(ctx context.Context, db *sql.DB, a engine.Artifact, opts ApplyOptions) (ApplyResult, error) {
 	if err := bundle.ForgetRecordedSchemas(ctx, db, a.Dialect, a.Scope.Schemas); err != nil {
-		return nil, err
+		return ApplyResult{Hash: a.Hash, Outcome: engine.Failed}, err
 	}
 	result, err := engine.Apply(ctx, db, applyRequest(a, opts))
 	return applyResult(result), errors.Join(err, bundle.ForgetRecordedSchemas(ctx, db, a.Dialect, a.Scope.Schemas))
