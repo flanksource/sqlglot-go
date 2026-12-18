@@ -8,6 +8,7 @@
 package access
 
 import (
+	"github.com/flanksource/sqlglot-go/sqlglot/access/analysis"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/sqlglot"
@@ -65,6 +66,7 @@ const (
 // Node is one statement of a T-SQL body, or the IF, WHILE or TRY around the
 // statements it governs. A statement that accesses nothing is no node.
 type Node struct {
+	Analysis    *analysis.Statement `json:"-"`
 	sourceRange sqlglot.SourceRange
 	Kind        NodeKind `json:"kind"`
 	// Line is the 1-based line the statement starts on; Text is the statement

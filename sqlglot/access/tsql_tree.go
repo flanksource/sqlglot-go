@@ -109,7 +109,7 @@ func (b *tsqlBody) one() []Node {
 	if len(read.read.accesses) == 0 && len(read.read.dynamic) == 0 {
 		return nil
 	}
-	return []Node{{Kind: StatementNode, Line: read.line, Text: read.text, Accesses: read.read.accesses, Dynamic: read.read.dynamic}}
+	return []Node{{Kind: StatementNode, Line: read.line, Text: read.text, Accesses: read.read.accesses, Analysis: read.read.analysis, Dynamic: read.read.dynamic}}
 }
 
 // block reads the statements up to the END that closes the BEGIN just read.
@@ -126,7 +126,7 @@ func (b *tsqlBody) block() []Node {
 
 // controlled is the IF or WHILE read opens, over the statement it governs.
 func (b *tsqlBody) controlled(read tsqlStatement) Node {
-	node := Node{Kind: IfNode, Line: read.line, Text: read.text, Accesses: read.read.accesses, Condition: read.cond.text}
+	node := Node{Kind: IfNode, Line: read.line, Text: read.text, Accesses: read.read.accesses, Analysis: read.read.analysis, Condition: read.cond.text}
 	if read.cond.loop {
 		node.Kind = WhileNode
 	}

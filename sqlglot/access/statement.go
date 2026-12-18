@@ -3,6 +3,7 @@ package access
 import (
 	"errors"
 	"fmt"
+	"github.com/flanksource/sqlglot-go/sqlglot/access/analysis"
 	"maps"
 	"strconv"
 
@@ -11,6 +12,7 @@ import (
 
 // StatementOptions say how ReadStatement reads one statement.
 type StatementOptions struct {
+	OnAnalysis func(*analysis.Statement)
 	// Dialect is the sqlglot dialect the statement is written in.
 	Dialect string
 	// DefaultSchema is the schema an unqualified name is in: dbo in T-SQL,
@@ -32,6 +34,9 @@ func ReadStatement(text string, opts StatementOptions) ([]Access, error) {
 		return nil, errors.New("access: a statement is read in a dialect with a default schema")
 	}
 	read, err := readStatement(text, statementContext{StatementOptions: opts})
+	if err == nil && opts.OnAnalysis != nil && read.analysis != nil {
+		opts.OnAnalysis(read.analysis)
+	}
 	return read.accesses, err
 }
 
@@ -50,6 +55,7 @@ type statementContext struct {
 // statementRead is what one statement does: its accesses, then the
 // statements the dynamic SQL it runs holds, and the variables it assigns.
 type statementRead struct {
+	analysis *analysis.Statement
 	accesses []Access
 	dynamic  []Node
 	assigned []assignment
@@ -85,6 +91,12 @@ func readStatement(text string, ctx statementContext) (statementRead, error) {
 	}
 	r := &reader{ctx: ctx, ctes: map[string]bool{}, targets: map[*sqlglot.Expression]bool{},
 		sourced: map[*sqlglot.Expression]bool{}, seen: map[string]bool{}}
+	switch root.Class {
+	case "Select", "Union", "Intersect", "Except", "Insert", "Update", "Delete", "Merge":
+		if !ctx.IntoVariables || child(root, "into") == nil {
+			return r.analyzed(root)
+		}
+	}
 	if err := r.statement(root); err != nil {
 		return statementRead{}, err
 	}
@@ -199,4 +211,31 @@ func list(e *sqlglot.Expression, key string) []*sqlglot.Expression {
 	}
 	value, _ := e.Args[key].([]*sqlglot.Expression)
 	return value
+}
+
+func (r *reader) analyzed(root *sqlglot.Expression) (statementRead, error) {
+	stmt, err := analysis.Analyze(root, r.ctx.Dialect, nil)
+	if err != nil {
+		var unsupported *analysis.UnsupportedSQLError
+		if errors.As(err, &unsupported) {
+			return statementRead{}, &UnsupportedSQLError{Class: unsupported.Class}
+		}
+		return statementRead{}, err
+	}
+	if root.Class == "Select" {
+		r.assign(root)
+	}
+	for _, event := range stmt.Events {
+		id := event.Ref
+		ref := tableRef{catalog: id.Module, schema: id.Package, name: id.Type}
+		switch id.NodeType {
+		case "table":
+			r.table(Kind(event.Mode), ref)
+		case "function":
+			if _, builtin := sqlglot.LookupBuiltin(id.Type, r.ctx.Dialect); !builtin || id.Package != "" {
+				r.call(ref)
+			}
+		}
+	}
+	return statementRead{analysis: stmt, accesses: append(r.writes, r.reads...), assigned: r.assigned}, nil
 }
