@@ -4,14 +4,25 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
 
 // Table represents a database table or view
 type Table struct {
-	Schema  string
-	Name    string
-	Type    string // "table" or "view"
-	ViewDef string // SQL definition for views
+	Schema     string
+	Name       string
+	Type       string // "table" or "view"
+	ViewDef    string // SQL definition for views
+	CreateDate *time.Time
+	// RowCount is the catalogue's row count from partition metadata; nil for a
+	// view or a dialect that does not report one.
+	RowCount *int64
+}
+
+// Identity is an identity column's seed and increment.
+type Identity struct {
+	Seed      int64
+	Increment int64
 }
 
 // Column represents a table column
@@ -21,6 +32,9 @@ type Column struct {
 	DataType         string
 	IsNullable       bool
 	DefaultValue     *string
+	DefaultName      string // the default constraint's name, when it has one
+	Identity         *Identity
+	Collation        string
 	Position         int
 	IsAutoIncrement  bool
 	IsPrimaryKey     bool
@@ -34,13 +48,16 @@ type Column struct {
 
 // Index represents a table index
 type Index struct {
-	TableName string
-	IndexName string
-	IsUnique  bool
-	IsPrimary bool
-	Columns   []string // Ordered list of column names
-	Type      string   // btree, hash, gin, gist, etc.
-	Condition string   // WHERE clause for partial indexes
+	TableName   string
+	IndexName   string
+	IsUnique    bool
+	IsPrimary   bool
+	IsClustered bool
+	Columns     []string // Key columns in key order
+	Included    []string // Non-key (INCLUDE) columns
+	Descending  []string // Key columns sorted descending
+	Type        string   // btree, hash, gin, gist, CLUSTERED, NONCLUSTERED, etc.
+	Condition   string   // WHERE clause for partial indexes
 }
 
 // ForeignKey represents a foreign key constraint
@@ -51,6 +68,8 @@ type ForeignKey struct {
 	RefTableName   string
 	RefColumnName  string
 	ConstraintName string
+	OnDelete       string // referential action as DDL spells it, e.g. "NO ACTION", "SET NULL"
+	OnUpdate       string
 }
 
 // StoredProc represents a stored procedure or function
@@ -61,6 +80,7 @@ type StoredProc struct {
 	Type       string // "procedure" or "function"
 	SQL        string // Complete SQL body/definition
 	ReturnType string // For functions: the SQL return type (e.g. "int", "TABLE"); empty for procedures
+	CreateDate *time.Time
 }
 
 // ProcParam represents a stored procedure parameter
@@ -68,15 +88,21 @@ type ProcParam struct {
 	ProcID    string
 	ProcName  string
 	ParamName string
-	DataType  string
-	Position  int
+	DataType  string // the bare type name
+	// SQLType is the type as declared, e.g. "varchar(2)" or, for a table-valued
+	// parameter, the qualified type "dbo.FieldList".
+	SQLType    string
+	IsOutput   bool
+	IsReadOnly bool
+	Position   int
 }
 
 // Trigger represents a database trigger attached to a table.
 //
 // Event is one or more trigger events, comma-joined when a single trigger
 // fires on multiple DML actions (e.g. "INSERT,UPDATE"). Timing is "AFTER"
-// or "INSTEAD OF" for SQL Server, which does not support BEFORE triggers.
+// or "INSTEAD OF"; SQL Server "BEFORE" triggers map to "AFTER" since the
+// engine does not support true BEFORE semantics.
 type Trigger struct {
 	Schema     string
 	Name       string
@@ -85,6 +111,7 @@ type Trigger struct {
 	Timing     string
 	IsDisabled bool
 	SQL        string // CREATE TRIGGER body from OBJECT_DEFINITION
+	CreateDate *time.Time
 }
 
 // Inspector provides database introspection capabilities.

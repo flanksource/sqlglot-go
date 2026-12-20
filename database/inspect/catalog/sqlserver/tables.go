@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
 
 // Schemas lists non-system schemas, optionally restricted to names.
@@ -36,6 +37,8 @@ const (
 // ("BASE TABLE" or "VIEW"); Definition is the view body, empty for tables and
 // nil when the catalog withholds it.
 type Table struct {
+	CreateDate *time.Time
+	RowCount   *int64
 	Schema     string
 	Name       string
 	Type       string
@@ -48,12 +51,16 @@ func Tables(ctx context.Context, q Queryer, scope Scope, tableType TableType) ([
 		return nil, err
 	}
 	var b binds
+	detail := ""
+	if scope.Details {
+		detail = ", o.create_date, (SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id=o.object_id AND p.index_id IN (0, 1))"
+	}
 	schema, kind := b.add(scope.Schema), b.add(string(tableType))
 	query := fmt.Sprintf(`SELECT
 			t.TABLE_SCHEMA,
 			t.TABLE_NAME,
 			t.TABLE_TYPE,
-			CASE WHEN t.TABLE_TYPE = 'VIEW' THEN %s ELSE '' END AS VIEW_DEF
+			CASE WHEN t.TABLE_TYPE = 'VIEW' THEN %s ELSE '' END AS VIEW_DEF%s
 		FROM INFORMATION_SCHEMA.TABLES t
 		JOIN sys.schemas s ON s.name = t.TABLE_SCHEMA
 		LEFT JOIN sys.objects o
@@ -65,11 +72,15 @@ func Tables(ctx context.Context, q Queryer, scope Scope, tableType TableType) ([
 			ELSE t.TABLE_TYPE
 		END%s
 		ORDER BY t.TABLE_NAME`,
-		b.definition("OBJECT_DEFINITION(o.object_id)", scope.DefinitionLimit), schema, kind, b.in("t.TABLE_NAME", scope.Names))
+		b.definition("OBJECT_DEFINITION(o.object_id)", scope.DefinitionLimit), detail, schema, kind, b.in("t.TABLE_NAME", scope.Names))
 	return collect(ctx, q, catalogQuery{Text: query, Args: b.args}, func(rows Rows) (Table, error) {
 		var t Table
 		var definition sql.NullString
-		err := rows.Scan(&t.Schema, &t.Name, &t.Type, &definition)
+		dest := []any{&t.Schema, &t.Name, &t.Type, &definition}
+		if scope.Details {
+			dest = append(dest, &t.CreateDate, &t.RowCount)
+		}
+		err := rows.Scan(dest...)
 		t.Definition = nullableString(definition)
 		return t, err
 	})
@@ -86,6 +97,7 @@ func Tables(ctx context.Context, q Queryer, scope Scope, tableType TableType) ([
 // IdentityIncrement are set for identity columns. Computed and
 // UserDefinedType flag columns DDL generation cannot reproduce.
 type Column struct {
+	Collation         string
 	Table             string
 	Name              string
 	DataType          string
@@ -118,6 +130,10 @@ func Columns(ctx context.Context, q Queryer, scope Scope) ([]Column, error) {
 	}
 	var b binds
 	schema := b.add(scope.Schema)
+	detail := ""
+	if scope.Details {
+		detail = ", COALESCE(sc.collation_name,'')"
+	}
 	query := fmt.Sprintf(`SELECT
 			c.TABLE_NAME,
 			c.COLUMN_NAME,
@@ -127,7 +143,7 @@ func Columns(ctx context.Context, q Queryer, scope Scope) ([]Column, error) {
 			c.ORDINAL_POSITION,
 			c.CHARACTER_MAXIMUM_LENGTH,
 			c.NUMERIC_PRECISION,
-			c.NUMERIC_SCALE,
+			COALESCE(c.NUMERIC_SCALE,c.DATETIME_PRECISION),
 			CASE WHEN pk.COLUMN_NAME IS NULL THEN 0 ELSE 1 END,
 			CASE WHEN uq.COLUMN_NAME IS NULL THEN 0 ELSE 1 END,
 			sc.is_identity,
@@ -138,7 +154,7 @@ func Columns(ctx context.Context, q Queryer, scope Scope) ([]Column, error) {
 			CAST(idc.seed_value AS bigint),
 			CAST(idc.increment_value AS bigint),
 			sc.is_computed,
-			ty.is_user_defined
+			ty.is_user_defined%s
 		FROM INFORMATION_SCHEMA.COLUMNS c
 		LEFT JOIN sys.schemas ss ON ss.name = c.TABLE_SCHEMA
 		LEFT JOIN sys.objects so ON so.schema_id = ss.schema_id AND so.name = c.TABLE_NAME
@@ -152,22 +168,27 @@ func Columns(ctx context.Context, q Queryer, scope Scope) ([]Column, error) {
 		  ON uq.TABLE_SCHEMA = c.TABLE_SCHEMA AND uq.TABLE_NAME = c.TABLE_NAME AND uq.COLUMN_NAME = c.COLUMN_NAME
 		WHERE c.TABLE_SCHEMA = %s%s
 		ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION`,
-		keyColumns("SELECT", "PRIMARY KEY", schema), keyColumns("SELECT DISTINCT", "UNIQUE", schema),
+		detail, keyColumns("PRIMARY KEY", schema), keyColumns("UNIQUE", schema),
 		schema, b.in("c.TABLE_NAME", scope.Names))
-	return collect(ctx, q, catalogQuery{Text: query, Args: b.args}, scanColumn)
+	return collect(ctx, q, catalogQuery{Text: query, Args: b.args}, func(rows Rows) (Column, error) { return scanColumn(rows, scope.Details) })
 }
 
-func keyColumns(selectClause, constraintType, schema string) string {
-	return fmt.Sprintf(`%s ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.COLUMN_NAME
+func keyColumns(constraintType, schema string) string {
+	column, group := "ku.COLUMN_NAME", ""
+	if constraintType == "UNIQUE" {
+		column = "MAX(ku.COLUMN_NAME)"
+		group = " GROUP BY ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.CONSTRAINT_NAME HAVING COUNT(*) = 1"
+	}
+	return fmt.Sprintf(`SELECT DISTINCT ku.TABLE_SCHEMA, ku.TABLE_NAME, %s AS COLUMN_NAME
 			FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
 			JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
 			  ON ku.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
 			 AND ku.TABLE_SCHEMA = tc.TABLE_SCHEMA
 			 AND ku.TABLE_NAME = tc.TABLE_NAME
-			WHERE tc.CONSTRAINT_TYPE = '%s' AND tc.TABLE_SCHEMA = %s`, selectClause, constraintType, schema)
+			WHERE tc.CONSTRAINT_TYPE = '%s' AND tc.TABLE_SCHEMA = %s%s`, column, constraintType, schema, group)
 }
 
-func scanColumn(rows Rows) (Column, error) {
+func scanColumn(rows Rows, details bool) (Column, error) {
 	var c Column
 	var nullable, primaryKey, unique int
 	var defaultValue, defaultName sql.NullString
@@ -176,9 +197,13 @@ func scanColumn(rows Rows) (Column, error) {
 	// a bool into an int fails. NULL when the sys.objects join misses.
 	var identity, computed, userDefined sql.NullBool
 	var seed, increment sql.NullInt64
-	if err := rows.Scan(&c.Table, &c.Name, &c.DataType, &nullable, &defaultValue, &c.Position,
+	dest := []any{&c.Table, &c.Name, &c.DataType, &nullable, &defaultValue, &c.Position,
 		&charMax, &numPrecision, &numScale, &primaryKey, &unique, &identity,
-		&maxLength, &precision, &scale, &defaultName, &seed, &increment, &computed, &userDefined); err != nil {
+		&maxLength, &precision, &scale, &defaultName, &seed, &increment, &computed, &userDefined}
+	if details {
+		dest = append(dest, &c.Collation)
+	}
+	if err := rows.Scan(dest...); err != nil {
 		return c, err
 	}
 	c.Nullable, c.PrimaryKey, c.Unique = nullable == 1, primaryKey == 1, unique == 1

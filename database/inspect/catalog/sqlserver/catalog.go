@@ -51,6 +51,9 @@ func (d sqlDB) QueryContext(ctx context.Context, query string, args ...any) (Row
 
 // Scope selects the catalog rows a query returns.
 type Scope struct {
+	PriorDefinition func(schema, name string) string
+	// Details includes SQL Server declarations, creation dates and row estimates.
+	Details bool
 	// Schema is the owning schema; required.
 	Schema string
 	// Names restricts rows to these owning objects (tables for table-level
