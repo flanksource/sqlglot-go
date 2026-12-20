@@ -162,10 +162,17 @@ func (i *SQLServerInspector) GetForeignKeys(ctx context.Context, schema string) 
 }
 
 type definitionsKey struct{}
+type definitionDigestsKey struct{}
 
 // WithPriorDefinitions provides the previous snapshot's routine text for verification.
 func WithPriorDefinitions(ctx context.Context, lookup func(schema, name string) string) context.Context {
 	return context.WithValue(ctx, definitionsKey{}, lookup)
+}
+
+// WithDefinitionDigests enables full SQL Server routine definition reuse by content.
+// The lookup receives the uppercase mssqlcatalog.DefinitionDigest of visible text.
+func WithDefinitionDigests(ctx context.Context, lookup func(digest string) (string, bool, error)) context.Context {
+	return context.WithValue(ctx, definitionDigestsKey{}, lookup)
 }
 
 // GetStoredProcs returns all stored procedures and functions in the specified schema
@@ -173,6 +180,7 @@ func (i *SQLServerInspector) GetStoredProcs(ctx context.Context, schema string) 
 	scope := i.scope(schema)
 	if scope.Details {
 		scope.PriorDefinition, _ = ctx.Value(definitionsKey{}).(func(string, string) string)
+		scope.DefinitionByDigest, _ = ctx.Value(definitionDigestsKey{}).(func(string) (string, bool, error))
 	}
 	rows, err := mssqlcatalog.Routines(ctx, i.catalog(), scope)
 	if err != nil {

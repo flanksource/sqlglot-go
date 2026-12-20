@@ -66,7 +66,15 @@ func (r *reader) writeTarget(e, target *sqlglot.Expression) error {
 		return &UnsupportedSQLError{Class: e.Class + "(" + ddlKind(e) + ")"}
 	}
 	r.targets[target] = true
-	return r.source(target)
+	start := len(r.writes)
+	err := r.source(target)
+	if r.migration && e.Class != "TruncateTable" {
+		for i := start; i < len(r.writes); i++ {
+			r.writes[i].DDL = strings.ToLower(e.Class)
+			r.writes[i].ObjectKind = strings.ToLower(ddlKind(e))
+		}
+	}
+	return err
 }
 
 func ddlKind(e *sqlglot.Expression) string {

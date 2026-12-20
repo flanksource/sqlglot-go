@@ -46,6 +46,7 @@ type Access struct {
 	Object     Object               `json:"object"`
 	Line       int                  `json:"line"`
 	ObjectKind string               `json:"objectKind,omitempty"`
+	DDL        string               `json:"ddl,omitempty"`
 	Range      *sqlglot.SourceRange `json:"-"`
 }
 
