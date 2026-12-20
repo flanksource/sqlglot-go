@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
 
 // RoutineType is the sys.objects type code of a routine.
@@ -25,11 +26,15 @@ func (t RoutineType) IsFunction() bool {
 // sys.sql_modules text (nil when withheld or encrypted). ReturnType is the
 // scalar return type for FN, "TABLE" for IF/TF, and nil for procedures.
 type Routine struct {
-	Schema     string
-	Name       string
-	Type       RoutineType
-	Definition *string
-	ReturnType *string
+	CreateDate                  *time.Time
+	ReturnSchema                string
+	UserDefined                 bool
+	MaxLength, Precision, Scale int
+	Schema                      string
+	Name                        string
+	Type                        RoutineType
+	Definition                  *string
+	ReturnType                  *string
 }
 
 // Routines lists the procedures and T-SQL functions in the scope ordered by
@@ -40,7 +45,18 @@ func Routines(ctx context.Context, q Queryer, scope Scope) ([]Routine, error) {
 	}
 	var b binds
 	schema := b.add(scope.Schema)
+	detail, join := "", ""
+	if scope.Details {
+		detail = ",o.create_date,COALESCE(SCHEMA_NAME(rt.schema_id),''),COALESCE(rt.is_user_defined,0),COALESCE(rp.max_length,0),COALESCE(rp.precision,0),COALESCE(rp.scale,0)"
+		join = " LEFT JOIN sys.parameters rp ON rp.object_id=o.object_id AND rp.parameter_id=0 LEFT JOIN sys.types rt ON rt.user_type_id=rp.user_type_id "
+	}
 	definition := b.definition("m.definition", scope.DefinitionLimit)
+	if scope.PriorDefinition != nil {
+		if scope.DefinitionLimit != 0 {
+			return nil, fmt.Errorf("routine reuse requires full definitions")
+		}
+		definition = "CONVERT(varchar(64), HASHBYTES('SHA2_256', m.definition), 2)"
+	}
 	query := fmt.Sprintf(`SELECT
 			s.name, o.name, RTRIM(o.type), %s,
 			CASE
@@ -52,19 +68,27 @@ func Routines(ctx context.Context, q Queryer, scope Scope) ([]Routine, error) {
 				)
 				WHEN o.type IN ('IF', 'TF') THEN 'TABLE'
 				ELSE NULL
-			END
+			END%s
 		FROM sys.objects o
 		INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
-		LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
+		LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id%s
 		WHERE s.name = %s AND o.type IN ('P', 'FN', 'IF', 'TF')%s
-		ORDER BY o.name`, definition, schema, b.in("o.name", scope.Names))
-	return collect(ctx, q, catalogQuery{Text: query, Args: b.args}, scanRoutine)
+		ORDER BY o.name`, definition, detail, join, schema, b.in("o.name", scope.Names))
+	rows, err := collect(ctx, q, catalogQuery{Text: query, Args: b.args}, func(rows Rows) (Routine, error) { return scanRoutine(rows, scope.Details) })
+	if err != nil || scope.PriorDefinition == nil {
+		return rows, err
+	}
+	return resolveDefinitions(ctx, q, scope, rows)
 }
 
-func scanRoutine(rows Rows) (Routine, error) {
+func scanRoutine(rows Rows, details bool) (Routine, error) {
 	var r Routine
 	var definition, returnType sql.NullString
-	if err := rows.Scan(&r.Schema, &r.Name, &r.Type, &definition, &returnType); err != nil {
+	dest := []any{&r.Schema, &r.Name, &r.Type, &definition, &returnType}
+	if details {
+		dest = append(dest, &r.CreateDate, &r.ReturnSchema, &r.UserDefined, &r.MaxLength, &r.Precision, &r.Scale)
+	}
+	if err := rows.Scan(dest...); err != nil {
 		return r, err
 	}
 	if r.Type != Procedure && !r.Type.IsFunction() {
@@ -77,14 +101,16 @@ func scanRoutine(rows Rows) (Routine, error) {
 // Parameter is one declared routine parameter. A scalar function's return
 // value (parameter_id 0) is excluded; Routine.ReturnType carries it.
 type Parameter struct {
-	Routine   string
-	Name      string
-	DataType  string
-	Position  int
-	MaxLength int
-	Precision int
-	Scale     int
-	Output    bool
+	ReadOnly, UserDefined bool
+	TypeSchema            string
+	Routine               string
+	Name                  string
+	DataType              string
+	Position              int
+	MaxLength             int
+	Precision             int
+	Scale                 int
+	Output                bool
 }
 
 // Parameters lists the parameters of every routine in the scope ordered by
@@ -94,6 +120,10 @@ func Parameters(ctx context.Context, q Queryer, scope Scope) ([]Parameter, error
 		return nil, err
 	}
 	var b binds
+	detail := ""
+	if scope.Details {
+		detail = ", p.is_readonly, t.is_user_defined, SCHEMA_NAME(t.schema_id)"
+	}
 	query := fmt.Sprintf(`SELECT
 			o.name AS proc_name,
 			p.name AS param_name,
@@ -102,7 +132,7 @@ func Parameters(ctx context.Context, q Queryer, scope Scope) ([]Parameter, error
 			p.max_length,
 			p.precision,
 			p.scale,
-			p.is_output
+			p.is_output%s
 		FROM sys.parameters p
 		INNER JOIN sys.types t ON p.user_type_id = t.user_type_id
 		INNER JOIN sys.objects o ON p.object_id = o.object_id
@@ -110,9 +140,13 @@ func Parameters(ctx context.Context, q Queryer, scope Scope) ([]Parameter, error
 		WHERE s.name = %s
 		AND o.type IN ('P', 'FN', 'IF', 'TF')
 		AND p.parameter_id > 0%s
-		ORDER BY o.name, p.parameter_id`, b.add(scope.Schema), b.in("o.name", scope.Names))
+		ORDER BY o.name, p.parameter_id`, detail, b.add(scope.Schema), b.in("o.name", scope.Names))
 	return collect(ctx, q, catalogQuery{Text: query, Args: b.args}, func(rows Rows) (Parameter, error) {
 		var p Parameter
-		return p, rows.Scan(&p.Routine, &p.Name, &p.DataType, &p.Position, &p.MaxLength, &p.Precision, &p.Scale, &p.Output)
+		dest := []any{&p.Routine, &p.Name, &p.DataType, &p.Position, &p.MaxLength, &p.Precision, &p.Scale, &p.Output}
+		if scope.Details {
+			dest = append(dest, &p.ReadOnly, &p.UserDefined, &p.TypeSchema)
+		}
+		return p, rows.Scan(dest...)
 	})
 }

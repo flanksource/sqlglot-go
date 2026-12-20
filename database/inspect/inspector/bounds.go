@@ -25,6 +25,13 @@ type boundedDB struct {
 // QueryContext caps the database result before the driver buffers rows, with one
 // lookahead row to distinguish an exact fit from a truncated catalog.
 func (db *boundedDB) QueryContext(ctx context.Context, query string, args ...any) (*boundedRows, error) {
+	if db.bounds == nil {
+		rows, err := db.DB.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		return &boundedRows{Rows: rows}, nil
+	}
 	limit := max(db.bounds.Rows, 0)
 	query = strings.TrimSpace(query)
 	if db.driver == "sqlserver" {
@@ -40,10 +47,16 @@ func (db *boundedDB) QueryContext(ctx context.Context, query string, args ...any
 }
 
 func (db *boundedDB) definitionLimit() int {
+	if db.bounds == nil {
+		return 0
+	}
 	return max(db.bounds.DefinitionBytes, 0) + 1
 }
 
 func (db *boundedDB) definition(value string) string {
+	if db.bounds == nil {
+		return value
+	}
 	if len(value) > db.bounds.DefinitionBytes {
 		db.bounds.Truncated = true
 		db.bounds.DefinitionBytes = 0
@@ -62,6 +75,9 @@ type boundedRows struct {
 func (rows *boundedRows) Next() bool {
 	if !rows.Rows.Next() {
 		return false
+	}
+	if rows.bounds == nil {
+		return true
 	}
 	if rows.remaining == 0 {
 		rows.bounds.Truncated = true
