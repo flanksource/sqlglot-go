@@ -51,7 +51,8 @@ func Routines(ctx context.Context, q Queryer, scope Scope) ([]Routine, error) {
 		join = " LEFT JOIN sys.parameters rp ON rp.object_id=o.object_id AND rp.parameter_id=0 LEFT JOIN sys.types rt ON rt.user_type_id=rp.user_type_id "
 	}
 	definition := b.definition("m.definition", scope.DefinitionLimit)
-	if scope.PriorDefinition != nil {
+	reuse := scope.PriorDefinition != nil || scope.DefinitionByDigest != nil
+	if reuse {
 		if scope.DefinitionLimit != 0 {
 			return nil, fmt.Errorf("routine reuse requires full definitions")
 		}
@@ -75,7 +76,7 @@ func Routines(ctx context.Context, q Queryer, scope Scope) ([]Routine, error) {
 		WHERE s.name = %s AND o.type IN ('P', 'FN', 'IF', 'TF')%s
 		ORDER BY o.name`, definition, detail, join, schema, b.in("o.name", scope.Names))
 	rows, err := collect(ctx, q, catalogQuery{Text: query, Args: b.args}, func(rows Rows) (Routine, error) { return scanRoutine(rows, scope.Details) })
-	if err != nil || scope.PriorDefinition == nil {
+	if err != nil || !reuse {
 		return rows, err
 	}
 	return resolveDefinitions(ctx, q, scope, rows)

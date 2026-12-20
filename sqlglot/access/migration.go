@@ -96,9 +96,16 @@ func (r *reader) migrationDDL(e *sqlglot.Expression) (bool, error) {
 			if !ok {
 				return true, &UnsupportedSQLError{Class: e.Class + " " + ddlKind(e)}
 			}
-			if strings.EqualFold(ddlKind(e), "FUNCTION") {
-				r.writes = append(r.writes, Access{Kind: Write, Object: ref.object(r.ctx.DefaultSchema), ObjectKind: "function", Range: r.location})
+			kind := strings.ToLower(ddlKind(e))
+			if kind == "proc" {
+				kind = "procedure"
 			}
+			if kind == "function" || r.ctx.DirectScriptEffects {
+				r.writes = append(r.writes, Access{Kind: Write, Object: ref.object(r.ctx.DefaultSchema), ObjectKind: kind, DDL: strings.ToLower(e.Class), Range: r.location})
+			}
+		}
+		if r.ctx.DirectScriptEffects {
+			return true, nil
 		}
 		r.migrationBody(child(e, "expression"))
 	case "VIEW":
@@ -107,6 +114,9 @@ func (r *reader) migrationDDL(e *sqlglot.Expression) (bool, error) {
 		}
 		r.migrationBody(child(e, "expression"))
 	case "TRIGGER":
+		if r.ctx.DirectScriptEffects {
+			return true, r.writeTarget(e, e.This())
+		}
 		r.migrationBody(child(e, "expression"))
 		props := child(e, "properties")
 		for _, item := range children(props) {
@@ -116,6 +126,9 @@ func (r *reader) migrationDDL(e *sqlglot.Expression) (bool, error) {
 		}
 		return true, r.walk(child(e, "when"))
 	case "SCHEMA", "DATABASE", "NAMESPACE", "SEQUENCE", "TYPE", "EXTENSION":
+		if r.ctx.DirectScriptEffects {
+			return true, r.writeTarget(e, e.This())
+		}
 		return true, nil
 	default:
 		return false, nil

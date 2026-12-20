@@ -12,7 +12,9 @@ import (
 
 // StatementOptions say how ReadStatement reads one statement.
 type StatementOptions struct {
-	OnAnalysis func(*analysis.Statement)
+	// DirectScriptEffects records routine DDL targets and skips deferred routine bodies.
+	DirectScriptEffects bool
+	OnAnalysis          func(*analysis.Statement)
 	// Dialect is the sqlglot dialect the statement is written in.
 	Dialect string
 	// DefaultSchema is the schema an unqualified name is in: dbo in T-SQL,
