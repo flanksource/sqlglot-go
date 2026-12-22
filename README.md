@@ -239,6 +239,12 @@ worked around. PostgreSQL is skipped without `PGDSN`; CI supplies it as a
 service container and `make postgres` starts one locally. An engine it cannot
 reach is skipped with a note, not a failure.
 
+The [PostgreSQL function corpus](testdata/postgres-functions/) compares `CREATE FUNCTION`
+statements with `pg_get_functiondef`. Run `go test -tags integration ./harness -run '^TestPostgresFunctionOracle$' -count=1 -v`
+as a non-root user. The test downloads and caches PostgreSQL 17 and starts a temporary cluster.
+`internal/pgfunction` normalizes signatures and options in Go and compares decoded SQL and PL/pgSQL
+bodies exactly, including comments and whitespace. It needs only the declaration and default schema.
+
 Install the execution harness dependencies with `python -m pip install -r harness/requirements-execute.txt`. The oracle uses DuckDB 1.4.4 and PostgreSQL 17 so engine upgrades cannot silently change its coverage baseline. Each statement runs in a rolled-back transaction to preserve the fixture tables and rows for subsequent comparisons. Comparisons preserve duplicate counts and explicit `ORDER BY`; unordered results are compared as multisets. Run `python -m pytest harness -q` to verify isolation and comparison semantics.
 
 For PostgreSQL view comparison, run `make postgres`, export the `PGDSN` it prints, then run
