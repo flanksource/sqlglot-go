@@ -137,6 +137,17 @@ func canonicalScope(s Scope) (Scope, error) {
 	return s, nil
 }
 
+// withoutForeignViews leaves out the views among deps that sit outside the
+// scope's schemas. A plan may rebuild one, but a dialect inspects only the
+// scope's schemas; the unit's postcondition reads it as a dependent.
+func withoutForeignViews(objects []migrate.Name, deps []Dependent, schemas []string) []migrate.Name {
+	return slices.DeleteFunc(slices.Clone(objects), func(n migrate.Name) bool {
+		return !slices.Contains(schemas, n.Schema) && slices.ContainsFunc(deps, func(d Dependent) bool {
+			return d.Table == n && d.Kind == DependentView
+		})
+	})
+}
+
 func canonicalDependents(deps []Dependent) ([]Dependent, error) {
 	deps, err := clone(deps)
 	if err != nil {

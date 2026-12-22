@@ -45,7 +45,7 @@ The workflow maps its sources as follows. A pasted or `--desired` HCL file and a
 
 ## Forced rebuilds
 
-A change to a column can force the objects that depend on it to be dropped and created again: on SQL Server indexes, keys, foreign keys in both directions, checks, defaults and statistics; on PostgreSQL dependent views; on SQLite the table itself. The engine asks the dialect which changes force a rebuild, reads the live dependents of their columns, and adds a `rebuild` change with a drop op before and a create op after the change, built from the live definition so fill factor, compression, filegroup and constraint trust survive. A rebuild whose dependent cannot be reproduced faithfully, or an inbound foreign key whose child column is not retyped in the same plan, fails planning and names the object.
+A change to a column can force the objects that depend on it to be dropped and created again: on SQL Server indexes, keys, foreign keys in both directions, checks, defaults and statistics; on PostgreSQL dependent views, in any schema; on SQLite the table itself. The engine asks the dialect which changes force a rebuild, reads the live dependents of their columns, and adds a `rebuild` change with a drop op before and a create op after the change, built from the live definition so fill factor, compression, filegroup and constraint trust survive. A rebuild whose dependent cannot be reproduced faithfully, or an inbound foreign key whose child column is not retyped in the same plan, fails planning and names the object.
 
 ## Preconditions
 

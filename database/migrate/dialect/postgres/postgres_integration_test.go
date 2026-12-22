@@ -271,6 +271,78 @@ table "owners" {
 		Expect(readable).To(BeTrue())
 	})
 
+	It("retypes under a view and brings back what is attached to it", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			`GRANT SELECT (label), UPDATE (label) ON labels TO PUBLIC`,
+			"COMMENT ON COLUMN labels.label IS 'what''s shown'",
+			"ALTER VIEW labels ALTER COLUMN label SET DEFAULT 'none'",
+			"CREATE RULE no_delete AS ON DELETE TO labels DO INSTEAD NOTHING",
+			"COMMENT ON RULE no_delete ON labels IS 'kept'",
+			"CREATE FUNCTION add_label() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO items VALUES (NEW.id, NEW.label); RETURN NEW; END $$",
+			"CREATE TRIGGER add_label INSTEAD OF INSERT ON labels FOR EACH ROW EXECUTE FUNCTION add_label()")
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+
+		mustExec(db, "INSERT INTO labels (id) VALUES (1)", "DELETE FROM labels")
+		var label, comment, ruleComment string
+		var selects, updates bool
+		Expect(db.QueryRow("SELECT label FROM items").Scan(&label)).To(Succeed(), "the trigger inserted the row and the rule kept it")
+		Expect(label).To(Equal("none"))
+		Expect(db.QueryRow(`SELECT col_description('labels'::regclass, 2), (SELECT obj_description(oid, 'pg_rewrite') FROM pg_rewrite WHERE rulename = 'no_delete'),
+			has_column_privilege('public', 'labels', 'label', 'SELECT'), has_column_privilege('public', 'labels', 'label', 'UPDATE')`).Scan(&comment, &ruleComment, &selects, &updates)).To(Succeed())
+		Expect(comment).To(Equal("what's shown"))
+		Expect(ruleComment).To(Equal("kept"))
+		Expect([]bool{selects, updates}).To(Equal([]bool{true, true}))
+	})
+
+	It("retypes under a view whose rule compares the column, because the cast it printed became redundant", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one'), (2, 'two')",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			"CREATE RULE rename AS ON UPDATE TO labels DO INSTEAD (UPDATE items SET id = NEW.id WHERE items.label = OLD.label; UPDATE items SET label = 'é;\n(' WHERE items.label = 'two')",
+			"COMMENT ON RULE rename ON labels IS 'kept; too'")
+		rule := func() (text string) {
+			Expect(db.QueryRow("SELECT pg_get_ruledef(oid) FROM pg_rewrite WHERE rulename = 'rename'").Scan(&text)).To(Succeed())
+			return text
+		}
+		before := rule()
+		Expect(before).To(ContainSubstring("(items.label)::text"))
+
+		a := mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL)
+		Expect(mustApply(ctx, db, a).Outcome).To(Equal(engine.Applied))
+		Expect(rule()).NotTo(Equal(before), "the stored text really changed")
+		mustExec(db, "UPDATE labels SET id = 10 WHERE id = 1")
+		var id int
+		Expect(db.QueryRow("SELECT id FROM items WHERE label = 'one'").Scan(&id)).To(Succeed())
+		Expect(id).To(Equal(10), "the rule still rewrites the update")
+
+		mustExec(db, "DROP RULE rename ON labels")
+		_, err := apply(ctx, db, a, 0)
+		var partial *engine.PartialError
+		Expect(errors.As(err, &partial)).To(BeTrue(), "a missing rule is still reported, got %v", err)
+	})
+
+	// The two views share a name, so only their schemas tell which reads which.
+	It("retypes under views of other schemas", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one')",
+			"CREATE SCHEMA host",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			"CREATE VIEW host.labels AS SELECT label FROM public.labels",
+			"CREATE VIEW host.top AS SELECT max(label) AS top FROM host.labels")
+		a := mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL)
+		Expect(statements(a)).To(ContainElement(`DROP VIEW "host"."labels"`))
+		mustApply(ctx, db, a)
+
+		var top, labelType string
+		Expect(db.QueryRow(`SELECT top, (SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'host.labels'::regclass AND attname = 'label') FROM host.top`).Scan(&top, &labelType)).To(Succeed())
+		Expect([]string{top, labelType}).To(Equal([]string{"one", "text"}))
+	})
+
 	It("retypes under a view whose stored text changes with the type, because the cast it printed became redundant", func(ctx SpecContext) {
 		mustExec(db,
 			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one'), (2, 'two')",
