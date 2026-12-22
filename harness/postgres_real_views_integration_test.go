@@ -4,9 +4,12 @@ package harness_test
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/stretchr/testify/require"
@@ -46,36 +49,73 @@ func realViews(t *testing.T, db *sql.DB) {
 		_, err := tx.Exec(read(tc.name))
 		require.NoError(t, err, "%s", tc.name)
 	}
-	catalog := pgview.Catalog{DefaultSchema: "public", Relations: make(map[migrate.Name][]migrate.Column), Functions: make(map[migrate.Name]string)}
-	funcs, err := tx.Query(`SELECT proname, format_type(prorettype, NULL) FROM pg_proc WHERE pronamespace = 'public'::regnamespace`)
-	require.NoError(t, err)
-	defer funcs.Close()
-	for funcs.Next() {
-		name := migrate.Name{Schema: "public"}
-		var result string
-		require.NoError(t, funcs.Scan(&name.Name, &result))
-		catalog.Functions[name] = result
+	// Use the pinned column-only DDL as HCL input, never the installed
+	// relations. Reverse the views so consumers precede their sources.
+	var hcl strings.Builder
+	hcl.WriteString("schema \"public\" {}\n")
+	for _, table := range strings.Split(read("schema"), "CREATE TABLE ")[1:] {
+		name, body, ok := strings.Cut(table, " (\n")
+		require.True(t, ok)
+		fmt.Fprintf(&hcl, "table %q {\n  schema = schema.public\n", name)
+		columns, _, ok := strings.Cut(body, "\n);")
+		require.True(t, ok)
+		for col := range strings.SplitSeq(columns, ",\n") {
+			name, typ, ok := strings.Cut(strings.TrimSpace(col), " ")
+			require.True(t, ok)
+			fmt.Fprintf(&hcl, "  column %q { type = sql(%q) }\n", name, typ)
+		}
+		hcl.WriteString("}\n")
 	}
-	require.NoError(t, funcs.Err())
-	rows, err := tx.Query(`SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod)
-		FROM pg_class c JOIN pg_attribute a ON c.oid = a.attrelid
-		WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','v')
-		AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum`)
-	require.NoError(t, err)
-	defer rows.Close()
-	for rows.Next() {
-		name := migrate.Name{Schema: "public"}
-		var col migrate.Column
-		require.NoError(t, rows.Scan(&name.Name, &col.Name, &col.Type))
-		catalog.Relations[name] = append(catalog.Relations[name], col)
+	for i := len(cases) - 1; i >= 0; i-- {
+		name := cases[i].name
+		header, query, ok := strings.Cut(read(name), "AS\n")
+		require.True(t, ok)
+		fmt.Fprintf(&hcl, "view %q {\n  schema = schema.public\n", name)
+		if strings.Contains(header, "security_barrier = true") {
+			hcl.WriteString("  security { barrier = true }\n")
+		}
+		fmt.Fprintf(&hcl, "  as = <<SQL\n%s\nSQL\n}\n", query)
 	}
-	require.NoError(t, rows.Err())
+	desired, err := postgres.SchemaFromHCL(hcl.String())
+	require.NoError(t, err)
+	require.Len(t, desired.Definitions, len(cases))
+	catalog, err := pgview.FromSchema("public", desired, map[migrate.Name]string{
+		{Schema: "public", Name: "captain_message_tool_call_count"}: "bigint",
+	})
+	require.NoError(t, err)
+	declared := map[string]migrate.Definition{}
+	for _, d := range desired.Definitions {
+		declared[d.Name.Name] = d
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			header, query, ok := strings.Cut(read(tc.name), "AS\n")
-			require.True(t, ok)
-			header = strings.TrimSpace(strings.TrimPrefix(header, "CREATE OR REPLACE VIEW public."+tc.name))
+			d := declared[tc.name]
+			rows, err := tx.Query(`SELECT DISTINCT n.nspname, c.relname FROM pg_rewrite r
+				JOIN pg_depend p ON p.classid = 'pg_rewrite'::regclass AND p.objid = r.oid
+				JOIN pg_class c ON p.refclassid = 'pg_class'::regclass AND c.oid = p.refobjid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE r.ev_class = $1::regclass AND c.oid <> r.ev_class`, tc.name)
+			require.NoError(t, err)
+			defer rows.Close()
+			var deps []migrate.Name
+			for rows.Next() {
+				var dep migrate.Name
+				require.NoError(t, rows.Scan(&dep.Schema, &dep.Name))
+				deps = append(deps, dep)
+			}
+			require.NoError(t, rows.Err())
+			require.ElementsMatch(t, deps, d.Dependencies)
+			header, query := "", d.SQL
+			if d.View.SecurityBarrier {
+				header = "WITH (security_barrier = true)"
+			}
 			live := readStoredView(t, tx, tc.name)
+			var columns [][]any
+			require.NoError(t, json.Unmarshal([]byte(live.columns), &columns))
+			require.Len(t, catalog.Relations[d.Name], len(columns))
+			for i, col := range catalog.Relations[d.Name] {
+				require.Equal(t, columns[i][0], col.Name, "output column %d", i+1)
+			}
 			edit := strings.Replace(query, tc.before, tc.after, 1)
 			require.NotEqual(t, query, edit)
 			edited := inspectView(t, tx, "edited_"+tc.name, viewDeclaration{header, edit})

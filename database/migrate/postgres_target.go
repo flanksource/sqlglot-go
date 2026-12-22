@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"ariga.io/atlas/sql/postgres"
-	"ariga.io/atlas/sql/schema"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
@@ -70,9 +68,12 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 // postgresStep evaluates the HCL (variables included), moves its public schema
 // to the target one and plans toward the result.
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
-	realm := &schema.Realm{}
-	if err := postgres.EvalHCL.Eval(loaded.Parser, realm, cfg.input); err != nil {
-		return schemaStep{}, fmt.Errorf("evaluate HCL schemas: %w", err)
+	realm, views, err := pgdialect.EvalHCL(loaded.Parser, cfg.input)
+	if err != nil {
+		return schemaStep{}, err
+	}
+	if err := views.RefuseDeclaredViews(); err != nil {
+		return schemaStep{}, err
 	}
 	if err := remapDesiredSchema(realm, cfg.schema); err != nil {
 		return schemaStep{}, fmt.Errorf("scope desired schema: %w", err)

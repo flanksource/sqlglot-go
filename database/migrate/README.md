@@ -43,6 +43,27 @@ Unknown URI schemes written as `scheme://...` fail instead of being passed to Po
 
 `db.NewGorm` uses the same DSN resolver, so migration and application connections cannot disagree about the target.
 
+## PostgreSQL views (read only)
+
+`dialect.DesiredFromHCL("postgres", source)` reads ordinary views. **Plan, preview and apply refuse bundles containing them** until the planner can protect live dependents. Keep deployed views in SQL scripts for now.
+
+```hcl
+schema "public" {}
+view "open_issues" {
+  schema = schema.public
+  column "id" { type = uuid }
+  as = <<-SQL
+    SELECT id FROM public.todo_issues WHERE closed_at IS NULL
+  SQL
+  check_option = LOCAL
+  comment = "Issues still open"
+}
+```
+
+Use a literal SELECT. Unqualified relations resolve in the declared schema. `depends_on = [table.users, view.active_users]` adds ordering edges to the reads found in SQL. References to another project's relations do not declare them. `check_option` accepts `LOCAL` or `CASCADED`. A `security` block can set `barrier` and `invoker`.
+
+Omit columns to infer outputs, using `AS` aliases for expressions. Otherwise declare the full ordered output list, using simple types or `sql("numeric(12,2)")`. These types describe the catalog and do not cast the SELECT. Stars expand against complete declared sources in column order. Use explicit projections to keep the output stable as a source grows. Materialized views and top-level set operations are unsupported.
+
 ## Portable canonical HCL
 
 A cross-database bundle declares PostgreSQL-shaped Atlas HCL. PostgreSQL evaluates the declaration directly. SQLite evaluates the same declaration with the PostgreSQL evaluator, validates the resulting realm against the compatibility contract below, and then projects it to SQLite. Acceptance by the HCL parser alone does not mean an object is SQLite-compatible.

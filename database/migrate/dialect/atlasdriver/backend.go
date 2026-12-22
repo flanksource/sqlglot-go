@@ -29,6 +29,8 @@ type Atlas struct {
 	FormatType func(schema.Type) (string, error)
 	// IndexFilter reads a partial index predicate from index attributes.
 	IndexFilter func([]schema.Attr) string
+	// ReadHCL handles declarations that cannot pass through a Native snapshot.
+	ReadHCL func(*Dialect, string, map[string]bool) (migrate.Schema, error)
 }
 
 // Extras are the objects of a schema that Atlas does not model.
