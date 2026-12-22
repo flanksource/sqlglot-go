@@ -3,6 +3,7 @@ package atlasdriver
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/migrate"
@@ -17,7 +18,7 @@ const (
 
 // lowerRebuilds drops and re-creates the dependent views a forcing change
 // invalidates. Views are dropped outermost first and re-created innermost
-// first: a view that names another in its definition is built on it.
+// first.
 func (p *planDiff) lowerRebuilds(rebuilds []engine.Rebuild) ([]engine.Op, error) {
 	drops := make([]engine.Op, len(rebuilds))
 	creates := make([]engine.Op, len(rebuilds))
@@ -32,13 +33,22 @@ func (p *planDiff) lowerRebuilds(rebuilds []engine.Rebuild) ([]engine.Op, error)
 	}
 	for i, r := range rebuilds {
 		for j, other := range rebuilds {
-			if i != j && mentions(r.Dependent.Definition, other.Dependent.Table.Name) {
+			if i != j && reads(r.Dependent, other.Dependent) {
 				drops[j].Requires = append(drops[j].Requires, drops[i].ID)
 				creates[i].Requires = append(creates[i].Requires, creates[j].ID)
 			}
 		}
 	}
 	return append(drops, creates...), nil
+}
+
+// reads reports whether a is built on b: by the names the catalog recorded for
+// a, or, where the dialect records none, because a's definition names b.
+func reads(a, b engine.Dependent) bool {
+	if len(a.Reads) > 0 {
+		return slices.Contains(a.Reads, b.Table)
+	}
+	return mentions(a.Definition, b.Table.Name)
 }
 
 func viewOps(r engine.Rebuild) (drop, create engine.Op) {

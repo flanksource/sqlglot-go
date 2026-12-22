@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -115,12 +116,16 @@ deps(view_oid, depth, idx) AS (
   JOIN pg_rewrite r ON r.oid = d.objid
   WHERE r.ev_class <> d.refobjid
 )
-SELECT n.nspname, c.relname, c.relkind::text, deps.idx, MAX(deps.depth)
+SELECT n.nspname, c.relname, c.relkind::text, deps.idx, MAX(deps.depth),
+  (SELECT jsonb_agg(DISTINCT jsonb_build_object('schema', rn.nspname, 'name', rc.relname))
+   FROM pg_rewrite r JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
+   JOIN pg_class rc ON rc.oid = d.refobjid JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+   WHERE r.ev_class = c.oid AND d.refobjid <> c.oid)::text
 FROM deps
 JOIN pg_class c ON c.oid = deps.view_oid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('v', 'm')
-GROUP BY 1, 2, 3, 4
+GROUP BY c.oid, 1, 2, 3, 4
 ORDER BY MAX(deps.depth), 1, 2, 4`
 
 type viewRef struct {
@@ -159,7 +164,7 @@ func viewDependents(ctx context.Context, q engine.Querier, columns []engine.Colu
 		}
 		table := migrate.Name{Schema: v.schema, Name: v.name}
 		definition := strings.Join(stmts, ";\n")
-		dep := engine.Dependent{Kind: engine.DependentView, Table: table, Name: v.name, On: found.on[table], Definition: definition}
+		dep := engine.Dependent{Kind: engine.DependentView, Table: table, Name: v.name, On: found.on[table], Reads: found.reads[table], Definition: definition}
 		if read, ok := found.dropped[table]; ok {
 			dep.Refusal = droppedRefusal(table, read, definition)
 		}
@@ -189,6 +194,8 @@ type foundViews struct {
 	on map[migrate.Name][]engine.ColumnRef
 	// dropped names a dropped column or table each view reads directly.
 	dropped map[migrate.Name]engine.ColumnRef
+	// reads names every relation each view reads directly.
+	reads map[migrate.Name][]migrate.Name
 }
 
 func findViews(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) (_ foundViews, returnErr error) {
@@ -203,16 +210,22 @@ func findViews(ctx context.Context, q engine.Querier, columns []engine.ColumnRef
 		return foundViews{}, fmt.Errorf("inspect view dependencies: %w", err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
-	found := foundViews{on: map[migrate.Name][]engine.ColumnRef{}, dropped: map[migrate.Name]engine.ColumnRef{}}
+	found := foundViews{on: map[migrate.Name][]engine.ColumnRef{}, dropped: map[migrate.Name]engine.ColumnRef{}, reads: map[migrate.Name][]migrate.Name{}}
 	for rows.Next() {
 		var v viewRef
 		var idx, depth int
-		if err := rows.Scan(&v.schema, &v.name, &v.kind, &idx, &depth); err != nil {
+		var readsJSON string
+		if err := rows.Scan(&v.schema, &v.name, &v.kind, &idx, &depth, &readsJSON); err != nil {
 			return foundViews{}, err
 		}
 		name := migrate.Name{Schema: v.schema, Name: v.name}
 		if _, seen := found.on[name]; !seen {
 			found.refs = append(found.refs, v)
+			var reads []migrate.Name
+			if err := json.Unmarshal([]byte(readsJSON), &reads); err != nil {
+				return foundViews{}, fmt.Errorf("read what %s.%s depends on: %w", v.schema, v.name, err)
+			}
+			found.reads[name] = reads
 		}
 		found.on[name] = append(found.on[name], columns[idx])
 		if columns[idx].Dropped != "" && depth == 1 {
@@ -231,13 +244,40 @@ const (
 	viewColumnsSQL = `SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`
 	captureIndexesSQL = `SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname`
-	captureGrantsSQL  = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type, a.is_grantable
- FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) a
- WHERE n.nspname = $1 AND c.relname = $2 ORDER BY 1, 2`
+	captureGrantsSQL  = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type || x.col, a.is_grantable
+ FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL (
+   SELECT c.relacl AS acl, '' AS col
+   UNION ALL SELECT attacl, format(' (%I)', attname) FROM pg_attribute WHERE attrelid = c.oid AND NOT attisdropped
+ ) x CROSS JOIN LATERAL aclexplode(x.acl) a
+ WHERE n.nspname = $1 AND c.relname = $2 ORDER BY x.col, 1, 2`
+
+	// captureViewPartsSQL writes what is attached to a view besides its body.
+	// PostgreSQL cannot disable a trigger or rule of a view, so there is no
+	// such state to keep.
+	captureViewPartsSQL = `
+WITH v AS (SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2)
+SELECT s FROM (
+  SELECT 1 AS part, a.attname::text AS key, format('ALTER VIEW %s ALTER COLUMN %I SET DEFAULT %s', v.name, a.attname, pg_get_expr(d.adbin, d.adrelid)) AS s
+  FROM v JOIN pg_attrdef d ON d.adrelid = v.oid JOIN pg_attribute a ON a.attrelid = v.oid AND a.attnum = d.adnum
+  UNION ALL
+  SELECT 2, a.attname::text, format('COMMENT ON COLUMN %s.%I IS %L', v.name, a.attname, col_description(v.oid, a.attnum))
+  FROM v JOIN pg_attribute a ON a.attrelid = v.oid AND a.attnum > 0 WHERE col_description(v.oid, a.attnum) IS NOT NULL
+  UNION ALL
+  SELECT 3, r.rulename::text, rtrim(pg_get_ruledef(r.oid), ';') FROM v JOIN pg_rewrite r ON r.ev_class = v.oid WHERE r.rulename <> '_RETURN'
+  UNION ALL
+  SELECT 4, r.rulename::text, format('COMMENT ON RULE %I ON %s IS %L', r.rulename, v.name, obj_description(r.oid, 'pg_rewrite'))
+  FROM v JOIN pg_rewrite r ON r.ev_class = v.oid WHERE obj_description(r.oid, 'pg_rewrite') IS NOT NULL
+  UNION ALL
+  SELECT 5, t.tgname::text, pg_get_triggerdef(t.oid) FROM v JOIN pg_trigger t ON t.tgrelid = v.oid WHERE NOT t.tgisinternal
+  UNION ALL
+  SELECT 6, t.tgname::text, format('COMMENT ON TRIGGER %I ON %s IS %L', t.tgname, v.name, obj_description(t.oid, 'pg_trigger'))
+  FROM v JOIN pg_trigger t ON t.tgrelid = v.oid WHERE NOT t.tgisinternal AND obj_description(t.oid, 'pg_trigger') IS NOT NULL
+) parts ORDER BY part, key`
 )
 
 // captureView reads everything needed to re-create a view as it was: its
-// body, then owner, options, indexes (materialized views), comment and grants.
+// body, then owner, options, indexes (materialized views), comment, column
+// defaults and comments, rules, triggers and grants.
 func captureView(ctx context.Context, q engine.Querier, v viewRef) ([]string, error) {
 	var body, owner, comment, options string
 	rows, err := q.QueryContext(ctx, captureViewSQL, v.schema, v.name)
@@ -283,6 +323,11 @@ func captureView(ctx context.Context, q engine.Querier, v viewRef) ([]string, er
 	if comment != "" {
 		stmts = append(stmts, fmt.Sprintf("COMMENT ON %s %s IS '%s'", keyword, name, strings.ReplaceAll(comment, "'", "''")))
 	}
+	parts, err := queryStrings(ctx, q, captureViewPartsSQL, v.schema, v.name)
+	if err != nil {
+		return nil, fmt.Errorf("capture triggers, rules and columns of %s.%s: %w", v.schema, v.name, err)
+	}
+	stmts = append(stmts, parts...)
 	grants, err := captureGrants(ctx, q, v, name)
 	return append(stmts, grants...), err
 }

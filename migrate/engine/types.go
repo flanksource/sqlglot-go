@@ -81,6 +81,9 @@ type Dependent struct {
 	Check      *migrate.Check      `json:"check,omitempty"`
 	// Definition is the live definition for kinds with no model type (statistic, view).
 	Definition string `json:"definition,omitempty"`
+	// Reads names every object the dependent reads directly, where the catalog
+	// records them; it orders rebuilt dependents among themselves.
+	Reads []migrate.Name `json:"reads,omitempty"`
 	// Refusal, when set, says why the dependent cannot be reproduced faithfully.
 	Refusal string `json:"refusal,omitempty"`
 }
