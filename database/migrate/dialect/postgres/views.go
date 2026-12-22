@@ -264,7 +264,9 @@ func captureView(ctx context.Context, q engine.Querier, v viewRef) ([]string, er
 	name := atlasdriver.NameString(migrate.Name{Schema: v.schema, Name: v.name})
 	keyword, suffix := "VIEW", ""
 	if v.kind == "m" {
-		keyword, suffix = "MATERIALIZED VIEW", " WITH DATA"
+		// Its rows are the application's to fill: the query runs its owner's
+		// functions and may depend on a role or session setting we do not know.
+		keyword, suffix = "MATERIALIZED VIEW", " WITH NO DATA"
 	}
 	create := fmt.Sprintf("CREATE %s %s (%s)%s%s%s", keyword, name, strings.Join(quoted, ", "), bodyMarker, strings.TrimSuffix(strings.TrimSpace(body), ";"), suffix)
 	stmts := []string{create, fmt.Sprintf("ALTER %s %s OWNER TO %s", keyword, name, atlasdriver.QuoteIdent(owner))}

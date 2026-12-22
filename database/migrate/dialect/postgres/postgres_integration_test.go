@@ -245,6 +245,32 @@ table "owners" {
 		Expect(errors.As(err, &drift)).To(BeTrue(), "got %v", err)
 	})
 
+	// Every run of the view's query leaves a row in runs.
+	It("retypes under a materialized view without running its query, and leaves it empty", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"INSERT INTO items VALUES (1, 'one')",
+			"CREATE TABLE runs (by text)",
+			"CREATE FUNCTION ran() RETURNS boolean LANGUAGE sql VOLATILE AS 'INSERT INTO public.runs VALUES (current_user) RETURNING true'",
+			"CREATE MATERIALIZED VIEW labels AS SELECT id, label FROM items WHERE (SELECT ran())",
+			"CREATE UNIQUE INDEX labels_id ON labels (id)",
+			"GRANT SELECT ON labels TO PUBLIC")
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+
+		var runs, indexes int
+		var populated, readable bool
+		var labelType string
+		Expect(db.QueryRow(`SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM pg_index WHERE indrelid = c.oid), c.relispopulated,
+			has_table_privilege('public', c.oid, 'SELECT'), (SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'items'::regclass AND attname = 'label')
+			FROM pg_class c WHERE c.oid = 'labels'::regclass`).Scan(&runs, &indexes, &populated, &readable, &labelType)).To(Succeed())
+		Expect(labelType).To(Equal("text"))
+		Expect(runs).To(Equal(1), "only the setup filled the view")
+		Expect(populated).To(BeFalse())
+		Expect(indexes).To(Equal(1))
+		Expect(readable).To(BeTrue())
+	})
+
 	It("retypes under a view whose stored text changes with the type, because the cast it printed became redundant", func(ctx SpecContext) {
 		mustExec(db,
 			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one'), (2, 'two')",
