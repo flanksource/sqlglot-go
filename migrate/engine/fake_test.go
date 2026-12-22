@@ -173,6 +173,10 @@ func (f *fakeDialect) SameDependent(before, after engine.Dependent) (bool, error
 	return engine.SameDefinition(before, after)
 }
 
+func (f *fakeDialect) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	return engine.SameDefinition(planned, live)
+}
+
 // defaultLower gives each change one op in the phase its action implies, and
 // each rebuild a drop op and a create op that follows it.
 func (f *fakeDialect) defaultLower(selection []string, rebuilds []engine.Rebuild) ([]engine.Op, error) {

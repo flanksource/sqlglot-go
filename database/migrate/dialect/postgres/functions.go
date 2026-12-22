@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
@@ -17,16 +18,19 @@ const (
 	// functionGrantsSQL lists who may execute a function. Without a stored ACL
 	// it has PostgreSQL's default one, written out because the migrating role's
 	// default privileges may give the new function another.
-	functionGrantsSQL = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type, a.is_grantable
- FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = $1 ORDER BY 1, 2`
+	// Grants of one privilege by several grantors become one: the owner issues
+	// them all when the function is re-created.
+	functionGrantsSQL = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type, bool_or(a.is_grantable)
+ FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = $1 GROUP BY 1, 2 ORDER BY 1, 2`
 
 	// functionRevokesSQL lists who may execute a new function just because the
-	// migrating role creates it: PUBLIC, and its ALTER DEFAULT PRIVILEGES.
-	functionRevokesSQL = `SELECT 'PUBLIC' UNION
+	// migrating role creates it: PUBLIC, the owner, and that role's ALTER DEFAULT
+	// PRIVILEGES.
+	functionRevokesSQL = `SELECT 'PUBLIC' UNION SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid = $1 UNION
  SELECT pg_get_userbyid(a.grantee)
  FROM pg_proc p JOIN pg_default_acl d ON d.defaclnamespace IN (0, p.pronamespace) AND d.defaclobjtype = 'f'
  CROSS JOIN LATERAL aclexplode(d.defaclacl) a
- WHERE p.oid = $1 AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user) AND a.grantee NOT IN (0, p.proowner)
+ WHERE p.oid = $1 AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user) AND a.grantee <> 0
  ORDER BY 1`
 
 	// functionUserSQL finds an object that uses the function and is not rebuilt
@@ -38,6 +42,12 @@ const (
  WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = $1 AND d.deptype IN ('n', 'a') AND d.classid <> 'pg_proc'::regclass AND v.oid IS NULL
  ORDER BY 1 LIMIT 1`
 )
+
+// revokePrefix starts the statement that takes away what creating the function
+// grants by itself.
+func revokePrefix(function migrate.Name) string {
+	return fmt.Sprintf("REVOKE ALL ON %s FROM ", atlasdriver.RoutineString(function))
+}
 
 // captureFunction reads the statements that re-create a function as it was:
 // its definition, then owner, comment and grants. The refusal says why they
@@ -70,7 +80,7 @@ func captureFunction(ctx context.Context, q engine.Querier, f readerRef) (stmts 
 	for i, r := range revokes {
 		revokes[i] = quoteGrantee(r)
 	}
-	stmts = append(stmts, fmt.Sprintf("REVOKE ALL ON %s FROM %s", target, strings.Join(revokes, ", ")))
+	stmts = append(stmts, revokePrefix(f.table())+strings.Join(revokes, ", "))
 	grants, err := captureGrants(ctx, q, target, functionGrantsSQL, f.oid)
 	if err != nil {
 		return nil, "", fmt.Errorf("capture grants of %s.%s: %w", f.schema, f.name, err)

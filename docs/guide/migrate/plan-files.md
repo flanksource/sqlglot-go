@@ -43,7 +43,7 @@ Repeat `--ack` once per destructive change in `acks`. The value is the change ID
 
 ## Forced rebuilds
 
-Changing a column can force what depends on it to be dropped and created again: on SQL Server the indexes, keys, foreign keys in both directions, checks, defaults and statistics; on PostgreSQL the views and functions, in any schema; on SQLite the table. The plan shows each as a rebuild under the change that forces it, and re-creates it from its live definition so fill factor, compression and constraint trust survive. Planning fails, naming the object, when a dependent cannot be reproduced faithfully or when a foreign key's other column would not change with it.
+Changing a column can force what depends on it to be dropped and created again: on SQL Server the indexes, keys, foreign keys in both directions, checks, defaults and statistics; on PostgreSQL the views and functions, in any schema; on SQLite the table. The plan shows each as a rebuild under the change that forces it, and re-creates it from its live definition so fill factor, compression and constraint trust survive. If somebody changes or drops one of those views or functions after the plan was made, apply stops and asks for a new plan instead of putting the old one back. Planning fails, naming the object, when a dependent cannot be reproduced faithfully or when a foreign key's other column would not change with it.
 
 ## Preconditions
 

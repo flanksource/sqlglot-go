@@ -57,6 +57,14 @@ func mustExec(db *sql.DB, statements ...string) {
 	}
 }
 
+// newRole creates a role for this spec and drops it, and what it was granted, afterwards.
+func newRole(db *sql.DB, name string) string {
+	role := fmt.Sprintf("%s_%d", name, time.Now().UnixNano())
+	mustExec(db, "CREATE ROLE "+role)
+	DeferCleanup(func() { mustExec(db, "RESET ROLE", "DROP OWNED BY "+role, "DROP ROLE "+role) })
+	return role
+}
+
 func desiredOf(hcl string) migrate.Schema {
 	s, err := postgres.SchemaFromHCL(hcl)
 	Expect(err).NotTo(HaveOccurred())

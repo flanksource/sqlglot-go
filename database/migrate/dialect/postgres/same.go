@@ -44,6 +44,28 @@ func (backend) SameDependent(before, after engine.Dependent) (bool, error) {
 	return left == right, nil
 }
 
+// UnchangedDependent is strict about the bodies SameDependent ignores: before a
+// rebuild nothing has been retyped, so a changed body is somebody's edit.
+func (backend) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	if planned.Kind == engine.DependentFunction && live.Kind == engine.DependentFunction {
+		return withoutRevoke(planned) == withoutRevoke(live), nil
+	}
+	return engine.SameDefinition(planned, live)
+}
+
+// withoutRevoke is a function's definition without its REVOKE statement, which
+// follows from the connected role's default privileges and not from the function.
+// Only the GRANT statements come after it.
+func withoutRevoke(d engine.Dependent) string {
+	revoke := ";\n" + revokePrefix(d.Table)
+	at := strings.LastIndex(d.Definition, revoke)
+	if at < 0 {
+		return d.Definition
+	}
+	_, grants, _ := strings.Cut(d.Definition[at+len(revoke):], ";\n")
+	return d.Definition[:at] + "\x00" + grants
+}
+
 // viewShape is the definition without its query text and its rules' bodies.
 func viewShape(d engine.Dependent) (string, error) {
 	header, rest, ok := strings.Cut(d.Definition, bodyMarker)
@@ -69,15 +91,16 @@ func viewShape(d engine.Dependent) (string, error) {
 // parsedBody starts a function body that PostgreSQL prints from its parse tree.
 var parsedBody = regexp.MustCompile(`\n(BEGIN ATOMIC\n|RETURN )`)
 
-// functionShape is the definition without such a body. A body held as a string
-// is kept: its text never changes by itself.
+// functionShape is the definition without such a body and without its REVOKE
+// statement. A body held as a string is kept: its text never changes by itself.
 func functionShape(d engine.Dependent) string {
-	at := parsedBody.FindStringIndex(d.Definition)
-	if at == nil || strings.Contains(d.Definition[:at[0]], "\nAS ") {
-		return d.Definition
+	definition := withoutRevoke(d)
+	at := parsedBody.FindStringIndex(definition)
+	if at == nil || strings.Contains(definition[:at[0]], "\nAS ") {
+		return definition
 	}
-	_, tail, _ := strings.Cut(d.Definition[at[1]:], ";\nALTER ROUTINE ")
-	return d.Definition[:at[0]] + "\x00" + tail
+	_, tail, _ := strings.Cut(definition[at[1]:], ";\nALTER ROUTINE ")
+	return definition[:at[0]] + "\x00" + tail
 }
 
 // withoutRuleBodies cuts each CREATE RULE statement down to the rule's name. A

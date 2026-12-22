@@ -55,6 +55,10 @@ func (Planner) SameDependent(before, after engine.Dependent) (bool, error) {
 	return engine.SameDefinition(before, after)
 }
 
+func (Planner) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	return engine.SameDefinition(planned, live)
+}
+
 func (Planner) Exec(context.Context, engine.Querier, engine.Statement) error {
 	return needsDatabase("running a statement")
 }

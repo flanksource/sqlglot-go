@@ -157,7 +157,11 @@ func (backend) Dependents(ctx context.Context, q engine.Querier, _ migrate.Schem
 	if q == nil || len(columns) == 0 {
 		return nil, nil
 	}
-	readers, err := readerDependents(ctx, q, columns)
+	var readers []engine.Dependent
+	err := withEmptySearchPath(ctx, q, func(q engine.Querier) (err error) {
+		readers, err = readerDependents(ctx, q, columns)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -65,6 +65,8 @@ type Backend interface {
 	Reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, keep func(table string) bool) (bool, error)
 	// SameDependent reports whether a rebuilt dependent is back as it was.
 	SameDependent(before, after engine.Dependent) (bool, error)
+	// UnchangedDependent reports whether a dependent is still as planned.
+	UnchangedDependent(planned, live engine.Dependent) (bool, error)
 	Exec(ctx context.Context, q engine.Querier, s engine.Statement) error
 }
 
@@ -95,6 +97,10 @@ func (d *Dialect) Open(ctx context.Context, conn *sql.Conn, opts engine.SessionO
 
 func (d *Dialect) SameDependent(before, after engine.Dependent) (bool, error) {
 	return d.backend.SameDependent(before, after)
+}
+
+func (d *Dialect) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	return d.backend.UnchangedDependent(planned, live)
 }
 
 func (d *Dialect) Exec(ctx context.Context, q engine.Querier, s engine.Statement) error {

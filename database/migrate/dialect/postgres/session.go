@@ -20,26 +20,42 @@ const (
 	cleanupTimeout     = 5 * time.Second
 )
 
-func lockTimeoutSQL(timeout time.Duration, local bool) string {
+func lockTimeout(timeout time.Duration) string {
 	if timeout == 0 {
 		timeout = defaultLockTimeout
 	}
-	scope := ""
-	if local {
-		scope = "LOCAL "
-	}
-	return fmt.Sprintf("SET %slock_timeout = '%dms'", scope, max(1, timeout.Milliseconds()))
+	return fmt.Sprintf("%dms", max(1, timeout.Milliseconds()))
 }
 
-// Open starts a unit. A transactional unit is one transaction whose lock
-// timeout and advisory lock end with it. A non-transactional unit has no such
-// scope, so it takes a session-level advisory lock and sets the connection's
-// lock timeout, and Finish releases the lock and puts the timeout back.
+// unitSettings are the session settings a unit runs under. PostgreSQL would
+// otherwise check a function body held as a string when a rebuild creates it: it
+// may name objects through another search_path than the migration's, or read a
+// view the unit has yet to re-create.
+func unitSettings(timeout time.Duration) [][2]string {
+	return [][2]string{
+		{"lock_timeout", lockTimeout(timeout)},
+		{"check_function_bodies", "off"},
+	}
+}
+
+func setConfig(ctx context.Context, q engine.Querier, name, value string, local bool) error {
+	if _, err := q.ExecContext(ctx, "SELECT set_config($1, $2, $3)", name, value, local); err != nil {
+		return fmt.Errorf("set %s: %w", name, err)
+	}
+	return nil
+}
+
+// Open starts a unit. A transactional unit is one transaction whose settings
+// and advisory lock end with it. A non-transactional unit has no such scope, so
+// it takes a session-level advisory lock and changes the connection's settings,
+// and Finish releases the lock and puts the settings back.
 func (backend) Open(ctx context.Context, conn *sql.Conn, opts engine.SessionOptions) (engine.UnitSession, error) {
 	if opts.Transactional {
 		return engine.TxSession(ctx, conn, func(ctx context.Context, q engine.Querier) error {
-			if _, err := q.ExecContext(ctx, lockTimeoutSQL(opts.LockTimeout, true)); err != nil {
-				return fmt.Errorf("set lock timeout: %w", err)
+			for _, s := range unitSettings(opts.LockTimeout) {
+				if err := setConfig(ctx, q, s[0], s[1], true); err != nil {
+					return err
+				}
 			}
 			if _, err := q.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_xact_lock(%d)", migrationLock)); err != nil {
 				return fmt.Errorf("acquire migration lock: %w", err)
@@ -51,19 +67,28 @@ func (backend) Open(ctx context.Context, conn *sql.Conn, opts engine.SessionOpti
 }
 
 func openConnection(ctx context.Context, conn *sql.Conn, opts engine.SessionOptions) (engine.UnitSession, error) {
-	var previous string
-	if err := conn.QueryRowContext(ctx, "SELECT current_setting('lock_timeout')").Scan(&previous); err != nil {
-		return engine.UnitSession{}, fmt.Errorf("read lock timeout: %w", err)
+	settings := unitSettings(opts.LockTimeout)
+	previous := make([]string, len(settings))
+	for i, s := range settings {
+		if err := conn.QueryRowContext(ctx, "SELECT current_setting($1)", s[0]).Scan(&previous[i]); err != nil {
+			return engine.UnitSession{}, fmt.Errorf("read %s: %w", s[0], err)
+		}
 	}
-	restoreTimeout := func(ctx context.Context) error {
-		_, err := conn.ExecContext(ctx, "SELECT set_config('lock_timeout', $1, false)", previous)
-		return err
+	restore := func(ctx context.Context) error {
+		for i, s := range settings {
+			if err := setConfig(ctx, conn, s[0], previous[i], false); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if _, err := conn.ExecContext(ctx, lockTimeoutSQL(opts.LockTimeout, false)); err != nil {
-		return engine.UnitSession{}, fmt.Errorf("set lock timeout: %w", err)
+	for _, s := range settings {
+		if err := setConfig(ctx, conn, s[0], s[1], false); err != nil {
+			return engine.UnitSession{}, errors.Join(err, discardOnFailure(ctx, conn, restore))
+		}
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_lock(%d)", migrationLock)); err != nil {
-		return engine.UnitSession{}, errors.Join(fmt.Errorf("acquire migration lock: %w", err), discardOnFailure(ctx, conn, restoreTimeout))
+		return engine.UnitSession{}, errors.Join(fmt.Errorf("acquire migration lock: %w", err), discardOnFailure(ctx, conn, restore))
 	}
 	return engine.UnitSession{Q: conn, Finish: func(ctx context.Context, _ bool) error {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
@@ -76,9 +101,22 @@ func openConnection(ctx context.Context, conn *sql.Conn, opts engine.SessionOpti
 			if !released {
 				return errors.New("release migration lock: the session did not hold it")
 			}
-			return restoreTimeout(ctx)
+			return restore(ctx)
 		})
 	}}, nil
+}
+
+// withEmptySearchPath runs read with an empty search_path, as pg_dump does.
+// PostgreSQL then prints every name in a definition with its schema, so what is
+// recorded neither changes with the caller's search_path nor means something
+// else when it is created under another one.
+func withEmptySearchPath(ctx context.Context, q engine.Querier, read func(engine.Querier) error) error {
+	return withScratch(ctx, q, func(q engine.Querier) error {
+		if err := setConfig(ctx, q, "search_path", "", true); err != nil {
+			return err
+		}
+		return read(q)
+	})
 }
 
 // discardOnFailure runs cleanup; when it fails the connection still carries a
