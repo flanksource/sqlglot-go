@@ -93,7 +93,7 @@ func classifyUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit)
 	refs := slices.DeleteFunc(tableReferences(desired.Tables, a.Scope.Objects), func(name migrate.Name) bool {
 		return !slices.Contains(a.Context, name)
 	})
-	readScope := Scope{Mode: ScopeDeclared, Schemas: a.Scope.Schemas, Objects: withoutForeignViews(u.Objects, a.Dependents, a.Scope.Schemas)}
+	readScope := Scope{Mode: ScopeDeclared, Schemas: a.Scope.Schemas, Objects: withoutForeignRebuilds(u.Objects, a.Dependents, a.Scope.Schemas)}
 	if len(refs) > 0 {
 		readScope.Objects = canonicalNames(slices.Concat(readScope.Objects, refs))
 	}

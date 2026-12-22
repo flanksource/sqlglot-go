@@ -144,7 +144,7 @@ func addContext(ctx context.Context, d Dialect, q Querier, plan *PlanRequest) er
 			}
 		}
 	}
-	if missing = withoutForeignViews(missing, plan.Dependents, plan.Scope.Schemas); len(missing) == 0 {
+	if missing = withoutForeignRebuilds(missing, plan.Dependents, plan.Scope.Schemas); len(missing) == 0 {
 		return nil
 	}
 	insp, err := d.Inspect(ctx, q, Scope{Mode: ScopeDeclared, Schemas: plan.Scope.Schemas, Objects: missing})

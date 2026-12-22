@@ -343,6 +343,42 @@ table "owners" {
 		Expect([]string{top, labelType}).To(Equal([]string{"one", "text"}))
 	})
 
+	It("retypes under functions and brings back who may execute them", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one')",
+			"CREATE SCHEMA host",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			"CREATE FUNCTION host.find(wanted integer) RETURNS SETOF public.labels LANGUAGE sql AS 'SELECT * FROM public.labels WHERE id = wanted'",
+			"COMMENT ON FUNCTION host.find(integer) IS 'what''s found'",
+			// Retyping makes the casts PostgreSQL stored in these two bodies redundant.
+			"CREATE FUNCTION label_of(item integer) RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT label || '?' FROM items WHERE id = item; END",
+			"CREATE FUNCTION first_label() RETURNS text LANGUAGE sql RETURN (SELECT label || '!' FROM items ORDER BY id LIMIT 1)",
+			"REVOKE EXECUTE ON FUNCTION label_of(integer) FROM PUBLIC",
+			"CREATE VIEW host.top AS SELECT f.label, public.label_of(f.id) AS again, public.first_label() AS first FROM host.find(1) f",
+			// From here everyone may execute a new function in public, and not in host: the reverse of these.
+			"ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO PUBLIC")
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+
+		var label, again, first, comment string
+		Expect(db.QueryRow("SELECT label, again, first, obj_description('host.find(integer)'::regprocedure, 'pg_proc') FROM host.top").Scan(&label, &again, &first, &comment)).To(Succeed())
+		Expect([]string{label, again, first, comment}).To(Equal([]string{"one", "one?", "one!", "what's found"}))
+		var find, labelOf bool
+		Expect(db.QueryRow("SELECT has_function_privilege('public', 'host.find(integer)', 'EXECUTE'), has_function_privilege('public', 'label_of(integer)', 'EXECUTE')").Scan(&find, &labelOf)).To(Succeed())
+		Expect([]bool{find, labelOf}).To(Equal([]bool{true, false}))
+	})
+
+	It("refuses to retype under a function that something it cannot re-create uses", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"CREATE FUNCTION label_of(item integer) RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT label FROM items WHERE id = item; END",
+			"CREATE TABLE picks (item integer, CONSTRAINT labelled CHECK (label_of(item) <> ''))")
+		_, err := planLive(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL)
+		Expect(err).To(MatchError(ContainSubstring("constraint labelled on table picks uses function public.label_of(item integer)")))
+	})
+
 	It("retypes under a view whose stored text changes with the type, because the cast it printed became redundant", func(ctx SpecContext) {
 		mustExec(db,
 			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one'), (2, 'two')",

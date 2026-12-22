@@ -66,11 +66,13 @@ const (
 	DependentTrigger          DependentKind = "trigger"
 	DependentView             DependentKind = "view"
 	DependentTable            DependentKind = "table"
+	DependentFunction         DependentKind = "function"
 )
 
 // Dependent is an object that depends on columns and must be dropped and
-// re-created when they change. For the view and table kinds the dependent is
-// the object itself: Table names it and its rebuild change has no member.
+// re-created when they change. For the view, table and function kinds the
+// dependent is the object itself: Table names it (a function with its argument
+// types) and its rebuild change has no member.
 type Dependent struct {
 	Kind       DependentKind       `json:"kind"`
 	Table      migrate.Name        `json:"table"`
@@ -79,7 +81,7 @@ type Dependent struct {
 	Index      *migrate.Index      `json:"index,omitempty"`
 	ForeignKey *migrate.ForeignKey `json:"foreignKey,omitempty"`
 	Check      *migrate.Check      `json:"check,omitempty"`
-	// Definition is the live definition for kinds with no model type (statistic, view).
+	// Definition is the live definition for kinds with no model type (statistic, view, function).
 	Definition string `json:"definition,omitempty"`
 	// Reads names every object the dependent reads directly, where the catalog
 	// records them; it orders rebuilt dependents among themselves.

@@ -11,7 +11,6 @@ import (
 
 // Kinds of dependent the planner cannot re-create. Each is only ever refused.
 const (
-	dependentFunction       engine.DependentKind = "function"
 	dependentComputedColumn engine.DependentKind = "computed-column"
 	dependentFullText       engine.DependentKind = "fulltext-index"
 )
@@ -65,7 +64,7 @@ func (r *reader) boundDependents(ctx context.Context) ([]engine.Dependent, error
 
 // schemaBoundDependent describes a view or function bound to the column.
 func schemaBoundDependent(on engine.ColumnRef, name migrate.Name, objectType string, indexed bool) engine.Dependent {
-	kind, label := dependentFunction, "schema-bound function"
+	kind, label := engine.DependentFunction, "schema-bound function"
 	if objectType == "V" {
 		kind, label = engine.DependentView, "schema-bound view"
 		if indexed {

@@ -16,20 +16,20 @@ const (
 	idEnd              = `([^A-Za-z0-9_$]|$)`
 )
 
-// lowerRebuilds drops and re-creates the dependent views a forcing change
-// invalidates. Views are dropped outermost first and re-created innermost
-// first.
+// lowerRebuilds drops and re-creates the dependent views and functions a
+// forcing change invalidates. They are dropped outermost first and re-created
+// innermost first.
 func (p *planDiff) lowerRebuilds(rebuilds []engine.Rebuild) ([]engine.Op, error) {
 	drops := make([]engine.Op, len(rebuilds))
 	creates := make([]engine.Op, len(rebuilds))
 	for i, r := range rebuilds {
-		if r.Dependent.Kind != engine.DependentView {
-			return nil, fmt.Errorf("%s: cannot rebuild %s %s: only views are rebuilt", p.d.Name(), r.Dependent.Kind, r.Change.ID)
+		if r.Dependent.Kind != engine.DependentView && r.Dependent.Kind != engine.DependentFunction {
+			return nil, fmt.Errorf("%s: cannot rebuild %s %s: only views and functions are rebuilt", p.d.Name(), r.Dependent.Kind, r.Change.ID)
 		}
 		if strings.TrimSpace(r.Dependent.Definition) == "" {
-			return nil, fmt.Errorf("%s: dependent view %s has no definition to re-create", p.d.Name(), nameString(r.Dependent.Table))
+			return nil, fmt.Errorf("%s: dependent %s %s has no definition to re-create", p.d.Name(), r.Dependent.Kind, nameString(r.Dependent.Table))
 		}
-		drops[i], creates[i] = viewOps(r)
+		drops[i], creates[i] = rebuildOps(r)
 	}
 	for i, r := range rebuilds {
 		for j, other := range rebuilds {
@@ -51,14 +51,17 @@ func reads(a, b engine.Dependent) bool {
 	return mentions(a.Definition, b.Table.Name)
 }
 
-func viewOps(r engine.Rebuild) (drop, create engine.Op) {
-	keyword := "VIEW"
-	if strings.HasPrefix(r.Dependent.Definition, createMaterialized) {
-		keyword = "MATERIALIZED VIEW"
+func rebuildOps(r engine.Rebuild) (drop, create engine.Op) {
+	target := "VIEW " + nameString(r.Dependent.Table)
+	switch {
+	case r.Dependent.Kind == engine.DependentFunction:
+		target = RoutineString(r.Dependent.Table)
+	case strings.HasPrefix(r.Dependent.Definition, createMaterialized):
+		target = "MATERIALIZED " + target
 	}
 	drop = engine.Op{
 		ID: r.Change.ID + "#drop", Change: r.Change.ID, Phase: engine.PhaseDrop, Object: r.Change.Object,
-		Statements: []engine.Statement{{SQL: fmt.Sprintf("DROP %s %s", keyword, nameString(r.Dependent.Table))}},
+		Statements: []engine.Statement{{SQL: "DROP " + target}},
 	}
 	create = engine.Op{
 		ID: r.Change.ID + "#create", Change: r.Change.ID, Phase: engine.PhaseCreate, Object: r.Change.Object,
@@ -66,6 +69,13 @@ func viewOps(r engine.Rebuild) (drop, create engine.Op) {
 		Statements: []engine.Statement{{SQL: r.Dependent.Definition}},
 	}
 	return drop, create
+}
+
+// RoutineString names a function in DROP, ALTER, COMMENT and GRANT. Its name
+// ends in its argument types, which are SQL already: "total(integer)".
+func RoutineString(n migrate.Name) string {
+	name, args, _ := strings.Cut(n.Name, "(")
+	return "ROUTINE " + nameString(migrate.Name{Schema: n.Schema, Name: name}) + "(" + args
 }
 
 // NameString renders a schema-qualified, quoted object name.
