@@ -1488,7 +1488,8 @@ func (p *parser) namesAFunctionCall() bool {
 
 func (p *parser) parseTableAlias() (*Expression, error) {
 	explicit := p.match(TokALIAS)
-	if !explicit && !p.atAliasName() {
+	// SESSION is unreserved in PostgreSQL, including after a bare table name.
+	if !explicit && !p.atAliasName() && !(p.dialect == "postgres" && p.at(TokSESSION)) {
 		return nil, nil
 	}
 	id, err := p.parseIdentifier()

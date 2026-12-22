@@ -45,6 +45,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Compare view definitions against embedded PostgreSQL 17
+        if: matrix.database == 'postgres'
+        run: go test -tags integration ./harness -run '^TestPostgresViewOracle$' -count=1 -v
       - name: Run database integration tests
         uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
         env:
