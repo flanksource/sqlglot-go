@@ -85,97 +85,124 @@ func tableForcing(set *changeset.Set, drop *schema.DropTable) ([]engine.Forcing,
 	return []engine.Forcing{{Change: ids[0], Columns: refs}}, nil
 }
 
-// dependentViews returns every view and materialized view that transitively
-// reads one of the given columns: the first level through the column's own
-// pg_depend rows, the views built on those through any dependency. Rows come
-// back with the targeted column's index so each view records what it depends on.
-const dependentViews = `
+// dependentReaders returns every view, materialized view and function that
+// transitively reads one of the given columns, with the index of that column,
+// whether it reads it directly, and the names it reads directly. In refs,
+// (cls, obj) is the reader, a view's pg_class row or a function's pg_proc row,
+// and rel the relation it refers to, also when it only uses the relation's row
+// type or an array of it. PostgreSQL records nothing for what a function body
+// held as a string reads.
+const dependentReaders = `
 WITH RECURSIVE targets(idx, rel, col) AS (VALUES %s),
-roots AS (
-  SELECT t.idx, c.oid AS reloid, a.attnum
-  FROM targets t
-  JOIN pg_class c ON c.oid = to_regclass(t.rel)
-  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = t.col AND NOT a.attisdropped
-  UNION ALL
-  SELECT t.idx, c.oid, 0
-  FROM targets t
-  JOIN pg_class c ON c.oid = to_regclass(t.rel)
-  WHERE t.col = ''
+refs(cls, obj, refcls, refobj, refsub, rel) AS (
+  SELECT * FROM (
+    SELECT CASE WHEN r.oid IS NULL THEN d.classid ELSE 'pg_class'::regclass::oid END AS cls, COALESCE(r.ev_class, d.objid) AS obj,
+      d.refclassid AS refcls, d.refobjid AS refobj, d.refobjsubid AS refsub,
+      CASE WHEN d.refclassid = 'pg_class'::regclass THEN d.refobjid ELSE COALESCE(NULLIF(t.typrelid, 0), e.typrelid, 0) END AS rel
+    FROM pg_depend d
+    LEFT JOIN pg_rewrite r ON d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
+    LEFT JOIN pg_type t ON d.refclassid = 'pg_type'::regclass AND t.oid = d.refobjid
+    LEFT JOIN pg_type e ON e.oid = t.typelem
+    WHERE d.classid IN ('pg_rewrite'::regclass, 'pg_proc'::regclass)
+      AND d.refclassid IN ('pg_class'::regclass, 'pg_type'::regclass, 'pg_proc'::regclass)
+  ) x WHERE NOT (refcls = cls AND refobj = obj)
 ),
-deps(view_oid, depth, idx) AS (
-  SELECT r.ev_class, 1, roots.idx
-  FROM roots
-  JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = roots.reloid AND d.refobjsubid = roots.attnum
-   AND d.classid = 'pg_rewrite'::regclass
-  JOIN pg_rewrite r ON r.oid = d.objid
-  WHERE r.ev_class <> roots.reloid
+readers(cls, obj, schema, name, kind) AS (
+  SELECT 'pg_class'::regclass::oid, c.oid, n.nspname::text, c.relname::text, c.relkind::text
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm')
   UNION ALL
-  SELECT r.ev_class, deps.depth + 1, deps.idx
+  SELECT 'pg_proc'::regclass::oid, p.oid, n.nspname::text, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', 'f'
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+),
+deps(cls, obj, idx, direct) AS (
+  SELECT refs.cls, refs.obj, t.idx, true
+  FROM targets t
+  JOIN pg_class c ON c.oid = to_regclass(t.rel)
+  LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = t.col AND NOT a.attisdropped
+  JOIN refs ON refs.rel = c.oid AND refs.refsub = COALESCE(a.attnum, 0)
+  WHERE t.col = '' OR a.attnum IS NOT NULL
+  UNION
+  SELECT refs.cls, refs.obj, deps.idx, false
   FROM deps
-  JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = deps.view_oid AND d.classid = 'pg_rewrite'::regclass
-  JOIN pg_rewrite r ON r.oid = d.objid
-  WHERE r.ev_class <> d.refobjid
+  JOIN refs ON (deps.cls = 'pg_class'::regclass AND refs.rel = deps.obj) OR (refs.refcls = deps.cls AND refs.refobj = deps.obj)
 )
-SELECT n.nspname, c.relname, c.relkind::text, deps.idx, MAX(deps.depth),
-  (SELECT jsonb_agg(DISTINCT jsonb_build_object('schema', rn.nspname, 'name', rc.relname))
-   FROM pg_rewrite r JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
-   JOIN pg_class rc ON rc.oid = d.refobjid JOIN pg_namespace rn ON rn.oid = rc.relnamespace
-   WHERE r.ev_class = c.oid AND d.refobjid <> c.oid)::text
-FROM deps
-JOIN pg_class c ON c.oid = deps.view_oid
-JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE c.relkind IN ('v', 'm')
-GROUP BY c.oid, 1, 2, 3, 4
-ORDER BY MAX(deps.depth), 1, 2, 4`
+SELECT d.obj, r.schema, r.name, r.kind, d.idx, bool_or(d.direct),
+  (SELECT jsonb_agg(DISTINCT jsonb_build_object('schema', COALESCE(n.nspname::text, f.schema), 'name', COALESCE(c.relname::text, f.name)))
+   FROM refs
+   LEFT JOIN pg_class c ON c.oid = refs.rel LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
+   LEFT JOIN readers f ON f.kind = 'f' AND f.cls = refs.refcls AND f.obj = refs.refobj
+   WHERE refs.cls = d.cls AND refs.obj = d.obj AND (c.oid IS NOT NULL OR f.obj IS NOT NULL))::text
+FROM deps d JOIN readers r ON r.cls = d.cls AND r.obj = d.obj
+GROUP BY d.cls, d.obj, 2, 3, 4, 5
+ORDER BY 2, 3, 5`
 
-type viewRef struct {
+// readerRef is a live view, materialized view or function.
+type readerRef struct {
+	oid int64
+	// name holds a function's argument types too: "total(integer)".
+	// kind is pg_class.relkind of a view ('v', 'm'), or 'f'.
 	schema, name, kind string
 }
 
-// Dependents lists the views that read the forcing columns, with the
-// statements that re-create each. A view that reads a dropped column or table
+func (r readerRef) table() migrate.Name { return migrate.Name{Schema: r.schema, Name: r.name} }
+
+// Dependents lists the views and functions that read the forcing columns, with
+// the statements that re-create each. One that reads a dropped column or table
 // directly carries a Refusal instead: it cannot be re-created once what it reads
 // is gone, so the plan fails before anything runs and the reason holds the
 // definition to save. It also lists the triggers that read the forcing columns,
-// each refused. Offline there are none: the catalog is the only place a view's
-// or trigger's dependencies are recorded.
+// each refused. Offline there are none: the catalog is the only place these
+// dependencies are recorded.
 func (backend) Dependents(ctx context.Context, q engine.Querier, _ migrate.Schema, columns []engine.ColumnRef) ([]engine.Dependent, error) {
 	if q == nil || len(columns) == 0 {
 		return nil, nil
 	}
-	views, err := viewDependents(ctx, q, columns)
+	var readers []engine.Dependent
+	err := withEmptySearchPath(ctx, q, func(q engine.Querier) (err error) {
+		readers, err = readerDependents(ctx, q, columns)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	triggers, err := triggerDependents(ctx, q, columns)
-	return append(views, triggers...), err
+	return append(readers, triggers...), err
 }
 
-func viewDependents(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) ([]engine.Dependent, error) {
-	found, err := findViews(ctx, q, columns)
+func readerDependents(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) ([]engine.Dependent, error) {
+	found, err := findReaders(ctx, q, columns)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]engine.Dependent, 0, len(found.refs))
-	for _, v := range found.refs {
-		stmts, err := captureView(ctx, q, v)
+	for _, r := range found.refs {
+		kind := engine.DependentView
+		var stmts []string
+		var refusal string
+		var err error
+		if r.kind == "f" {
+			kind = engine.DependentFunction
+			stmts, refusal, err = captureFunction(ctx, q, r)
+		} else {
+			stmts, err = captureView(ctx, q, r)
+		}
 		if err != nil {
 			return nil, err
 		}
-		table := migrate.Name{Schema: v.schema, Name: v.name}
+		table := r.table()
 		definition := strings.Join(stmts, ";\n")
-		dep := engine.Dependent{Kind: engine.DependentView, Table: table, Name: v.name, On: found.on[table], Reads: found.reads[table], Definition: definition}
-		if read, ok := found.dropped[table]; ok {
-			dep.Refusal = droppedRefusal(table, read, definition)
+		dep := engine.Dependent{Kind: kind, Table: table, Name: r.name, On: found.on[table], Reads: found.reads[table], Definition: definition, Refusal: refusal}
+		if read, ok := found.dropped[table]; ok && definition != "" {
+			dep.Refusal = droppedRefusal(kind, table, read, definition)
 		}
 		out = append(out, dep)
 	}
 	return out, nil
 }
 
-// droppedRefusal names the view, what it reads that is dropped, and the
+// droppedRefusal names the view or function, what it reads that is dropped, and the
 // statements that re-create it as it is now.
-func droppedRefusal(view migrate.Name, read engine.ColumnRef, definition string) string {
+func droppedRefusal(kind engine.DependentKind, reader migrate.Name, read engine.ColumnRef, definition string) string {
 	table := read.Table.Schema + "." + read.Table.Name
 	what := "table " + table
 	switch {
@@ -184,51 +211,52 @@ func droppedRefusal(view migrate.Name, read engine.ColumnRef, definition string)
 	case read.Column != "":
 		what = fmt.Sprintf("column %s of table %s, which is dropped with it", read.Column, table)
 	}
-	return fmt.Sprintf("view %s.%s reads %s, which the plan drops, so the view cannot be re-created afterwards; save its definition and drop the view first: %s",
-		view.Schema, view.Name, what, definition)
+	return fmt.Sprintf("%s %s.%s reads %s, which the plan drops, so the %s cannot be re-created afterwards; save its definition and drop the %s first: %s",
+		kind, reader.Schema, reader.Name, what, kind, kind, definition)
 }
 
-type foundViews struct {
-	refs []viewRef
-	// on lists the forcing columns each view depends on, as the engine passed them.
+type foundReaders struct {
+	refs []readerRef
+	// on lists the forcing columns each reader depends on, as the engine passed them.
 	on map[migrate.Name][]engine.ColumnRef
-	// dropped names a dropped column or table each view reads directly.
+	// dropped names a dropped column or table each reader reads directly.
 	dropped map[migrate.Name]engine.ColumnRef
-	// reads names every relation each view reads directly.
+	// reads names every relation and function each reader reads directly.
 	reads map[migrate.Name][]migrate.Name
 }
 
-func findViews(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) (_ foundViews, returnErr error) {
+func findReaders(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) (_ foundReaders, returnErr error) {
 	values := make([]string, len(columns))
 	args := make([]any, 0, 3*len(columns))
 	for i, c := range columns {
 		values[i] = fmt.Sprintf("($%d::int, $%d::text, $%d::text)", 3*i+1, 3*i+2, 3*i+3)
 		args = append(args, i, atlasdriver.QuoteIdent(c.Table.Schema)+"."+atlasdriver.QuoteIdent(c.Table.Name), c.Column)
 	}
-	rows, err := q.QueryContext(ctx, fmt.Sprintf(dependentViews, strings.Join(values, ", ")), args...)
+	rows, err := q.QueryContext(ctx, fmt.Sprintf(dependentReaders, strings.Join(values, ", ")), args...)
 	if err != nil {
-		return foundViews{}, fmt.Errorf("inspect view dependencies: %w", err)
+		return foundReaders{}, fmt.Errorf("inspect view and function dependencies: %w", err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
-	found := foundViews{on: map[migrate.Name][]engine.ColumnRef{}, dropped: map[migrate.Name]engine.ColumnRef{}, reads: map[migrate.Name][]migrate.Name{}}
+	found := foundReaders{on: map[migrate.Name][]engine.ColumnRef{}, dropped: map[migrate.Name]engine.ColumnRef{}, reads: map[migrate.Name][]migrate.Name{}}
 	for rows.Next() {
-		var v viewRef
-		var idx, depth int
+		var r readerRef
+		var idx int
+		var direct bool
 		var readsJSON string
-		if err := rows.Scan(&v.schema, &v.name, &v.kind, &idx, &depth, &readsJSON); err != nil {
-			return foundViews{}, err
+		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &idx, &direct, &readsJSON); err != nil {
+			return foundReaders{}, err
 		}
-		name := migrate.Name{Schema: v.schema, Name: v.name}
+		name := r.table()
 		if _, seen := found.on[name]; !seen {
-			found.refs = append(found.refs, v)
+			found.refs = append(found.refs, r)
 			var reads []migrate.Name
 			if err := json.Unmarshal([]byte(readsJSON), &reads); err != nil {
-				return foundViews{}, fmt.Errorf("read what %s.%s depends on: %w", v.schema, v.name, err)
+				return foundReaders{}, fmt.Errorf("read what %s.%s depends on: %w", r.schema, r.name, err)
 			}
 			found.reads[name] = reads
 		}
 		found.on[name] = append(found.on[name], columns[idx])
-		if columns[idx].Dropped != "" && depth == 1 {
+		if columns[idx].Dropped != "" && direct {
 			if _, seen := found.dropped[name]; !seen {
 				found.dropped[name] = columns[idx]
 			}
@@ -278,7 +306,7 @@ SELECT s FROM (
 // captureView reads everything needed to re-create a view as it was: its
 // body, then owner, options, indexes (materialized views), comment, column
 // defaults and comments, rules, triggers and grants.
-func captureView(ctx context.Context, q engine.Querier, v viewRef) ([]string, error) {
+func captureView(ctx context.Context, q engine.Querier, v readerRef) ([]string, error) {
 	var body, owner, comment, options string
 	rows, err := q.QueryContext(ctx, captureViewSQL, v.schema, v.name)
 	if err != nil {
@@ -301,7 +329,7 @@ func captureView(ctx context.Context, q engine.Querier, v viewRef) ([]string, er
 	for i, c := range columns {
 		quoted[i] = atlasdriver.QuoteIdent(c)
 	}
-	name := atlasdriver.NameString(migrate.Name{Schema: v.schema, Name: v.name})
+	name := atlasdriver.NameString(v.table())
 	keyword, suffix := "VIEW", ""
 	if v.kind == "m" {
 		// Its rows are the application's to fill: the query runs its owner's
@@ -328,14 +356,19 @@ func captureView(ctx context.Context, q engine.Querier, v viewRef) ([]string, er
 		return nil, fmt.Errorf("capture triggers, rules and columns of %s.%s: %w", v.schema, v.name, err)
 	}
 	stmts = append(stmts, parts...)
-	grants, err := captureGrants(ctx, q, v, name)
-	return append(stmts, grants...), err
-}
-
-func captureGrants(ctx context.Context, q engine.Querier, v viewRef, name string) (_ []string, returnErr error) {
-	rows, err := q.QueryContext(ctx, captureGrantsSQL, v.schema, v.name)
+	grants, err := captureGrants(ctx, q, name, captureGrantsSQL, v.schema, v.name)
 	if err != nil {
 		return nil, fmt.Errorf("capture grants of %s.%s: %w", v.schema, v.name, err)
+	}
+	return append(stmts, grants...), nil
+}
+
+// captureGrants writes a GRANT on target for each grantee, privilege and
+// grantable flag that query returns.
+func captureGrants(ctx context.Context, q engine.Querier, target, query string, args ...any) (_ []string, returnErr error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
 	var out []string
@@ -345,17 +378,20 @@ func captureGrants(ctx context.Context, q engine.Querier, v viewRef, name string
 		if err := rows.Scan(&grantee, &privilege, &grantable); err != nil {
 			return nil, err
 		}
-		target := atlasdriver.QuoteIdent(grantee)
-		if grantee == "PUBLIC" {
-			target = grantee
-		}
-		stmt := fmt.Sprintf("GRANT %s ON %s TO %s", privilege, name, target)
+		stmt := fmt.Sprintf("GRANT %s ON %s TO %s", privilege, target, quoteGrantee(grantee))
 		if grantable {
 			stmt += " WITH GRANT OPTION"
 		}
 		out = append(out, stmt)
 	}
 	return out, rows.Err()
+}
+
+func quoteGrantee(name string) string {
+	if name == "PUBLIC" {
+		return name
+	}
+	return atlasdriver.QuoteIdent(name)
 }
 
 func queryStrings(ctx context.Context, q engine.Querier, query string, args ...any) (_ []string, returnErr error) {

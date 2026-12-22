@@ -88,7 +88,7 @@ func withScratch(ctx context.Context, q engine.Querier, fn func(engine.Querier) 
 			return fmt.Errorf("begin scratch transaction: %w", err)
 		}
 		defer func() { returnErr = errors.Join(returnErr, rollbackScratch(tx)) }()
-		if _, err := tx.ExecContext(ctx, lockTimeoutSQL(0, true)); err != nil {
+		if err := setConfig(ctx, tx, "lock_timeout", lockTimeout(0), true); err != nil {
 			return fmt.Errorf("bound scratch lock wait: %w", err)
 		}
 		return fn(tx)

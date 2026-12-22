@@ -50,6 +50,10 @@ func (backend) SameDependent(before, after engine.Dependent) (bool, error) {
 	return engine.SameDefinition(before, after)
 }
 
+func (backend) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	return engine.SameDefinition(planned, live)
+}
+
 func (backend) Name() string { return Name }
 
 // OfflineCapabilities: SQLite DDL is transactional on every server.

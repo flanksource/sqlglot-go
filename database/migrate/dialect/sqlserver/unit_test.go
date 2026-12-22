@@ -63,7 +63,7 @@ var _ = Describe("refusal reasons", func() {
 		Expect(view.Kind).To(Equal(engine.DependentView))
 		Expect(view.Refusal).To(Equal("indexed view [dbo].[v_orders] is bound to [dbo].[orders].id, and the planner cannot re-create it"))
 		fn := schemaBoundDependent(on, migrate.Name{Schema: "dbo", Name: "f"}, "IF", false)
-		Expect([]any{fn.Kind, fn.Refusal}).To(Equal([]any{dependentFunction, "schema-bound function [dbo].[f] is bound to [dbo].[orders].id, and the planner cannot re-create it"}))
+		Expect([]any{fn.Kind, fn.Refusal}).To(Equal([]any{engine.DependentFunction, "schema-bound function [dbo].[f] is bound to [dbo].[orders].id, and the planner cannot re-create it"}))
 	})
 })
 

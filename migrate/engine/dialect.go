@@ -63,6 +63,10 @@ type Dialect interface {
 	// dialect may accept a changed definition (a Postgres view's stored text
 	// changes after a retype); SameDefinition is the strict comparison.
 	SameDependent(before, after Dependent) (bool, error)
+	// UnchangedDependent reports whether a dependent nothing has rebuilt yet is
+	// still the one recorded at plan time. It is strict: re-creating it from
+	// planned must lose nothing that live holds.
+	UnchangedDependent(planned, live Dependent) (bool, error)
 	// Exec runs one statement of a plan. Any wrapping the dialect needs (SQL
 	// Server's nested batch that sets session options) happens here, never in
 	// the reviewed SQL.

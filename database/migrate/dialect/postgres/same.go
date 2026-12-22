@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
@@ -22,9 +23,13 @@ const bodyMarker = " AS\n"
 // text that was re-created is the one the plan recorded, so comparing it again
 // can only report that normalisation. Establishing "differs only by a
 // redundant cast" safely is not cheap, so the body is ignored rather than
-// guessed at. A rule's body is a query too, and is ignored for the same reason.
-// Every other kind uses the strict engine comparison.
+// guessed at. A rule's body is a query too, and so is a function body that
+// PostgreSQL stores parsed; both are ignored for the same reason. Every other
+// kind uses the strict engine comparison.
 func (backend) SameDependent(before, after engine.Dependent) (bool, error) {
+	if before.Kind == engine.DependentFunction && after.Kind == engine.DependentFunction {
+		return functionShape(before) == functionShape(after), nil
+	}
 	if before.Kind != engine.DependentView || after.Kind != engine.DependentView {
 		return engine.SameDefinition(before, after)
 	}
@@ -37,6 +42,28 @@ func (backend) SameDependent(before, after engine.Dependent) (bool, error) {
 		return false, err
 	}
 	return left == right, nil
+}
+
+// UnchangedDependent is strict about the bodies SameDependent ignores: before a
+// rebuild nothing has been retyped, so a changed body is somebody's edit.
+func (backend) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	if planned.Kind == engine.DependentFunction && live.Kind == engine.DependentFunction {
+		return withoutRevoke(planned) == withoutRevoke(live), nil
+	}
+	return engine.SameDefinition(planned, live)
+}
+
+// withoutRevoke is a function's definition without its REVOKE statement, which
+// follows from the connected role's default privileges and not from the function.
+// Only the GRANT statements come after it.
+func withoutRevoke(d engine.Dependent) string {
+	revoke := ";\n" + revokePrefix(d.Table)
+	at := strings.LastIndex(d.Definition, revoke)
+	if at < 0 {
+		return d.Definition
+	}
+	_, grants, _ := strings.Cut(d.Definition[at+len(revoke):], ";\n")
+	return d.Definition[:at] + "\x00" + grants
 }
 
 // viewShape is the definition without its query text and its rules' bodies.
@@ -59,6 +86,21 @@ func viewShape(d engine.Dependent) (string, error) {
 		return "", fmt.Errorf("postgres: view %s: %w", d.Table.Name, err)
 	}
 	return header + "\x00" + tail, nil
+}
+
+// parsedBody starts a function body that PostgreSQL prints from its parse tree.
+var parsedBody = regexp.MustCompile(`\n(BEGIN ATOMIC\n|RETURN )`)
+
+// functionShape is the definition without such a body and without its REVOKE
+// statement. A body held as a string is kept: its text never changes by itself.
+func functionShape(d engine.Dependent) string {
+	definition := withoutRevoke(d)
+	at := parsedBody.FindStringIndex(definition)
+	if at == nil || strings.Contains(definition[:at[0]], "\nAS ") {
+		return definition
+	}
+	_, tail, _ := strings.Cut(definition[at[1]:], ";\nALTER ROUTINE ")
+	return definition[:at[0]] + "\x00" + tail
 }
 
 // withoutRuleBodies cuts each CREATE RULE statement down to the rule's name. A

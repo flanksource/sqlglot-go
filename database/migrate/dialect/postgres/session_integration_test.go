@@ -59,6 +59,18 @@ var _ = Describe("PostgreSQL non-transactional units", func() {
 		Expect(db.QueryRow("SELECT count(*) FROM handbuilt").Scan(&n)).To(Succeed())
 	})
 
+	It("does not check function bodies during the unit, and Finish turns the check back on", func(ctx SpecContext) {
+		unit := conn(ctx)
+		s, err := postgres.Dialect.Open(ctx, unit, engine.SessionOptions{Unit: "hand-built"})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = s.Q.ExecContext(ctx, "CREATE FUNCTION early() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM not_there_yet'")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Finish(ctx, true)).To(Succeed())
+		var check string
+		Expect(unit.QueryRowContext(ctx, "SELECT current_setting('check_function_bodies')").Scan(&check)).To(Succeed())
+		Expect(check).To(Equal("on"))
+	})
+
 	It("fails with the lock error while another session holds the lock, and leaves the connection as it was", func(ctx SpecContext) {
 		holder, waiter := conn(ctx), conn(ctx)
 		_, err := holder.ExecContext(ctx, "SELECT pg_advisory_lock($1)", migrationLock)

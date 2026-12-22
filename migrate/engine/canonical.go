@@ -17,10 +17,10 @@ func compareColumnRef(a, b ColumnRef) int {
 	return cmp.Or(compareName(a.Table, b.Table), cmp.Compare(a.Column, b.Column))
 }
 
-// memberOf is the change member of a dependent: the view and table kinds are
-// whole objects and have none.
+// memberOf is the change member of a dependent: the view, table and function
+// kinds are whole objects and have none.
 func memberOf(d Dependent) string {
-	if d.Kind == DependentView || d.Kind == DependentTable {
+	if d.Kind == DependentView || d.Kind == DependentTable || d.Kind == DependentFunction {
 		return ""
 	}
 	return d.Name
@@ -137,13 +137,13 @@ func canonicalScope(s Scope) (Scope, error) {
 	return s, nil
 }
 
-// withoutForeignViews leaves out the views among deps that sit outside the
-// scope's schemas. A plan may rebuild one, but a dialect inspects only the
+// withoutForeignRebuilds leaves out the views and functions among deps that sit
+// outside the scope's schemas. A plan may rebuild one, but a dialect inspects only the
 // scope's schemas; the unit's postcondition reads it as a dependent.
-func withoutForeignViews(objects []migrate.Name, deps []Dependent, schemas []string) []migrate.Name {
+func withoutForeignRebuilds(objects []migrate.Name, deps []Dependent, schemas []string) []migrate.Name {
 	return slices.DeleteFunc(slices.Clone(objects), func(n migrate.Name) bool {
 		return !slices.Contains(schemas, n.Schema) && slices.ContainsFunc(deps, func(d Dependent) bool {
-			return d.Table == n && d.Kind == DependentView
+			return d.Table == n && (d.Kind == DependentView || d.Kind == DependentFunction)
 		})
 	})
 }

@@ -18,14 +18,25 @@ const (
 )
 
 // DriftError reports a unit whose objects are neither at the artifact's
-// baseline nor at its desired state.
+// baseline nor at its desired state, or that would rebuild a dependent which is
+// no longer the one the artifact recorded.
 type DriftError struct {
 	Unit    string
 	Objects []migrate.Name
 	Changes []migrate.Change
+	// Dependents are the recorded views and functions that changed or are gone.
+	Dependents []Dependent
 }
 
 func (e *DriftError) Error() string {
+	if len(e.Dependents) > 0 {
+		changed := make([]string, len(e.Dependents))
+		for i, d := range e.Dependents {
+			changed[i] = fmt.Sprintf("%s %s", d.Kind, dependentLabel(d))
+		}
+		return fmt.Sprintf("schema for %s has drifted from the artifact baseline: changed or dropped since preview: %s; plan again",
+			unitObjectNames(e.Objects), strings.Join(changed, ", "))
+	}
 	ids := make([]string, 0, len(e.Changes))
 	for _, c := range e.Changes {
 		ids = append(ids, c.ID)
@@ -82,7 +93,8 @@ func Check(ctx context.Context, q Querier, a Artifact) (map[string]UnitState, er
 // classifyUnit inspects only the unit's objects and diffs both sides narrowed
 // to them. The unit is applied when the diff to desired no longer holds any of
 // its own changes and every dependent it rebuilt is back, pending when its
-// objects still equal the baseline, and drifted otherwise.
+// objects still equal the baseline and the dependents it will rebuild are as
+// recorded, and drifted otherwise.
 func classifyUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit) (UnitState, error) {
 	own := ownChanges(a, u)
 	subject := unitObjectNames(u.Objects)
@@ -93,7 +105,7 @@ func classifyUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit)
 	refs := slices.DeleteFunc(tableReferences(desired.Tables, a.Scope.Objects), func(name migrate.Name) bool {
 		return !slices.Contains(a.Context, name)
 	})
-	readScope := Scope{Mode: ScopeDeclared, Schemas: a.Scope.Schemas, Objects: withoutForeignViews(u.Objects, a.Dependents, a.Scope.Schemas)}
+	readScope := Scope{Mode: ScopeDeclared, Schemas: a.Scope.Schemas, Objects: withoutForeignRebuilds(u.Objects, a.Dependents, a.Scope.Schemas)}
 	if len(refs) > 0 {
 		readScope.Objects = canonicalNames(slices.Concat(readScope.Objects, refs))
 	}
@@ -126,7 +138,29 @@ func classifyUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit)
 	if drifted := toBaseline.Changes(); len(drifted) > 0 {
 		return "", &DriftError{Unit: u.ID, Objects: u.Objects, Changes: drifted}
 	}
+	changed, err := changedDependents(ctx, d, q, a, u, actual)
+	if err != nil {
+		return "", err
+	}
+	if len(changed) > 0 {
+		return "", &DriftError{Unit: u.ID, Objects: u.Objects, Dependents: changed}
+	}
 	return UnitPending, nil
+}
+
+// changedDependents returns the views and functions the unit is about to
+// rebuild that are no longer as the artifact recorded them. Rebuilding one would
+// silently put its old definition and grants back. A table's indexes, keys
+// and checks are in the baseline, whose diff already covers them.
+func changedDependents(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, actual migrate.Schema) ([]Dependent, error) {
+	planned, err := rebuiltIn(a, u)
+	if err != nil {
+		return nil, err
+	}
+	planned = slices.DeleteFunc(planned, func(dep Dependent) bool {
+		return dep.Kind != DependentView && dep.Kind != DependentFunction
+	})
+	return differingDependents(ctx, d, q, u, actual, planned, d.UnchangedDependent)
 }
 
 // ownChanges are the unit's planned changes other than forced rebuilds, which
@@ -146,37 +180,50 @@ func ownChanges(a Artifact, u Unit) map[string]bool {
 // an undeclared index or foreign key that was dropped and never re-created.
 func verifyRebuilt(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, actual migrate.Schema) error {
 	rebuilt, err := rebuiltIn(a, u)
-	if err != nil || len(rebuilt) == 0 {
+	if err != nil {
 		return err
 	}
-	var columns []ColumnRef
-	for _, dep := range rebuilt {
-		columns = append(columns, dep.On...)
-	}
-	slices.SortFunc(columns, compareColumnRef)
-	live, err := d.Dependents(ctx, q, actual, slices.Compact(columns))
+	missing, err := differingDependents(ctx, d, q, u, actual, rebuilt, d.SameDependent)
 	if err != nil {
-		return fmt.Errorf("read schema dependents of %s: %w", unitObjectNames(u.Objects), err)
-	}
-	var missing []Dependent
-	for _, dep := range rebuilt {
-		i := slices.IndexFunc(live, func(l Dependent) bool { return compareDependent(l, dep) == 0 })
-		if i < 0 {
-			missing = append(missing, dep)
-			continue
-		}
-		same, err := d.SameDependent(dep, live[i])
-		if err != nil {
-			return err
-		}
-		if !same {
-			missing = append(missing, dep)
-		}
+		return err
 	}
 	if len(missing) > 0 {
 		return &PartialError{Unit: u.ID, Objects: u.Objects, Missing: missing}
 	}
 	return nil
+}
+
+// differingDependents reads the live dependents and returns the recorded ones
+// that are gone or that same rejects.
+func differingDependents(ctx context.Context, d Dialect, q Querier, u Unit, actual migrate.Schema, recorded []Dependent, same func(recorded, live Dependent) (bool, error)) ([]Dependent, error) {
+	if len(recorded) == 0 {
+		return nil, nil
+	}
+	var columns []ColumnRef
+	for _, dep := range recorded {
+		columns = append(columns, dep.On...)
+	}
+	slices.SortFunc(columns, compareColumnRef)
+	live, err := d.Dependents(ctx, q, actual, slices.Compact(columns))
+	if err != nil {
+		return nil, fmt.Errorf("read schema dependents of %s: %w", unitObjectNames(u.Objects), err)
+	}
+	var out []Dependent
+	for _, dep := range recorded {
+		i := slices.IndexFunc(live, func(l Dependent) bool { return compareDependent(l, dep) == 0 })
+		if i < 0 {
+			out = append(out, dep)
+			continue
+		}
+		ok, err := same(dep, live[i])
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			out = append(out, dep)
+		}
+	}
+	return out, nil
 }
 
 // rebuiltIn matches the unit's rebuild changes to the artifact's dependents.

@@ -24,3 +24,7 @@ func init() { engine.Register(Dialect{}) }
 func (Dialect) SameDependent(before, after engine.Dependent) (bool, error) {
 	return engine.SameDefinition(before, after)
 }
+
+func (Dialect) UnchangedDependent(planned, live engine.Dependent) (bool, error) {
+	return engine.SameDefinition(planned, live)
+}

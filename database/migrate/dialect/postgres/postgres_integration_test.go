@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -341,6 +342,140 @@ table "owners" {
 		var top, labelType string
 		Expect(db.QueryRow(`SELECT top, (SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'host.labels'::regclass AND attname = 'label') FROM host.top`).Scan(&top, &labelType)).To(Succeed())
 		Expect([]string{top, labelType}).To(Equal([]string{"one", "text"}))
+	})
+
+	It("retypes under functions and brings back who may execute them", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one')",
+			"CREATE SCHEMA host",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			"CREATE FUNCTION host.find(wanted integer) RETURNS SETOF public.labels LANGUAGE sql AS 'SELECT * FROM public.labels WHERE id = wanted'",
+			"COMMENT ON FUNCTION host.find(integer) IS 'what''s found'",
+			// Retyping makes the casts PostgreSQL stored in these two bodies redundant.
+			"CREATE FUNCTION label_of(item integer) RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT label || '?' FROM items WHERE id = item; END",
+			"CREATE FUNCTION first_label() RETURNS text LANGUAGE sql RETURN (SELECT label || '!' FROM items ORDER BY id LIMIT 1)",
+			"REVOKE EXECUTE ON FUNCTION label_of(integer) FROM PUBLIC",
+			"CREATE VIEW host.top AS SELECT f.label, public.label_of(f.id) AS again, public.first_label() AS first FROM host.find(1) f",
+			// From here everyone may execute a new function in public, and not in host: the reverse of these.
+			"ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO PUBLIC")
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+
+		var label, again, first, comment string
+		Expect(db.QueryRow("SELECT label, again, first, obj_description('host.find(integer)'::regprocedure, 'pg_proc') FROM host.top").Scan(&label, &again, &first, &comment)).To(Succeed())
+		Expect([]string{label, again, first, comment}).To(Equal([]string{"one", "one?", "one!", "what's found"}))
+		var find, labelOf bool
+		Expect(db.QueryRow("SELECT has_function_privilege('public', 'host.find(integer)', 'EXECUTE'), has_function_privilege('public', 'label_of(integer)', 'EXECUTE')").Scan(&find, &labelOf)).To(Succeed())
+		Expect([]bool{find, labelOf}).To(Equal([]bool{true, false}))
+	})
+
+	const labelOf = "CREATE OR REPLACE FUNCTION label_of(item integer) RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT label || '%s' FROM items WHERE id = item; END"
+
+	DescribeTable("refuses a plan whose views or functions changed after it was made", func(ctx SpecContext, change, named string) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"CREATE SCHEMA host",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			"CREATE VIEW host.top AS SELECT label FROM public.labels",
+			fmt.Sprintf(labelOf, "?"),
+			"CREATE FUNCTION title(l labels) RETURNS text LANGUAGE sql AS 'SELECT ''old'''")
+		a := mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL)
+		mustExec(db, change)
+		_, err := apply(ctx, db, a, 0)
+		var drift *engine.DriftError
+		Expect(errors.As(err, &drift)).To(BeTrue(), "got %v", err)
+		Expect(drift.Dependents).To(HaveLen(1))
+		Expect(err).To(MatchError(ContainSubstring("changed or dropped since preview: " + named + "; plan again")))
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+	},
+		Entry("parsed function body", fmt.Sprintf(labelOf, "!"), "function public.label_of(item integer)"),
+		Entry("string function body", "CREATE OR REPLACE FUNCTION title(l labels) RETURNS text LANGUAGE sql AS 'SELECT ''new'''", "function public.title(l public.labels)"),
+		Entry("function grant", "REVOKE EXECUTE ON FUNCTION label_of(integer) FROM PUBLIC", "function public.label_of(item integer)"),
+		Entry("dropped function", "DROP FUNCTION title(labels)", "function public.title(l public.labels)"),
+		Entry("view query", "CREATE OR REPLACE VIEW labels AS SELECT id, label FROM items WHERE id > 0", "view public.labels"),
+		Entry("view of another schema", "CREATE OR REPLACE VIEW host.top AS SELECT label FROM public.labels WHERE id > 0", "view host.top"),
+	)
+
+	It("retypes under functions whose string bodies do not resolve while they are re-created", func(ctx SpecContext) {
+		db := openDB(ctx)
+		db.SetMaxOpenConns(1)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)", "INSERT INTO items VALUES (1, 'one')",
+			"CREATE SCHEMA host", "CREATE TABLE host.prefs (id integer)", "INSERT INTO host.prefs VALUES (1)",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			"CREATE VIEW zz AS SELECT label FROM items",
+			"SET search_path = host, public",
+			"CREATE FUNCTION host.preferred() RETURNS SETOF labels LANGUAGE sql AS 'SELECT l.* FROM labels l JOIN prefs USING (id)'",
+			"CREATE FUNCTION host.twice() RETURNS SETOF labels LANGUAGE sql AS 'SELECT l.* FROM labels l JOIN zz USING (label)'",
+			"SET search_path = public")
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+
+		var path, bodies string
+		Expect(db.QueryRow("SELECT current_setting('search_path'), current_setting('check_function_bodies')").Scan(&path, &bodies)).To(Succeed())
+		Expect([]string{path, bodies}).To(Equal([]string{"public", "on"}), "the session keeps its own settings")
+		mustExec(db, "SET search_path = host, public")
+		var preferred, twice string
+		Expect(db.QueryRow("SELECT (SELECT label FROM preferred()), (SELECT label FROM twice())").Scan(&preferred, &twice)).To(Succeed())
+		Expect([]string{preferred, twice}).To(Equal([]string{"one", "one"}))
+	})
+
+	It("still reports a retype as applied from another search_path and with other default privileges", func(ctx SpecContext) {
+		db := openDB(ctx)
+		db.SetMaxOpenConns(1)
+		reader := newRole(db, "reader")
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"CREATE SCHEMA host",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			fmt.Sprintf(labelOf, "?"),
+			"CREATE FUNCTION title(l labels) RETURNS text LANGUAGE sql AS 'SELECT ''x'''")
+		a := mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL)
+		mustExec(db, "SET search_path = host")
+		states, err := engine.Check(ctx, db, a)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(states).To(HaveKeyWithValue(a.Units[0].ID, engine.UnitPending))
+		Expect(mustApply(ctx, db, a).Outcome).To(Equal(engine.Applied))
+
+		mustExec(db, "SET search_path = public", "ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO "+reader)
+		Expect(mustApply(ctx, db, a).Outcome).To(Equal(engine.AlreadyApplied))
+		mustExec(db, "GRANT EXECUTE ON FUNCTION title(labels) TO "+reader)
+		_, err = engine.Check(ctx, db, a)
+		var partial *engine.PartialError
+		Expect(errors.As(err, &partial)).To(BeTrue(), "a changed grant is still reported, got %v", err)
+	})
+
+	It("retypes under functions the owner may not execute or that two roles granted", func(ctx SpecContext) {
+		db := openDB(ctx)
+		db.SetMaxOpenConns(1)
+		granter, reader, owner := newRole(db, "granter"), newRole(db, "reader"), newRole(db, "owner")
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"CREATE VIEW labels AS SELECT id, label FROM items",
+			fmt.Sprintf(labelOf, "?"),
+			"GRANT EXECUTE ON FUNCTION label_of(integer) TO "+granter+" WITH GRANT OPTION",
+			"GRANT EXECUTE ON FUNCTION label_of(integer) TO "+reader,
+			"SET ROLE "+granter, "GRANT EXECUTE ON FUNCTION label_of(integer) TO "+reader, "RESET ROLE",
+			"CREATE FUNCTION title(l labels) RETURNS text LANGUAGE sql AS 'SELECT ''x'''",
+			"ALTER FUNCTION title(labels) OWNER TO "+owner,
+			"REVOKE ALL ON FUNCTION title(labels) FROM PUBLIC, "+owner)
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL))
+
+		var reads, grants, owns bool
+		Expect(db.QueryRow(`SELECT has_function_privilege($1, 'label_of(integer)', 'EXECUTE'), has_function_privilege($2, 'label_of(integer)', 'EXECUTE WITH GRANT OPTION'),
+			has_function_privilege($3, 'title(labels)', 'EXECUTE')`, reader, granter, owner).Scan(&reads, &grants, &owns)).To(Succeed())
+		Expect([]bool{reads, grants, owns}).To(Equal([]bool{true, true, false}))
+	})
+
+	It("refuses to retype under a function that something it cannot re-create uses", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db,
+			"CREATE TABLE items (id integer NOT NULL, label varchar(20) NOT NULL)",
+			"CREATE FUNCTION label_of(item integer) RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT label FROM items WHERE id = item; END",
+			"CREATE TABLE picks (item integer, CONSTRAINT labelled CHECK (label_of(item) <> ''))")
+		_, err := planLive(ctx, db, scope(engine.ScopeDeclared, "items"), itemsHCL)
+		Expect(err).To(MatchError(ContainSubstring("constraint labelled on table public.picks uses function public.label_of(item integer)")))
 	})
 
 	It("retypes under a view whose stored text changes with the type, because the cast it printed became redundant", func(ctx SpecContext) {

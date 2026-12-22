@@ -56,6 +56,14 @@ table "items" {
 		Expect(mustPlan(ctx, db, declaredScope("items"), declared(false)).Changes).To(BeEmpty())
 	})
 
+	It("refuses a plan whose view changed after it was made", func(ctx SpecContext) {
+		mustExec(db, "CREATE VIEW labels AS SELECT label FROM items")
+		a := mustPlan(ctx, db, declaredScope("items"), declared(false))
+		mustExec(db, "DROP VIEW labels", "CREATE VIEW labels AS SELECT label FROM items WHERE id > 0")
+		_, err := engine.Check(ctx, db, a)
+		Expect(err).To(MatchError(ContainSubstring("changed or dropped since preview: view main.labels; plan again")))
+	})
+
 	It("plans nothing for a partial declaration and lists the three drops as preserved, in either scope", func(ctx SpecContext) {
 		for _, scope := range []engine.Scope{declaredScope("items"), completeScope()} {
 			a := mustPlan(ctx, db, scope, declared(true))
