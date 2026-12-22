@@ -34,25 +34,10 @@ func (c Catalog) Canonical(header, query string) (string, error) {
 	if root == nil || root.Class != "Select" {
 		return "", fmt.Errorf("expected a SELECT view")
 	}
-	// PostgreSQL folds unquoted ASCII letters only. Quote the resolved names
-	// on both sides, including names introduced by star expansion.
-	for _, id := range view.FindAll("Identifier") {
-		if id.Args["quoted"] != true {
-			id.Set("this", strings.Map(func(r rune) rune {
-				if r >= 'A' && r <= 'Z' {
-					return r + ('a' - 'A')
-				}
-				return r
-			}, id.Name()))
-			id.Set("quoted", true)
-		}
-	}
+	foldIdentifiers(view)
 	props := expressions(child(view, "properties"))
 	slices.SortFunc(props, func(a, b *expr) int { return strings.Compare(a.This().Name(), b.This().Name()) })
-	for _, table := range root.FindAll("Table") {
-		c.qualify(table)
-	}
-	if _, err := c.normalizeSelect(root, scope{}, scope{}); err != nil {
+	if _, err := c.outputs(root); err != nil {
 		return "", err
 	}
 	if target := view.This(); target.Class == "Schema" {
@@ -97,22 +82,30 @@ func expressions(e *expr) []*expr {
 	return list
 }
 
-// A CTE can hide a catalog table of the same name. Never substitute the
-// table's columns for the output of a derived relation.
-func (c Catalog) qualify(table *expr) {
-	if table.Args["db"] != nil || table.Args["catalog"] != nil || table.Name() == "" || c.DefaultSchema == "" {
-		return
+// PostgreSQL folds unquoted ASCII letters only.
+func foldIdentifiers(root *expr) {
+	for _, id := range root.FindAll("Identifier") {
+		if id.Args["quoted"] != true {
+			id.Set("this", strings.Map(func(r rune) rune {
+				if r >= 'A' && r <= 'Z' {
+					return r + ('a' - 'A')
+				}
+				return r
+			}, id.Name()))
+			id.Set("quoted", true)
+		}
 	}
-	for scope := table.Parent; scope != nil; scope = scope.Parent {
-		for _, cte := range expressions(child(scope, "with_")) {
-			if child(cte, "alias").Name() == table.Name() {
-				return
+}
+
+func (c Catalog) outputs(root *expr) ([]migrate.Column, error) {
+	for _, table := range root.FindAll("Table") {
+		if table.Args["db"] == nil && table.Args["catalog"] == nil && table.Name() != "" && c.DefaultSchema != "" && !isCTE(table) {
+			if _, ok := c.Relations[migrate.Name{Schema: c.DefaultSchema, Name: table.Name()}]; ok {
+				table.Set("db", identifier(c.DefaultSchema))
 			}
 		}
 	}
-	if _, ok := c.Relations[migrate.Name{Schema: c.DefaultSchema, Name: table.Name()}]; ok {
-		table.Set("db", identifier(c.DefaultSchema))
-	}
+	return c.normalizeSelect(root, scope{}, scope{})
 }
 
 func identifier(name string) *expr {
@@ -254,9 +247,16 @@ func (c Catalog) normalizeSelect(sel *expr, ctes, outer scope) ([]migrate.Column
 	n.rewrite(sel)
 	var output []migrate.Column
 	for _, e := range expressions(sel) {
-		name := e.Name()
-		if e.Class == "Alias" {
+		var name string
+		switch e.Class {
+		case "Alias":
 			name = child(e, "alias").Name()
+		case "Column":
+			name = e.Name()
+		case "Literal", "Null", "Boolean":
+			name = "?column?"
+		case "Count", "Sum", "Min", "Max", "Avg":
+			name = strings.ToLower(e.Class)
 		}
 		output = append(output, migrate.Column{Name: name, Type: n.typ(e)})
 	}

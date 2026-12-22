@@ -19,6 +19,9 @@ func (d *Dialect) SchemaFromHCL(hcl string) (migrate.Schema, error) {
 	if err != nil {
 		return migrate.Schema{}, fmt.Errorf("%s: %w", d.Name(), err)
 	}
+	if d.atlas.ReadHCL != nil {
+		return d.atlas.ReadHCL(d, source, partial)
+	}
 	s, err := d.decode(source)
 	if err != nil {
 		return migrate.Schema{}, err

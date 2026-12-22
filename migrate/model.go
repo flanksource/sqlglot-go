@@ -1,5 +1,7 @@
 package migrate
 
+import "fmt"
+
 type Name struct {
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
@@ -121,11 +123,14 @@ type Check struct {
 	NotForReplication bool `json:"notForReplication,omitempty"`
 }
 type Definition struct {
-	Name     Name   `json:"name"`
-	Kind     string `json:"kind"`
-	SQL      string `json:"sql"`
-	Parent   *Name  `json:"parent,omitempty"`
-	Disabled bool   `json:"disabled,omitempty"`
+	Name Name   `json:"name"`
+	Kind string `json:"kind"`
+	SQL  string `json:"sql"`
+	// View holds PostgreSQL declaration metadata. SQL is the raw SELECT;
+	// Dependencies includes external relations without claiming ownership.
+	View     *View `json:"view,omitempty"`
+	Parent   *Name `json:"parent,omitempty"`
+	Disabled bool  `json:"disabled,omitempty"`
 	// QuotedIdentifierOff records a module created under SET QUOTED_IDENTIFIER
 	// OFF, where double quotes delimit strings rather than identifiers.
 	QuotedIdentifierOff bool   `json:"quotedIdentifierOff,omitempty"`
@@ -134,6 +139,24 @@ type Definition struct {
 	// object: missing objects, cross-database or linked-server names, built-ins
 	// and method calls. They resolve when the module runs, so they never order DDL.
 	RuntimeDependencies []RuntimeDependency `json:"runtimeDependencies,omitempty"`
+}
+
+type View struct {
+	Columns         []Column `json:"columns,omitempty"`
+	CheckOption     string   `json:"checkOption,omitempty"`
+	Comment         string   `json:"comment,omitempty"`
+	SecurityBarrier bool     `json:"securityBarrier,omitempty"`
+	SecurityInvoker bool     `json:"securityInvoker,omitempty"`
+}
+
+// RefuseDeclaredViews runs before scope selection can discard declarations.
+func (s Schema) RefuseDeclaredViews() error {
+	for _, d := range s.Definitions {
+		if d.View != nil {
+			return fmt.Errorf("PostgreSQL view %s.%s: declared views cannot be applied yet", d.Name.Schema, d.Name.Name)
+		}
+	}
+	return nil
 }
 
 type RuntimeDependency struct {

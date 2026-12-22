@@ -30,6 +30,9 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
+	if err := req.Desired.RefuseDeclaredViews(); err != nil {
+		return Artifact{}, err
+	}
 	if req.TableOnly {
 		if req.Scope.Mode != ScopeDeclared || len(req.Scope.Objects) == 0 {
 			return Artifact{}, fmt.Errorf("table-only planning requires a declared table selection")

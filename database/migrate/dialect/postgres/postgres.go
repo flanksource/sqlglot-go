@@ -40,7 +40,7 @@ func (backend) OfflineCapabilities() engine.Capabilities {
 
 func (backend) Atlas() atlasdriver.Atlas {
 	return atlasdriver.Atlas{
-		Marshal: atlaspostgres.MarshalHCL, Eval: atlaspostgres.EvalHCL,
+		Marshal: atlaspostgres.MarshalHCL, Eval: atlaspostgres.EvalHCL, ReadHCL: readHCL,
 		Differ: atlaspostgres.DefaultDiff, Planner: atlaspostgres.DefaultPlan,
 		Open: atlaspostgres.Open, FormatType: atlaspostgres.FormatType, IndexFilter: indexPredicate,
 	}
