@@ -6,11 +6,33 @@ import (
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
+	"github.com/flanksource/sqlglot-go/migrate/engine"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("offline PostgreSQL DDL", func() {
+	It("refuses functions before live planning can bind a view or discard definitions", func(ctx SpecContext) {
+		db := openDB(ctx)
+		desired := desiredOf(publicSchema + sqlFunc("answer", `return = integer
+  as = "SELECT 42"`) + `
+table "items" {
+  schema = schema.public
+  column "id" { type = integer }
+}
+view "answers" {
+  schema = schema.public
+  as = "SELECT public.answer() AS value"
+}`)
+		for _, req := range []engine.PlanLiveRequest{
+			{Dialect: postgres.Name, Desired: desired, Scope: scope(engine.ScopeDeclared)},
+			{Dialect: postgres.Name, Desired: desired, Scope: scope(engine.ScopeDeclared, "items"), TableOnly: true},
+		} {
+			_, err := engine.PlanLive(ctx, db, req)
+			Expect(err).To(MatchError(ContainSubstring("DDL generation only")))
+		}
+	})
+
 	It("installs overloads, settings, bodies, comments and view columns", func(ctx SpecContext) {
 		s := desiredOf(declarations)
 		db := openDB(ctx)

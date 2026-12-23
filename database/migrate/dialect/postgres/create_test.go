@@ -218,6 +218,8 @@ func TestOfflineViews(t *testing.T) {
 	}
 	_, err := postgres.SchemaFromHCL(rowsFunction + rowsView + "\nview \"bad\" {\n  schema = schema.public\n  as = \"SELECT 1 AS x, 2 AS x\"\n}")
 	require.ErrorContains(t, err, "ambiguous output")
+	_, err = postgres.SchemaFromHCL(strings.Replace(unnestView, "u.*", "1 * 2 AS x, 3 AS x", 1))
+	require.ErrorContains(t, err, "ambiguous output")
 
 	require.Equal(t, "CREATE VIEW \"public\".\"expanded\" AS\nSELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r", renderAll(t, lateralView)[1])
 	for _, extra := range []string{"", strings.TrimPrefix(rowsFunction, publicSchema)} {
@@ -260,7 +262,12 @@ func TestFunctionOutputNamesAndSource(t *testing.T) {
 	s, err := postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$::jsonb`, `'e\u0301 $${name} %%{'`, 1))
 	require.NoError(t, err)
 	require.Equal(t, "SELECT 'e\\u0301 ${name} %{'\n", s.Definitions[len(s.Definitions)-1].SQL)
-	for _, tc := range []struct{ body, want string }{{`$${"a":1}$$`, "$${"}, {"'e\u0301'", "NFC"}} {
+	s, err = postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$::jsonb`, `'$${name}' || $$foo}$$`, 1))
+	require.NoError(t, err)
+	require.Equal(t, "SELECT '${name}' || $$foo}$$\n", s.Definitions[len(s.Definitions)-1].SQL)
+	for _, tc := range []struct{ body, want string }{
+		{`$${"a":1}$$`, "$${"}, {"$${\n  \"a\": 1\n}\n$$", "$${"}, {"'e\u0301'", "NFC"},
+	} {
 		_, err := postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$`, tc.body, 1))
 		require.ErrorContains(t, err, tc.want)
 	}
@@ -282,6 +289,8 @@ func TestInvalidFunction(t *testing.T) {
 		{"return = integer", `return = sql("text; SELECT 1")`, "PostgreSQL type"},
 		{"return = integer", `return = sql("pg_catalog.integer")`, "pg_catalog"},
 		{"return = integer", `return = sql("pg_catalog.boolean")`, "pg_catalog"},
+		{"return = integer", `return = sql("pg_catalog.pg_nonexistent")`, "pg_catalog"},
+		{"type = integer }", `type = sql("pg_catalog.interval(3)") }`, "invalid type modifiers"},
 		{"return = integer", `return = sql("pg_catalog.double precision")`, "pg_catalog"},
 		{"return = integer", `return = sql("status")`, "schema-qualified"},
 		{"return = integer", `return = sql("_int4")`, "array"},
@@ -301,6 +310,7 @@ func TestInvalidFunction(t *testing.T) {
 		{"type = integer }", "\ntype = integer\n default = sql(\"1, 2\")\n}", "one SQL default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"1 AS x\")\n}", "one SQL default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"(1 AS x)\")\n}", "one SQL default"},
+		{"type = integer }", "\ntype = integer\n default = sql(\"(SELECT 1)\")\n}", "one SQL default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"1; SELECT 2\")\n}", "one SQL default"},
 		{"type = integer }", "type = integer }\narg \"n\" { type = text }", "duplicate argument"},
 	} {
@@ -311,6 +321,7 @@ func TestInvalidFunction(t *testing.T) {
 	}
 	for _, pair := range [][2]string{
 		{"integer", "int4"}, {"integer", `sql("pg_catalog.int4")`}, {"varchar(3)", "varchar(10)"},
+		{"pg_class", `sql("pg_catalog.pg_class")`}, {"interval(3)", `sql("pg_catalog.interval")`},
 		{`sql("int[]")`, `sql("integer[][]")`}, {"numeric", `sql("dec")`}, {"char", `sql("nchar")`},
 	} {
 		_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, "integer", pair[0], 1) + strings.Replace(block, "integer", pair[1], 1))

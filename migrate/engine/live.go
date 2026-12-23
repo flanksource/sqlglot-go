@@ -30,6 +30,13 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
+	// Check declarations before table selection drops them or live views
+	// try to bind calls to functions that the planner cannot install.
+	for _, def := range req.Desired.Definitions {
+		if def.Function != nil {
+			return Artifact{}, fmt.Errorf("engine: %s function %q.%q supports DDL generation only; plan, preview and apply are not supported", req.Dialect, def.Name.Schema, def.Name.Name)
+		}
+	}
 	if req.TableOnly {
 		if req.Scope.Mode != ScopeDeclared || len(req.Scope.Objects) == 0 {
 			return Artifact{}, fmt.Errorf("table-only planning requires a declared table selection")
