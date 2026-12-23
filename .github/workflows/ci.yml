@@ -27,7 +27,7 @@ jobs:
             args: --extra-args=-count=1 ./database/migrate/scripts/sqlserver/integration ./database/migrate/csvdata/integration ./cmd/sqlglot
     services:
       postgres:
-        image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:latest' || '' }}
+        image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:17' || '' }}
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -234,7 +234,7 @@ jobs:
     # earn the infrastructure.
     services:
       postgres:
-        image: mirror.gcr.io/library/postgres:latest
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -251,6 +251,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Compare view definitions against PostgreSQL 17
+        run: go test -tags integration ./harness -run '^TestPostgresViewOracle$' -count=1 -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
