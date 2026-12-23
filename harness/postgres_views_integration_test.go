@@ -43,7 +43,10 @@ func readStoredView(t *testing.T, tx *sql.Tx, name string) storedView {
 	return got
 }
 
-func TestPostgresViewOracle(t *testing.T) {
+// openPostgres17 connects to the server PGDSN names, the one `make postgres`
+// starts locally and CI runs as a service.
+func openPostgres17(t *testing.T) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("PGDSN")
 	if dsn == "" {
 		t.Skip("run make postgres and export PGDSN to test against PostgreSQL 17")
@@ -53,7 +56,12 @@ func TestPostgresViewOracle(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var version int
 	require.NoError(t, db.QueryRow(`SHOW server_version_num`).Scan(&version))
-	require.Equal(t, 17, version/10000, "the view oracle requires PostgreSQL 17")
+	require.Equal(t, 17, version/10000, "the oracle requires PostgreSQL 17")
+	return db
+}
+
+func TestPostgresViewOracle(t *testing.T) {
+	db := openPostgres17(t)
 	t.Run("real", func(t *testing.T) { realViews(t, db) })
 	catalog := pgview.Catalog{DefaultSchema: "public", Relations: map[migrate.Name][]migrate.Column{
 		{Schema: "public", Name: "items"}: {
