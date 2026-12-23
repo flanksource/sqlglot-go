@@ -31,6 +31,10 @@ type Atlas struct {
 	IndexFilter func([]schema.Attr) string
 	// ReadHCL handles declarations that cannot pass through a Native snapshot.
 	ReadHCL func(*Dialect, string, map[string]bool) (migrate.Schema, error)
+	// Views are outside Atlas's table snapshot. Bind them while connected,
+	// then compose their operations with the offline table diff.
+	BindViews func(context.Context, engine.Querier, migrate.Schema, migrate.Schema, engine.Diff) (migrate.Schema, error)
+	DiffViews func(migrate.Schema, migrate.Schema, engine.Diff) (engine.Diff, error)
 }
 
 // Extras are the objects of a schema that Atlas does not model.

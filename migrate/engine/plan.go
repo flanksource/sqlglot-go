@@ -42,9 +42,6 @@ type PlanRequest struct {
 // rebuilds they force, their global order, preconditions and units. It reads
 // no database: live dependents and refusals arrive in the request.
 func Plan(req PlanRequest) (Artifact, error) {
-	if err := req.Desired.RefuseDeclaredViews(); err != nil {
-		return Artifact{}, err
-	}
 	d, err := req.Using, error(nil)
 	if d == nil {
 		d, err = Lookup(req.Dialect)

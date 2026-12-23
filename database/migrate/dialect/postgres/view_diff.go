@@ -1,11 +1,135 @@
 package postgres
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/migrate"
+	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
+
+type viewDiff struct {
+	engine.Diff
+	changes []migrate.Change
+	views   map[string]migrate.Definition
+}
+
+func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff, error) {
+	p := &viewDiff{Diff: tables, views: map[string]migrate.Definition{}}
+	// Only declarations are managed. Even in complete scope, an absent
+	// declaration says nothing about who owns the live view.
+	for _, d := range desired.Definitions {
+		if d.View == nil {
+			continue
+		}
+		b := d.View.Binding
+		if b == nil {
+			return nil, fmt.Errorf("view %s needs live PostgreSQL planning", atlasdriver.NameString(d.Name))
+		}
+		if !b.Changed {
+			continue
+		}
+		action := "add"
+		if slices.ContainsFunc(current.Definitions, func(old migrate.Definition) bool { return old.Name == d.Name && old.Kind == viewKind }) {
+			action = "modify"
+		}
+		id, err := json.Marshal([]string{action, viewKind, d.Name.Schema, d.Name.Name, ""})
+		if err != nil {
+			return nil, err
+		}
+		c := migrate.Change{ID: string(id), Object: d.Name, Action: action, Kind: viewKind}
+		p.changes = append(p.changes, c)
+		p.views[c.ID] = d
+	}
+	if len(p.changes) == 0 {
+		return tables, nil
+	}
+	all := p.Changes()
+	for i, c := range p.changes {
+		d := p.views[c.ID]
+		for _, other := range all {
+			if slices.Contains(d.Dependencies, other.Object) && (other.Kind == viewKind || other.Kind == "table" || other.Kind == "column") && other.Action != "drop" {
+				p.changes[i].Requires = append(p.changes[i].Requires, other.ID)
+			}
+		}
+	}
+	return p, nil
+}
+
+func (p *viewDiff) Changes() []migrate.Change { return slices.Concat(p.Diff.Changes(), p.changes) }
+
+func (p *viewDiff) Forcing() []engine.Forcing {
+	out := p.Diff.Forcing()
+	for _, c := range p.changes {
+		if len(p.views[c.ID].View.Binding.Restore) > 0 {
+			out = append(out, engine.Forcing{Change: c.ID, Columns: []engine.ColumnRef{{Table: c.Object}}})
+		}
+	}
+	return out
+}
+
+func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engine.Op, error) {
+	// A partial selection must not silently restore a declared reader from
+	// its old catalog query when a selected change forces it to be rebuilt.
+	for _, r := range rebuilds {
+		if r.Dependent.Kind == engine.DependentView && slices.ContainsFunc(p.changes, func(c migrate.Change) bool { return c.Object == r.Dependent.Table }) {
+			return nil, fmt.Errorf("select the declared view %s with the change that rebuilds it", atlasdriver.NameString(r.Dependent.Table))
+		}
+	}
+	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { _, ok := p.views[id]; return ok })
+	ops, err := p.Diff.Lower(tables, rebuilds)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range p.changes {
+		if !slices.Contains(selection, c.ID) {
+			continue
+		}
+		d := p.views[c.ID]
+		name := atlasdriver.NameString(d.Name)
+		create := engine.Op{ID: c.ID + "#create", Change: c.ID, Object: d.Name, Phase: engine.PhaseCreate}
+		verb := "CREATE VIEW "
+		if len(d.View.Binding.Restore) > 0 {
+			drop := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: d.Name, Phase: engine.PhaseDrop, Statements: []engine.Statement{{SQL: "DROP VIEW " + name}}}
+			ops = append(ops, drop)
+			create.Requires = []string{drop.ID}
+		} else if c.Action == "modify" {
+			verb = "CREATE OR REPLACE VIEW "
+		}
+		create.Statements = []engine.Statement{{SQL: verb + name + viewHeader(d.View) + bodyMarker + strings.TrimSuffix(d.SQL, ";")}}
+		for _, sql := range d.View.Binding.Restore {
+			create.Statements = append(create.Statements, engine.Statement{SQL: sql})
+		}
+		if d.View.Comment != "" {
+			create.Statements = append(create.Statements, engine.Statement{SQL: "COMMENT ON VIEW " + name + " IS '" + strings.ReplaceAll(d.View.Comment, "'", "''") + "'"})
+		}
+		ops = append(ops, create)
+	}
+	// Drops follow the old graph in reverse. Creates follow the new one:
+	// a rewritten view can stop reading a column the table change removes.
+	for i, op := range ops {
+		d, ok := p.views[op.Change]
+		if !ok {
+			continue
+		}
+		for j, other := range ops {
+			if op.Change == other.Change {
+				continue
+			}
+			before := slices.Contains(d.View.Binding.Before, other.Object)
+			if op.Phase == engine.PhaseDrop && before && (other.Phase == engine.PhaseDrop || other.Phase == engine.PhaseAlter) {
+				ops[j].Requires = append(ops[j].Requires, op.ID)
+			}
+			if op.Phase == engine.PhaseCreate && (before && other.Phase != engine.PhaseCreate || slices.Contains(d.Dependencies, other.Object)) {
+				ops[i].Requires = append(ops[i].Requires, other.ID)
+			}
+		}
+	}
+	return ops, nil
+}
 
 func viewHeader(v *migrate.View) string {
 	var cols, opts []string
