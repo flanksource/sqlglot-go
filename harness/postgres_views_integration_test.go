@@ -4,35 +4,14 @@ package harness_test
 
 import (
 	"database/sql"
-	"net"
+	"os"
 	"testing"
 
-	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 )
-
-func startPostgres17(t *testing.T) *sql.DB {
-	t.Helper()
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	require.NoError(t, err)
-	port := listener.Addr().(*net.TCPAddr).AddrPort().Port()
-	require.NoError(t, listener.Close())
-
-	config := embeddedpostgres.DefaultConfig().Version(embeddedpostgres.V17).
-		RuntimePath(t.TempDir()).Port(uint32(port)).Locale("C").Encoding("UTF8")
-	server := embeddedpostgres.NewDatabase(config)
-	require.NoError(t, server.Start())
-	t.Cleanup(func() { require.NoError(t, server.Stop()) })
-	db, err := sql.Open("postgres", config.GetConnectionURL()+"?sslmode=disable")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	var version int
-	require.NoError(t, db.QueryRow(`SHOW server_version_num`).Scan(&version))
-	require.Equal(t, 17, version/10000)
-	return db
-}
 
 type viewDeclaration struct {
 	header string // Optional column list or WITH clause, outside the SELECT.
@@ -65,13 +44,17 @@ func readStoredView(t *testing.T, tx *sql.Tx, name string) storedView {
 }
 
 func TestPostgresViewOracle(t *testing.T) {
-	db := startPostgres17(t)
-	t.Run("real", func(t *testing.T) { realViews(t, db) })
-	_, err := db.Exec(`
-		CREATE TABLE items (id integer, code varchar(12), other integer, "Mixed" integer, mixed integer);
-		CREATE TABLE labels (id integer, title text);
-		CREATE VIEW item_codes AS SELECT code::text AS label FROM items;`)
+	dsn := os.Getenv("PGDSN")
+	if dsn == "" {
+		t.Skip("run make postgres and export PGDSN to test against PostgreSQL 17")
+	}
+	db, err := sql.Open("pgx", dsn)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	var version int
+	require.NoError(t, db.QueryRow(`SHOW server_version_num`).Scan(&version))
+	require.Equal(t, 17, version/10000, "the view oracle requires PostgreSQL 17")
+	t.Run("real", func(t *testing.T) { realViews(t, db) })
 	catalog := pgview.Catalog{DefaultSchema: "public", Relations: map[migrate.Name][]migrate.Column{
 		{Schema: "public", Name: "items"}: {
 			{Name: "id", Type: "integer"}, {Name: "code", Type: "varchar(12)"},
@@ -130,7 +113,10 @@ func TestPostgresViewOracle(t *testing.T) {
 			tx, err := db.Begin()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, tx.Rollback()) })
-			_, err = tx.Exec(`SET LOCAL search_path = public, pg_catalog`)
+			_, err = tx.Exec(`SET LOCAL search_path = public, pg_catalog;
+				CREATE TABLE items (id integer, code varchar(12), other integer, "Mixed" integer, mixed integer);
+				CREATE TABLE labels (id integer, title text);
+				CREATE VIEW item_codes AS SELECT code::text AS label FROM items;`)
 			require.NoError(t, err)
 			live := inspectView(t, tx, "live_view", tc.live)
 			desired := inspectView(t, tx, "desired_view", tc.desired)
