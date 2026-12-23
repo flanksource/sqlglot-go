@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ariga.io/atlas/sql/schema"
@@ -119,7 +120,7 @@ deps(cls, obj, idx, direct) AS (
   FROM targets t
   JOIN pg_class c ON c.oid = to_regclass(t.rel)
   LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = t.col AND NOT a.attisdropped
-  JOIN refs ON refs.rel = c.oid AND refs.refsub = COALESCE(a.attnum, 0)
+  JOIN refs ON refs.rel = c.oid AND ((c.relkind = 'v' AND t.col = '') OR refs.refsub = COALESCE(a.attnum, 0))
   WHERE t.col = '' OR a.attnum IS NOT NULL
   UNION
   SELECT refs.cls, refs.obj, deps.idx, false
@@ -194,6 +195,10 @@ func readerDependents(ctx context.Context, q engine.Querier, columns []engine.Co
 		dep := engine.Dependent{Kind: kind, Table: table, Name: r.name, On: found.on[table], Reads: found.reads[table], Definition: definition, Refusal: refusal}
 		if read, ok := found.dropped[table]; ok && definition != "" {
 			dep.Refusal = droppedRefusal(kind, table, read, definition)
+		} else if slices.ContainsFunc(dep.On, func(c engine.ColumnRef) bool { return c.Column == "" && c.Dropped == "" }) {
+			// An intervening declared view is being rewritten to release the
+			// dropped column. Its readers are rebuilt around that view instead.
+			dep.On = slices.DeleteFunc(dep.On, func(c engine.ColumnRef) bool { return c.Dropped != "" })
 		}
 		out = append(out, dep)
 	}
@@ -352,6 +357,11 @@ func captureView(ctx context.Context, q engine.Querier, v readerRef) ([]string, 
 	if comment != "" {
 		stmts = append(stmts, fmt.Sprintf("COMMENT ON %s %s IS '%s'", keyword, name, strings.ReplaceAll(comment, "'", "''")))
 	}
+	return viewAttachments(ctx, q, v, stmts)
+}
+
+func viewAttachments(ctx context.Context, q engine.Querier, v readerRef, stmts []string) ([]string, error) {
+	name := atlasdriver.NameString(v.table())
 	parts, err := queryStrings(ctx, q, captureViewPartsSQL, v.schema, v.name)
 	if err != nil {
 		return nil, fmt.Errorf("capture triggers, rules and columns of %s.%s: %w", v.schema, v.name, err)
