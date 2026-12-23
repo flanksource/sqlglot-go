@@ -37,6 +37,22 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 	s = atlasdriver.WithPartial(s, partial)
 	if len(views.Definitions) != 0 {
 		s.Definitions = append(s.Definitions, views.Definitions...)
+		// Keep early validation for self-contained schemas. A star over an
+		// external or partial relation needs the live catalog to expand it.
+		known := map[migrate.Name]bool{}
+		for _, t := range s.Tables {
+			known[t.Name] = !t.Partial
+		}
+		for _, v := range views.Definitions {
+			known[v.Name] = true
+		}
+		for _, v := range views.Definitions {
+			for _, n := range v.Dependencies {
+				if !known[n] {
+					return s, nil
+				}
+			}
+		}
 		if _, err := pgview.FromSchema(realm.Schemas[0].Name, s, nil); err != nil {
 			return migrate.Schema{}, err
 		}
