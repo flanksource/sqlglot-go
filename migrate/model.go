@@ -126,9 +126,11 @@ type Definition struct {
 	SQL  string `json:"sql"`
 	// View holds PostgreSQL declaration metadata. SQL is the raw SELECT;
 	// Dependencies includes external relations without claiming ownership.
-	View     *View `json:"view,omitempty"`
-	Parent   *Name `json:"parent,omitempty"`
-	Disabled bool  `json:"disabled,omitempty"`
+	View *View `json:"view,omitempty"`
+	// Function holds a PostgreSQL declaration. SQL is the unquoted body.
+	Function *Function `json:"function,omitempty"`
+	Parent   *Name     `json:"parent,omitempty"`
+	Disabled bool      `json:"disabled,omitempty"`
 	// QuotedIdentifierOff records a module created under SET QUOTED_IDENTIFIER
 	// OFF, where double quotes delimit strings rather than identifiers.
 	QuotedIdentifierOff bool   `json:"quotedIdentifierOff,omitempty"`
@@ -137,6 +139,38 @@ type Definition struct {
 	// object: missing objects, cross-database or linked-server names, built-ins
 	// and method calls. They resolve when the module runs, so they never order DDL.
 	RuntimeDependencies []RuntimeDependency `json:"runtimeDependencies,omitempty"`
+}
+
+type Function struct {
+	Language   string              `json:"language"`
+	Args       []FunctionArg       `json:"args,omitempty"`
+	Return     string              `json:"return,omitempty"`
+	SetOf      bool                `json:"setOf,omitempty"`
+	Table      []Column            `json:"table,omitempty"`
+	Volatility string              `json:"volatility,omitempty"`
+	Strict     *bool               `json:"strict,omitempty"`
+	Security   string              `json:"security,omitempty"`
+	Parallel   string              `json:"parallel,omitempty"`
+	Config     map[string][]string `json:"config,omitempty"`
+	Comment    *string             `json:"comment,omitempty"`
+}
+
+// InputTypes returns the declared argument types used to address an overload.
+func (f *Function) InputTypes() []string {
+	var types []string
+	for _, arg := range f.Args {
+		if arg.Mode != "OUT" {
+			types = append(types, arg.Type)
+		}
+	}
+	return types
+}
+
+type FunctionArg struct {
+	Name    string `json:"name,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+	Type    string `json:"type"`
+	Default string `json:"default,omitempty"` // SQL expression, including quotes for literals.
 }
 
 type View struct {

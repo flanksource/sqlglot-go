@@ -11,6 +11,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
+	"github.com/flanksource/sqlglot-go/sqlglot"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclparse"
@@ -23,7 +24,7 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 	if _, diag := p.ParseHCL([]byte(source), atlasdriver.DesiredHCLFile); diag.HasErrors() {
 		return migrate.Schema{}, diag
 	}
-	realm, views, err := EvalHCL(p, nil)
+	realm, declarations, err := EvalHCL(p, nil)
 	if err != nil {
 		return migrate.Schema{}, err
 	}
@@ -35,40 +36,64 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 		return migrate.Schema{}, err
 	}
 	s = atlasdriver.WithPartial(s, partial)
-	if len(views.Definitions) != 0 {
-		s.Definitions = append(s.Definitions, views.Definitions...)
+	s.Definitions = append(s.Definitions, declarations.Definitions...)
+	var views []migrate.Definition
+	for _, def := range declarations.Definitions {
+		if def.View != nil && !hasTableFunctionStar(def.SQL) {
+			views = append(views, def)
+		}
+	}
+	if len(views) != 0 {
 		// Keep early validation for self-contained schemas. A star over an
 		// external or partial relation needs the live catalog to expand it.
 		known := map[migrate.Name]bool{}
 		for _, t := range s.Tables {
 			known[t.Name] = !t.Partial
 		}
-		for _, v := range views.Definitions {
+		for _, v := range views {
 			known[v.Name] = true
 		}
-		for _, v := range views.Definitions {
+		for _, v := range views {
 			for _, n := range v.Dependencies {
 				if !known[n] {
 					return s, nil
 				}
 			}
 		}
-		if _, err := pgview.FromSchema(realm.Schemas[0].Name, s, nil); err != nil {
+		if _, err := pgview.FromSchema(realm.Schemas[0].Name, migrate.Schema{Tables: s.Tables, Definitions: views}, nil); err != nil {
 			return migrate.Schema{}, err
 		}
 	}
 	return s, nil
 }
 
-// EvalHCL consumes a bundle's parser. Keep view blocks out of Atlas's table
+// A star over a table function needs PostgreSQL's overload resolution. Omit
+// that view only from early output validation, never from the rendered schema.
+func hasTableFunctionStar(querySQL string) bool {
+	if !strings.Contains(querySQL, "*") {
+		return false
+	}
+	query, err := sqlglot.ParseOne(querySQL, "postgres")
+	if err != nil || len(query.FindAll("Star")) == 0 {
+		return false
+	}
+	for _, src := range query.FindAll("Table", "Lateral", "Unnest") {
+		if src.Class == "Unnest" || (src.This() != nil && src.This().Class != "Identifier" && src.This().Class != "Subquery") {
+			return true
+		}
+	}
+	return false
+}
+
+// EvalHCL consumes a bundle's parser. Keep views and functions out of Atlas's table
 // evaluator and Native snapshot, which cannot round-trip them.
 func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, migrate.Schema, error) {
 	var blocks hclsyntax.Blocks
-	var views migrate.Schema
+	var declarations migrate.Schema
 	for _, path := range slices.Sorted(maps.Keys(p.Files())) {
 		body := p.Files()[path].Body.(*hclsyntax.Body)
 		body.Blocks = slices.DeleteFunc(body.Blocks, func(b *hclsyntax.Block) bool {
-			if b.Type == "view" || b.Type == "materialized" {
+			if b.Type == "view" || b.Type == "materialized" || b.Type == "function" {
 				blocks = append(blocks, b)
 				return true
 			}
@@ -77,26 +102,43 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 	}
 	realm := &schema.Realm{}
 	if err := postgres.EvalHCL.Eval(p, realm, input); err != nil {
-		return nil, views, fmt.Errorf("evaluate HCL schemas: %w", err)
+		return nil, declarations, fmt.Errorf("evaluate HCL schemas: %w", err)
 	}
-	seen := map[migrate.Name]bool{}
+	views := map[migrate.Name]bool{}
 	for _, b := range blocks {
-		d, err := decodeView(b, realm)
+		source := p.Files()[b.TypeRange.Filename].Bytes
+		if attr := b.Body.Attributes["as"]; attr != nil && (b.Type == "function" || b.Type == "view") {
+			return nil, declarations, fmt.Errorf(`%s: %s: use "body" instead of "as"`, attr.Range(), b.Type)
+		}
+		if attr := b.Body.Attributes["body"]; attr != nil {
+			if err := validateSQLSource(attr.Expr, source); err != nil {
+				return nil, declarations, fmt.Errorf("%s: body: %w", b.DefRange(), err)
+			}
+		}
+		var d migrate.Definition
+		var err error
+		if b.Type == "function" {
+			d, err = decodeFunction(b, realm, source)
+		} else {
+			d, err = decodeView(b, realm)
+		}
 		if err != nil {
-			return nil, views, fmt.Errorf("%s: view %q: %w", b.DefRange(), strings.Join(b.Labels, "."), err)
+			return nil, declarations, fmt.Errorf("%s: %s %q: %w", b.DefRange(), b.Type, strings.Join(b.Labels, "."), err)
 		}
-		if seen[d.Name] {
-			return nil, views, fmt.Errorf("%s: duplicate view %s.%s", b.DefRange(), d.Name.Schema, d.Name.Name)
+		if d.View != nil {
+			if views[d.Name] {
+				return nil, declarations, fmt.Errorf("%s: duplicate view %s", b.DefRange(), atlasdriver.NameString(d.Name))
+			}
+			views[d.Name] = true
 		}
-		seen[d.Name] = true
-		views.Definitions = append(views.Definitions, d)
+		declarations.Definitions = append(declarations.Definitions, d)
 	}
-	return realm, views, nil
+	return realm, declarations, nil
 }
 
 type viewBlock struct {
 	Schema  hcl.Expression `hcl:"schema"`
-	As      string         `hcl:"as"`
+	Body    string         `hcl:"body"`
 	Comment string         `hcl:"comment,optional"`
 	Check   *hcl.Attribute `hcl:"check_option"`
 	Depends *hcl.Attribute `hcl:"depends_on"`
@@ -132,9 +174,9 @@ func decodeView(b *hclsyntax.Block, realm *schema.Realm) (migrate.Definition, er
 	if _, ok := s.Table(d.Name.Name); ok {
 		return d, fmt.Errorf("name already used by a table")
 	}
-	d.Kind, d.SQL = viewKind, strings.TrimSpace(v.As)
+	d.Kind, d.SQL = viewKind, strings.TrimSpace(v.Body)
 	if d.SQL == "" {
-		return d, fmt.Errorf("as must contain a SELECT")
+		return d, fmt.Errorf("body must contain a SELECT")
 	}
 	d.View = &migrate.View{Comment: v.Comment}
 	if v.Check != nil {
@@ -158,22 +200,30 @@ func decodeView(b *hclsyntax.Block, realm *schema.Realm) (migrate.Definition, er
 		}
 		d.View.Columns = append(d.View.Columns, migrate.Column{Name: col.Name, Type: typ, Nullable: col.Null})
 	}
-	if v.Depends != nil {
-		refs, diag := hcl.ExprList(v.Depends.Expr)
+	deps, err := declaredDependencies(v.Depends, ns)
+	if err != nil {
+		return d, err
+	}
+	d.Dependencies, err = pgview.Dependencies(ns, d.SQL, deps)
+	return d, err
+}
+
+func declaredDependencies(attr *hcl.Attribute, ns string) ([]migrate.Name, error) {
+	var deps []migrate.Name
+	if attr != nil {
+		refs, diag := hcl.ExprList(attr.Expr)
 		if diag.HasErrors() {
-			return d, diag
+			return nil, diag
 		}
 		for _, ref := range refs {
 			kind, name := reference(ref)
 			if kind != "table" && kind != "view" {
-				return d, fmt.Errorf("depends_on expects table.name or view.name references")
+				return nil, fmt.Errorf("depends_on expects table.name or view.name references")
 			}
-			d.Dependencies = append(d.Dependencies, migrate.Name{Schema: ns, Name: name})
+			deps = append(deps, migrate.Name{Schema: ns, Name: name})
 		}
 	}
-	deps, err := pgview.Dependencies(ns, d.SQL, d.Dependencies)
-	d.Dependencies = deps
-	return d, err
+	return deps, nil
 }
 
 func reference(expr hcl.Expression) (string, string) {

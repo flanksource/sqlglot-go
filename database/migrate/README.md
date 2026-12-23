@@ -43,16 +43,16 @@ Unknown URI schemes written as `scheme://...` fail instead of being passed to Po
 
 `db.NewGorm` uses the same DSN resolver, so migration and application connections cannot disagree about the target.
 
-## PostgreSQL views (read only)
+## PostgreSQL views
 
-`dialect.DesiredFromHCL("postgres", source)` reads ordinary views. **Plan, preview and apply refuse bundles containing them** until the planner can protect live dependents. Keep deployed views in SQL scripts for now.
+Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. Removing a declaration leaves the live view in place.
 
 ```hcl
 schema "public" {}
 view "open_issues" {
   schema = schema.public
   column "id" { type = uuid }
-  as = <<-SQL
+  body = <<-SQL
     SELECT id FROM public.todo_issues WHERE closed_at IS NULL
   SQL
   check_option = LOCAL
@@ -63,6 +63,35 @@ view "open_issues" {
 Use a literal SELECT. Unqualified relations resolve in the declared schema. `depends_on = [table.users, view.active_users]` adds ordering edges to the reads found in SQL. References to another project's relations do not declare them. `check_option` accepts `LOCAL` or `CASCADED`. A `security` block can set `barrier` and `invoker`.
 
 Omit columns to infer outputs, using `AS` aliases for expressions. Otherwise declare the full ordered output list, using simple types or `sql("numeric(12,2)")`. These types describe the catalog and do not cast the SELECT. Stars expand against complete declared sources in column order. Use explicit projections to keep the output stable as a source grows. Materialized views and top-level set operations are unsupported.
+
+## Offline PostgreSQL 17 DDL
+
+Use `database/migrate/dialect/postgres` to render an ordinary view or function without a connection. `CreateStatements` returns the `CREATE` statement followed by a separate `COMMENT ON` statement when applicable. It does not sort dependencies or execute SQL.
+
+For offline views, qualify tables and views in the query (`FROM app.items`, not `FROM items`). `CreateStatements` rejects unqualified relations because the session running the generated SQL may have a different `search_path`. CTE names stay unqualified. Live migration planning still resolves unqualified relations in the declared schema.
+
+```go
+s, err := postgres.SchemaFromHCL(source)
+if err != nil {
+    return err
+}
+for _, d := range s.Definitions {
+    // Definitions also holds enums. CreateStatements handles only views and functions.
+    if d.View == nil && d.Function == nil {
+        continue
+    }
+    statements, err := postgres.CreateStatements(d)
+    if err != nil {
+        return err
+    }
+    for _, statement := range statements {
+        // A trailing SQL line comment would swallow a same-line semicolon.
+        fmt.Println(statement + "\n;")
+    }
+}
+```
+
+**Plan, preview and apply reject bundles containing `function` blocks.** Use [function declarations](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) for offline generation only. Keep deployed functions in SQL scripts until the planner can compare them.
 
 ## Portable canonical HCL
 

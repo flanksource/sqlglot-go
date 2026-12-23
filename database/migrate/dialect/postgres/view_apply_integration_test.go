@@ -14,7 +14,7 @@ import (
 )
 
 func viewHCL(name, body string) string {
-	return fmt.Sprintf("\nview %q {\n schema = schema.public\n as = <<SQL\n%s\nSQL\n}\n", name, body)
+	return fmt.Sprintf("\nview %q {\n schema = schema.public\n body = <<SQL\n%s\nSQL\n}\n", name, body)
 }
 
 var _ = Describe("declared PostgreSQL views", func() {
@@ -68,7 +68,7 @@ view "active" {
   security { invoker = true }
   check_option = LOCAL
   comment = "owner's view"
-  as = "SELECT id FROM items WHERE id > 0"
+  body = "SELECT id FROM items WHERE id > 0"
 }`
 		_, err := planLive(ctx, db, sc, strings.Replace(hcl, "integer", "text", 1))
 		Expect(err).To(MatchError(ContainSubstring("declared text but SELECT returns integer")))
@@ -162,7 +162,7 @@ view "active" {
 			Expect(ok).To(BeTrue())
 			block := viewHCL(name, body)
 			if strings.Contains(header, "security_barrier = true") {
-				block = strings.Replace(block, " as =", " security { barrier = true }\n as =", 1)
+				block = strings.Replace(block, " body =", " security { barrier = true }\n body =", 1)
 			}
 			if strings.HasPrefix(name, "todo_") {
 				gavel += block

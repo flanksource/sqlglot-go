@@ -71,18 +71,67 @@ Common column types include `uuid`, `boolean`, `bytea`, `text`, `varchar(n)`, `i
 ```hcl
 view "item_labels" {
   schema = schema.public
-  as     = "SELECT id, label FROM public.items"
+  body   = "SELECT id, label FROM public.items"
   security { invoker = true }
 }
 ```
 
-Use one read-only `SELECT` in `as`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
+Use one read-only `SELECT` in `body`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
+
+For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified.
 
 Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist when the planner resolves their names. Planning needs a live connection with permission to create temporary objects. It checks the queries against temporary copies of changed relations and rolls them back without reading their rows.
 
 A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
 
 Removing a `view` block leaves the view in the database, even with `--allow-drops`. There is no record of which project owns it.
+
+### PostgreSQL functions
+
+**PostgreSQL 17, offline generation only.** In Go, call `postgres.SchemaFromHCL` and pass each view or function definition to `postgres.CreateStatements` from `database/migrate/dialect/postgres`. Plan, preview and apply reject the entire bundle if it contains a `function` block.
+
+```hcl
+schema "public" {}
+
+function "find_items" {
+  schema = schema.public
+  lang   = SQL
+  arg "prefix" {
+    type    = text
+    default = ""
+  }
+  return_table {
+    column "id"    { type = integer }
+    column "label" { type = text }
+  }
+  volatility = STABLE
+  strict     = true
+  security   = INVOKER
+  parallel   = SAFE
+  config_params {
+    search_path = "pg_catalog, pg_temp"
+    work_mem    = "8MB"
+  }
+  comment    = "Items matching a label prefix"
+  body = <<-SQL
+    SELECT i.id, i.label FROM public.items AS i WHERE i.label LIKE prefix || $$%$$;
+  SQL
+}
+```
+
+Use `lang = SQL` or `lang = PLpgSQL`. Write the SQL in `body` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
+
+Use NFC Unicode in function bodies, view queries and argument defaults, including quoted Unicode escapes. Write `$${name}` for literal `${name}` and `%%{` for literal `%{`. HCL also treats the start of `$${...}$$` as an escape. To avoid that ambiguity in a function body, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
+
+PostgreSQL checks type names, modifiers and signature rules when you run `CREATE FUNCTION`. Offline generation does not require the types or extensions to be installed.
+
+- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`.
+- Choose one of `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead.
+- Use types such as `text`, `varchar(3)` and `numeric(12,2)`. If the HCL declares an enum named `status` in the function's schema, `enum.status` generates its schema-qualified name.
+- `sql("public.vector(3)")` and `sql("app.\"OrderCode\"")` preserve the type spelling and case. Unqualified custom types are allowed. Prefer schema-qualified names so resolution does not depend on `search_path`.
+- PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
+- Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps setting names to strings. Use comma-separated names without SQL quotes for `search_path` and `temp_tablespaces`.
+- `comment` generates a separate `COMMENT ON FUNCTION` for the overload. `depends_on` records table and view references in the model. It adds no SQL clause and does not inspect the body for dependencies.
 
 ## Portable bundles for SQLite
 

@@ -11,6 +11,7 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/internal/tablescope"
@@ -136,6 +137,12 @@ func desiredSnapshot(opts Options) (dialect.Snapshot, error) {
 			return desired, err
 		}
 		desired = dialect.Snapshot{Dialect: opts.Dialect, Schemas: []string{opts.Schema}, Schema: schema}
+	}
+	// Table selection removes non-table definitions before the dialect diff.
+	if opts.Dialect == postgres.Name {
+		if err := postgres.RefuseFunctions(desired.Schema); err != nil {
+			return desired, err
+		}
 	}
 	return desired, desired.CheckWithin([]string{opts.Schema})
 }
