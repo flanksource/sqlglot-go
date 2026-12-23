@@ -20,7 +20,7 @@ const (
 	// default privileges may give the new function another.
 	// Grants of one privilege by several grantors become one: the owner issues
 	// them all when the function is re-created.
-	functionGrantsSQL = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type, bool_or(a.is_grantable)
+	functionGrantsSQL = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type, bool_or(a.is_grantable), ''::text
  FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = $1 GROUP BY 1, 2 ORDER BY 1, 2`
 
 	// functionRevokesSQL lists who may execute a new function just because the

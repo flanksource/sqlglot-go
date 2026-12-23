@@ -272,7 +272,8 @@ const (
 	viewColumnsSQL = `SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`
 	captureIndexesSQL = `SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname`
-	captureGrantsSQL  = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type || x.col, a.is_grantable
+	captureGrantsSQL  = `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type || x.col, a.is_grantable,
+ CASE WHEN a.grantor <> c.relowner THEN pg_get_userbyid(a.grantor) ELSE '' END
  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL (
    SELECT c.relacl AS acl, '' AS col
    UNION ALL SELECT attacl, format(' (%I)', attname) FROM pg_attribute WHERE attrelid = c.oid AND NOT attisdropped
@@ -373,10 +374,15 @@ func captureGrants(ctx context.Context, q engine.Querier, target, query string, 
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
 	var out []string
 	for rows.Next() {
-		var grantee, privilege string
+		var grantee, privilege, delegatedBy string
 		var grantable bool
-		if err := rows.Scan(&grantee, &privilege, &grantable); err != nil {
+		if err := rows.Scan(&grantee, &privilege, &grantable, &delegatedBy); err != nil {
 			return nil, err
+		}
+		// Replaying as the owner would sever the original grant chain and
+		// leave access in place after revocation from the grantor.
+		if delegatedBy != "" {
+			return nil, fmt.Errorf("cannot rebuild %s: %s granted %s to %s; cannot preserve the grantor", target, delegatedBy, privilege, grantee)
 		}
 		stmt := fmt.Sprintf("GRANT %s ON %s TO %s", privilege, target, quoteGrantee(grantee))
 		if grantable {
