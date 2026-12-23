@@ -18,6 +18,9 @@ type viewDiff struct {
 }
 
 func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff, error) {
+	if err := RefuseFunctions(desired); err != nil {
+		return nil, err
+	}
 	p := &viewDiff{Diff: tables, views: map[string]migrate.Definition{}}
 	// Only declarations are managed. Even in complete scope, an absent
 	// declaration says nothing about who owns the live view.
@@ -99,12 +102,12 @@ func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engin
 		} else if c.Action == "modify" {
 			verb = "CREATE OR REPLACE VIEW "
 		}
-		create.Statements = []engine.Statement{{SQL: verb + name + viewHeader(d.View) + bodyMarker + strings.TrimSuffix(d.SQL, ";")}}
+		create.Statements = []engine.Statement{{SQL: viewSQL(d, verb)}}
 		for _, sql := range d.View.Binding.Restore {
 			create.Statements = append(create.Statements, engine.Statement{SQL: sql})
 		}
 		if d.View.Comment != "" {
-			create.Statements = append(create.Statements, engine.Statement{SQL: "COMMENT ON VIEW " + name + " IS '" + strings.ReplaceAll(d.View.Comment, "'", "''") + "'"})
+			create.Statements = append(create.Statements, engine.Statement{SQL: viewComment(d)})
 		}
 		ops = append(ops, create)
 	}
@@ -129,6 +132,14 @@ func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engin
 		}
 	}
 	return ops, nil
+}
+
+func viewSQL(d migrate.Definition, verb string) string {
+	return verb + qualifiedName(d.Name) + viewHeader(d.View) + bodyMarker + strings.TrimSuffix(d.SQL, ";")
+}
+
+func viewComment(d migrate.Definition) string {
+	return "COMMENT ON VIEW " + qualifiedName(d.Name) + " IS '" + strings.ReplaceAll(d.View.Comment, "'", "''") + "'"
 }
 
 func viewHeader(v *migrate.View) string {

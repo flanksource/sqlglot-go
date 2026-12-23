@@ -68,8 +68,11 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 // postgresStep evaluates the HCL (variables included), moves its public schema
 // to the target one and plans toward the result.
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
-	realm, views, err := pgdialect.EvalHCL(loaded.Parser, cfg.input)
+	realm, declarations, err := pgdialect.EvalHCL(loaded.Parser, cfg.input)
 	if err != nil {
+		return schemaStep{}, err
+	}
+	if err := pgdialect.RefuseFunctions(declarations); err != nil {
 		return schemaStep{}, err
 	}
 	if err := remapDesiredSchema(realm, cfg.schema); err != nil {
@@ -85,7 +88,7 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	if err != nil {
 		return schemaStep{}, err
 	}
-	for _, view := range views.Definitions {
+	for _, view := range declarations.Definitions {
 		if view.Name.Schema != cfg.schema {
 			return schemaStep{}, fmt.Errorf("view %s: schema-scoped bundles cannot remap view SQL from %s to %s", view.Name.Name, view.Name.Schema, cfg.schema)
 		}

@@ -84,6 +84,48 @@ A matching view needs no migration. PostgreSQL can replace a view in place if it
 
 Removing a `view` block leaves the view in the database, even with `--allow-drops`. There is no record of which project owns it.
 
+### PostgreSQL functions
+
+**PostgreSQL 17, offline generation only.** In Go, call `postgres.SchemaFromHCL` and pass each view or function definition to `postgres.CreateStatements` from `database/migrate/dialect/postgres`. Plan, preview and apply reject the entire bundle if it contains a `function` block.
+
+```hcl
+schema "public" {}
+
+function "find_items" {
+  schema = schema.public
+  lang   = SQL
+  arg "prefix" {
+    type    = text
+    default = ""
+  }
+  return_table {
+    column "id"    { type = integer }
+    column "label" { type = text }
+  }
+  volatility = STABLE
+  strict     = true
+  security   = INVOKER
+  parallel   = SAFE
+  config_params {
+    search_path = "pg_catalog, pg_temp"
+    work_mem    = "8MB"
+  }
+  depends_on = [table.items]
+  comment    = "Items matching a label prefix"
+  as = <<-SQL
+    SELECT i.id, i.label FROM public.items AS i WHERE i.label LIKE prefix || $$%$$;
+  SQL
+}
+```
+
+Use `lang = SQL` or `lang = PLpgSQL`. Write the body in `as` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
+
+- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. Use an array such as `sql("integer[]")` for the last variadic input. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`. After the first default, every later input needs one.
+- Choose `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead of a return declaration. They cannot accompany `return_table`.
+- Use built-in types such as `text`, `varchar(3)` and `numeric(12,2)`, or `sql("public.status")` for an unquoted custom type. PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
+- Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps lower-case setting names to strings. Use comma-separated schema names without SQL quotes for `search_path`.
+- `comment` generates a separate `COMMENT ON FUNCTION` for the overload. `depends_on` records table and view references in the model. It adds no SQL clause and does not inspect the body for dependencies.
+
 ## Portable bundles for SQLite
 
 Use one `schema "public" {}` and at least one table. SQLite accepts the following PostgreSQL-shaped declarations in a bundle.
