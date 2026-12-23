@@ -13,9 +13,14 @@ import (
 // Diff decodes both snapshots, keeps the tables still in each projection and
 // describes the changes between them.
 func (d *Dialect) Diff(current, desired migrate.Schema) (engine.Diff, error) {
-	if err := desired.RefuseDeclaredViews(); err != nil {
-		return nil, err
+	tables, err := d.tableDiff(current, desired)
+	if err != nil || d.atlas.DiffViews == nil {
+		return tables, err
 	}
+	return d.atlas.DiffViews(current, desired, tables)
+}
+
+func (d *Dialect) tableDiff(current, desired migrate.Schema) (engine.Diff, error) {
 	cur, err := d.load(current)
 	if err != nil {
 		return nil, fmt.Errorf("current: %w", err)
