@@ -190,7 +190,7 @@ AS $$SELECT enabled, cardinality(vals)$$`,
 	current, err := postgres.SchemaFromHCL(publicSchema)
 	require.NoError(t, err)
 	_, err = postgres.Dialect.Diff(current, s)
-	require.ErrorContains(t, err, `"public"."label"(varchar(3)) supports DDL generation only`)
+	require.ErrorContains(t, err, `"public"."label"(varchar(3)): argument defaults`)
 }
 
 func TestEdgeCaseStatements(t *testing.T) {
@@ -331,7 +331,7 @@ func TestInvalidFunction(t *testing.T) {
 		{"return = integer", "return = text\n leakproof = true", "Unsupported argument"},
 		{"return = integer", "return = text\n parallel = ALWAYS", "parallel must"},
 		{"return = integer", "return = text\n strict = null", "strict must"},
-		{"return = integer", "return = text\n depends_on = [function.other]", "depends_on"},
+		{"return = integer", "return = text\n depends_on = [trigger.other]", "depends_on"},
 		{"return = integer", "return = 42", "expected a PostgreSQL type"},
 		{"type = integer", "type = []", "expected a PostgreSQL type"},
 		{"return = integer", "return = text\n config_params { temp_tablespaces = \"fast1,,fast2\" }", "temp_tablespaces"},

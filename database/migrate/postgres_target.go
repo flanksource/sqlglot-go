@@ -13,6 +13,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
+	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
 // metadataTables are the tables the bundle itself keeps in the migration
@@ -72,7 +73,7 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	if err != nil {
 		return schemaStep{}, err
 	}
-	if err := pgdialect.RefuseFunctions(declarations); err != nil {
+	if err := engine.CheckFunctionDefaults(declarations); err != nil {
 		return schemaStep{}, err
 	}
 	if err := remapDesiredSchema(realm, cfg.schema); err != nil {
@@ -88,11 +89,11 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	if err != nil {
 		return schemaStep{}, err
 	}
-	for _, view := range declarations.Definitions {
-		if view.Name.Schema != cfg.schema {
-			return schemaStep{}, fmt.Errorf("view %s: schema-scoped bundles cannot remap view SQL from %s to %s", view.Name.Name, view.Name.Schema, cfg.schema)
+	for _, d := range declarations.Definitions {
+		if d.Name.Schema != cfg.schema {
+			return schemaStep{}, fmt.Errorf("%s %s: schema-scoped bundles cannot remap %s SQL from %s to %s", d.Kind, d.Name.Name, d.Kind, d.Name.Schema, cfg.schema)
 		}
-		desired.Definitions = append(desired.Definitions, view)
+		desired.Definitions = append(desired.Definitions, d)
 	}
 	return schemaStep{
 		Dialect: pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),

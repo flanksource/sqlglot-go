@@ -103,6 +103,9 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 	result.Advisory = slices.Clone(advisory)
 	result.Warnings = append(result.Warnings, advisory...)
 	result.Warnings = append(result.Warnings, selected.Warnings...)
+	if result.Artifact != nil && dialect == "postgres" {
+		result.Warnings = append(result.Warnings, result.Artifact.Warnings...)
+	}
 	schema := cfg.schema
 	if dialect == "sqlserver" {
 		schema = sqlServerSchema

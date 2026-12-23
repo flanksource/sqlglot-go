@@ -129,7 +129,7 @@ var _ = Describe("PostgreSQL plans through the engine", func() {
 		Expect(mustApply(ctx, db, a).Outcome).To(Equal(engine.Applied))
 	})
 
-	It("refuses objects one by one so an untouched function or view never blocks a plan, and keeps a table with a trigger", func(ctx SpecContext) {
+	It("leaves undeclared functions and views alone and keeps a table with a trigger", func(ctx SpecContext) {
 		mustExec(db,
 			"CREATE TABLE items (id integer NOT NULL, label text NOT NULL)", "CREATE TABLE audited (id integer NOT NULL)",
 			"CREATE FUNCTION one() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
@@ -138,11 +138,7 @@ var _ = Describe("PostgreSQL plans through the engine", func() {
 			"CREATE VIEW item_ids AS SELECT id FROM items")
 		insp, err := postgres.Dialect.Inspect(ctx, db, scope(engine.ScopeComplete))
 		Expect(err).NotTo(HaveOccurred())
-		refused := []string{}
-		for _, r := range insp.Refusals {
-			refused = append(refused, r.Object.Name)
-		}
-		Expect(refused).To(ConsistOf("one", "audit"))
+		Expect(insp.Refusals).To(BeEmpty())
 		Expect(insp.Schema.Tables).To(HaveLen(2))
 		Expect(insp.Schema.Definitions).To(ConsistOf(HaveField("Name", migrate.Name{Schema: "public", Name: "item_ids"})))
 

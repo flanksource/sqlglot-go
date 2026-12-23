@@ -68,6 +68,61 @@ func Dependencies(schema, query string, extra []migrate.Name) ([]migrate.Name, e
 	return slices.Compact(deps), nil
 }
 
+// SQLReferences walks all parsed statements, including DML in SQL functions.
+// Leave syntax and body validation to PostgreSQL at installation time.
+func SQLReferences(schema, body string, tables []migrate.Table, relation func(migrate.Name), call func(migrate.Name, []string)) {
+	script, _ := sqlglot.ParseMigrationScript(body, "postgres")
+	for _, root := range script.Statements {
+		foldIdentifiers(root)
+		norm := normalizer{local: scope{}}
+		for _, t := range root.FindAll("Table") {
+			for _, table := range tables {
+				if table.Name.Name == t.Name() && table.Name.Schema == cmp.Or(child(t, "db").Name(), schema) {
+					norm.local[cmp.Or(child(t, "alias").Name(), t.Name())] = table.Columns
+				}
+			}
+		}
+		root.Walk(func(e *expr) bool {
+			n := migrate.Name{Schema: schema}
+			if e.Class == "Table" && e.This() != nil && e.This().Class == "Identifier" {
+				if db := child(e, "db"); db != nil {
+					n.Schema = db.Name()
+				} else if isCTE(e) {
+					return true
+				}
+				n.Name = e.Name()
+				relation(n)
+			}
+			name, ok := e.SourceFunction()
+			if e.Class == "Anonymous" {
+				name = e.Name()
+			} else if !ok {
+				return true
+			}
+			n.Name = strings.ToLower(name)
+			if e.This() != nil && e.This().Args["quoted"] == true {
+				n.Name = name
+			}
+			if p := e.Parent; p != nil {
+				if p.Class == "Dot" {
+					n.Schema = p.This().Name()
+				} else if p.Class == "Table" && child(p, "db") != nil {
+					n.Schema = child(p, "db").Name()
+				}
+			}
+			var types []string
+			if e.Class == "Anonymous" {
+				types = make([]string, len(expressions(e)))
+				for i, arg := range expressions(e) {
+					types[i] = norm.typ(arg)
+				}
+			}
+			call(n, types)
+			return true
+		})
+	}
+}
+
 // FromSchema resolves view outputs in dependency order. Functions are supplied
 // separately until they have declarations. Unknown expression types stay unknown.
 func FromSchema(schema string, s migrate.Schema, functions map[migrate.Name]string) (Catalog, error) {

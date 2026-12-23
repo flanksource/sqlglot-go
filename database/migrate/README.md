@@ -91,7 +91,9 @@ for _, d := range s.Definitions {
 }
 ```
 
-**Plan, preview and apply reject bundles containing `function` blocks.** Use [function declarations](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) for offline generation only. Keep deployed functions in SQL scripts until the planner can compare them.
+On PostgreSQL 17, [function declarations](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) also work in plan, preview and apply. The planner reads the catalog without installing functions. It matches overloads by input types, compares the exact body and options, and leaves omitted overloads alone. Argument defaults still require offline generation.
+
+The schema step applies tables, functions and views together in one transaction when the bundle declares functions. Preview names any view waiting for a new or changed function signature. Apply checks that view after installing the function and rolls back the schema step if validation fails or another unplanned object would need rebuilding. Pre- and post-scripts remain separate phases.
 
 ## Portable canonical HCL
 

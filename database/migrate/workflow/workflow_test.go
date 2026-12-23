@@ -55,11 +55,15 @@ var _ = Describe("content-backed migration workflow", func() {
 	var db *sql.DB
 	BeforeEach(func() { db = openSQLite(filepath.Join(GinkgoT().TempDir(), "target.db")) })
 
-	It("refuses PostgreSQL functions before selecting tables or inspecting a desired schema", func() {
+	It("refuses PostgreSQL argument defaults before selecting tables or inspecting a desired schema", func() {
 		hcl := strings.ReplaceAll(itemsHCL, "main", "public") + `
 function "answer" {
   schema = schema.public
   lang = SQL
+  arg {
+    type = integer
+    default = 42
+  }
   return = integer
   body = "SELECT 42"
 }
@@ -78,7 +82,7 @@ view "answers" {
 		for _, source := range []Source{{Kind: "hcl", Content: hcl}, {Kind: "snapshot", Content: string(data)}} {
 			for _, ctx := range []context.Context{picker, context.Background()} {
 				_, err := Plan(ctx, nil, Options{Dialect: "postgres", Schema: "public", Source: source})
-				Expect(err).To(MatchError(ContainSubstring("DDL generation only")))
+				Expect(err).To(MatchError(ContainSubstring("argument defaults")))
 			}
 		}
 	})

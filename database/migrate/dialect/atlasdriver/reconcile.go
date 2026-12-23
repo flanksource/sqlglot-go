@@ -15,7 +15,7 @@ import (
 // changes in is returned as it is, so a second call is a no-op.
 func (d *Dialect) Reconcile(ctx context.Context, q engine.Querier, current, desired migrate.Schema) (migrate.Schema, error) {
 	desired, err := d.reconcileTables(ctx, q, current, desired)
-	if err != nil || d.atlas.BindViews == nil || !slices.ContainsFunc(desired.Definitions, func(v migrate.Definition) bool { return v.View != nil }) {
+	if err != nil || d.atlas.BindViews == nil || !slices.ContainsFunc(desired.Definitions, func(v migrate.Definition) bool { return v.View != nil || v.Function != nil }) {
 		return desired, err
 	}
 	tables, err := d.tableDiff(current, desired)

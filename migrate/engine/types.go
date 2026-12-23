@@ -47,8 +47,9 @@ const (
 )
 
 type ColumnRef struct {
-	Table  migrate.Name `json:"table"`
-	Column string       `json:"column"`
+	Table    migrate.Name `json:"table"`
+	Column   string       `json:"column"`
+	Function string       `json:"function,omitempty"` // Qualified overload instead of a relation.
 	// Dropped is set when the forcing change removes this column, or its whole table (an empty Column names the table itself), so a dependent on it cannot be re-created.
 	Dropped DroppedKind `json:"dropped,omitempty"`
 }
@@ -114,9 +115,10 @@ const (
 )
 
 type Statement struct {
-	SQL              string `json:"sql"`
-	NonTransactional bool   `json:"nonTransactional,omitempty"`
-	SizeOfData       bool   `json:"sizeOfData,omitempty"`
+	SQL              string              `json:"sql"`
+	PendingView      *migrate.Definition `json:"pendingView,omitempty"`
+	NonTransactional bool                `json:"nonTransactional,omitempty"`
+	SizeOfData       bool                `json:"sizeOfData,omitempty"`
 }
 
 // Op is the unit of ordering: the statements one change contributes in one phase.

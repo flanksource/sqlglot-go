@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -84,11 +85,23 @@ func bindQuery(ctx context.Context, tx engine.Querier, d *migrate.Definition, sh
 // casts and stars, and prints both sides in the same search path.
 func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.Schema, tables engine.Diff) (migrate.Schema, error) {
 	desired.Definitions = slices.Clone(desired.Definitions)
+	if err := bindFunctions(ctx, q, desired); err != nil {
+		return desired, err
+	}
+	unavailable := map[string]bool{}
+	var routines []engine.ColumnRef
 	declared := map[migrate.Name]*migrate.Definition{}
 	live := map[migrate.Name]storedView{}
 	reviewed := map[migrate.Name]*migrate.ViewBinding{}
 	for i := range desired.Definitions {
 		d := &desired.Definitions[i]
+		if d.Function != nil {
+			b := d.Function.Binding
+			unavailable[functionSignature(*d)] = b.SignatureChanged
+			if len(b.Restore) > 0 {
+				routines = append(routines, engine.ColumnRef{Table: d.Name, Function: b.Identity})
+			}
+		}
 		if d.View == nil {
 			continue
 		}
@@ -96,6 +109,9 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 		reviewed[d.Name] = v.Binding
 		d.View = &v
 		declared[d.Name] = d
+	}
+	if len(declared) == 0 {
+		return desired, nil
 	}
 	err := withScratch(ctx, q, func(tx engine.Querier) error {
 		for name := range declared {
@@ -106,10 +122,10 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 			live[name] = old
 		}
 		shadow := map[migrate.Name]bool{}
-		roots, err := prepareTables(ctx, tx, current, desired, tables, shadow)
-		if err != nil {
-			return err
-		}
+		// Only an immediate view comparison needs shadow tables. A bundle
+		// of functions and pending views can plan with catalog reads alone.
+		var roots []engine.ColumnRef
+		prepared := false
 		visiting := map[migrate.Name]bool{}
 		var bind func(migrate.Name) error
 		bind = func(n migrate.Name) error {
@@ -121,21 +137,51 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 				return fmt.Errorf("cyclic view dependency at %s", atlasdriver.NameString(n))
 			}
 			visiting[n] = true
+			var pending []string
+			for _, sig := range d.Calls {
+				if unavailable[sig] {
+					pending = append(pending, sig)
+				}
+			}
 			for _, dep := range d.Dependencies {
 				if err := bind(dep); err != nil {
 					return err
 				}
-			}
-			want, err := bindQuery(ctx, tx, d, shadow)
-			if err != nil {
-				return fmt.Errorf("view %s: %w", atlasdriver.NameString(n), err)
+				if v := declared[dep]; v != nil && len(v.View.Binding.Pending) > 0 {
+					// An explicit ordering edge alone does not defer a query.
+					reads, err := pgview.Dependencies(n.Schema, d.SQL, nil)
+					if err != nil {
+						return err
+					}
+					if slices.Contains(reads, dep) {
+						pending = append(pending, v.View.Binding.Pending...)
+					}
+				}
 			}
 			old := live[n]
 			if d.View.Comment == "" {
 				d.View.Comment = old.comment
 			}
-			changed := old.body != want.body || old.options != want.options || old.comment != d.View.Comment || !slices.Equal(old.columns, want.columns)
-			if old.body != "" && (len(old.columns) > len(want.columns) || !slices.Equal(old.columns, want.columns[:len(old.columns)])) {
+			if len(pending) > 0 {
+				slices.Sort(pending)
+				d.View.Binding = &migrate.ViewBinding{Changed: true, Baseline: old.fingerprint(), Pending: slices.Compact(pending)}
+				shadow[n] = true
+				return nil
+			}
+			if !prepared {
+				var err error
+				roots, err = prepareTables(ctx, tx, current, desired, tables, shadow)
+				if err != nil {
+					return err
+				}
+				prepared = true
+			}
+			want, err := bindQuery(ctx, tx, d, shadow)
+			if err != nil {
+				return fmt.Errorf("view %s: %w", atlasdriver.NameString(n), err)
+			}
+			changed, rebuild := compareView(old, want, d.View.Comment)
+			if rebuild {
 				roots = append(roots, engine.ColumnRef{Table: n})
 			}
 			d.View.Binding = &migrate.ViewBinding{Changed: changed, Baseline: old.fingerprint()}
@@ -146,6 +192,12 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 				return err
 			}
 		}
+		if !prepared {
+			for _, f := range tables.Forcing() {
+				roots = append(roots, f.Columns...)
+			}
+		}
+		roots = append(roots, routines...)
 		return withEmptySearchPath(ctx, tx, func(tx engine.Querier) error {
 			var found foundReaders
 			var err error
@@ -160,10 +212,21 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 					return err
 				}
 			}
+			// A live reader of a rebuilt function cannot be checked against
+			// the old result. Its reviewed CREATE runs in the same transaction.
+			found.refs = slices.DeleteFunc(found.refs, func(r readerRef) bool {
+				return slices.ContainsFunc(found.on[r.table()], func(c engine.ColumnRef) bool { return c.Function != "" })
+			})
 			return checkReaders(ctx, tx, found, shadow)
 		})
 	})
 	return desired, err
+}
+
+func compareView(old, want storedView, comment string) (changed, rebuild bool) {
+	changed = old.body != want.body || old.options != want.options || old.comment != comment || !slices.Equal(old.columns, want.columns)
+	rebuild = old.body != "" && (len(old.columns) > len(want.columns) || !slices.Equal(old.columns, want.columns[:len(old.columns)]))
+	return
 }
 
 func bindRebuild(ctx context.Context, tx engine.Querier, n migrate.Name, b *migrate.ViewBinding, live storedView, prior *migrate.ViewBinding, roots []engine.ColumnRef, found foundReaders) error {
@@ -176,7 +239,8 @@ func bindRebuild(ctx context.Context, tx engine.Querier, n migrate.Name, b *migr
 	if prior != nil && (b.Changed || rebuild) && prior.Baseline != b.Baseline {
 		return fmt.Errorf("view %s changed since preview; plan again", atlasdriver.NameString(n))
 	}
-	if !rebuild && (prior == nil || len(prior.Restore) == 0) {
+	fallback := !rebuild && len(b.Pending) > 0 && live.body != ""
+	if !rebuild && !fallback && (prior == nil || len(prior.Restore) == 0) {
 		return nil
 	}
 	owner := "ALTER VIEW " + atlasdriver.NameString(n) + " OWNER TO " + atlasdriver.QuoteIdent(live.owner)
@@ -184,7 +248,10 @@ func bindRebuild(ctx context.Context, tx engine.Querier, n migrate.Name, b *migr
 	if err != nil {
 		return err
 	}
-	if prior != nil && !slices.Equal(prior.Restore, restore) {
+	if fallback {
+		b.Fallback = restore
+	}
+	if prior != nil && !slices.Equal(append(slices.Clone(prior.Restore), prior.Fallback...), restore) {
 		return fmt.Errorf("view %s owner, grants or attachments differ from preview", atlasdriver.NameString(n))
 	}
 	if rebuild {

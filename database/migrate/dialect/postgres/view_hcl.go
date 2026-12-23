@@ -200,7 +200,7 @@ func decodeView(b *hclsyntax.Block, realm *schema.Realm) (migrate.Definition, er
 		}
 		d.View.Columns = append(d.View.Columns, migrate.Column{Name: col.Name, Type: typ, Nullable: col.Null})
 	}
-	deps, err := declaredDependencies(v.Depends, ns)
+	deps, err := declaredDependencies(v.Depends, &d)
 	if err != nil {
 		return d, err
 	}
@@ -208,7 +208,7 @@ func decodeView(b *hclsyntax.Block, realm *schema.Realm) (migrate.Definition, er
 	return d, err
 }
 
-func declaredDependencies(attr *hcl.Attribute, ns string) ([]migrate.Name, error) {
+func declaredDependencies(attr *hcl.Attribute, d *migrate.Definition) ([]migrate.Name, error) {
 	var deps []migrate.Name
 	if attr != nil {
 		refs, diag := hcl.ExprList(attr.Expr)
@@ -217,10 +217,14 @@ func declaredDependencies(attr *hcl.Attribute, ns string) ([]migrate.Name, error
 		}
 		for _, ref := range refs {
 			kind, name := reference(ref)
-			if kind != "table" && kind != "view" {
-				return nil, fmt.Errorf("depends_on expects table.name or view.name references")
+			if kind == "function" {
+				d.DependsOnFunctions = append(d.DependsOnFunctions, migrate.Name{Schema: d.Name.Schema, Name: name})
+				continue
 			}
-			deps = append(deps, migrate.Name{Schema: ns, Name: name})
+			if kind != "table" && kind != "view" {
+				return nil, fmt.Errorf("depends_on expects table.name, view.name or function.name references")
+			}
+			deps = append(deps, migrate.Name{Schema: d.Name.Schema, Name: name})
 		}
 	}
 	return deps, nil

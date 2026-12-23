@@ -39,9 +39,13 @@ var _ = Describe("offline PostgreSQL DDL", func() {
 		Expect(ok).To(BeTrue())
 	})
 
-	It("refuses functions before live planning can bind a view or discard definitions", func(ctx SpecContext) {
+	It("refuses argument defaults before live planning can bind a view or discard definitions", func(ctx SpecContext) {
 		db := openDB(ctx)
 		desired := desiredOf(publicSchema + sqlFunc("answer", `return = integer
+  arg {
+    type = integer
+    default = 42
+  }
   body = "SELECT 42"`) + `
 table "items" {
   schema = schema.public
@@ -56,7 +60,7 @@ view "answers" {
 			{Dialect: postgres.Name, Desired: desired, Scope: scope(engine.ScopeDeclared, "items"), TableOnly: true},
 		} {
 			_, err := engine.PlanLive(ctx, db, req)
-			Expect(err).To(MatchError(ContainSubstring("DDL generation only")))
+			Expect(err).To(MatchError(ContainSubstring("argument defaults")))
 		}
 	})
 

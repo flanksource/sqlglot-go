@@ -140,7 +140,7 @@ func desiredSnapshot(opts Options) (dialect.Snapshot, error) {
 	}
 	// Table selection removes non-table definitions before the dialect diff.
 	if opts.Dialect == postgres.Name {
-		if err := postgres.RefuseFunctions(desired.Schema); err != nil {
+		if err := engine.CheckFunctionDefaults(desired.Schema); err != nil {
 			return desired, err
 		}
 	}

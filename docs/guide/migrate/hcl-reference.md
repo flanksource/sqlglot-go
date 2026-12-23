@@ -88,7 +88,7 @@ Removing a `view` block leaves the view in the database, even with `--allow-drop
 
 ### PostgreSQL functions
 
-**PostgreSQL 17, offline generation only.** In Go, call `postgres.SchemaFromHCL` and pass each view or function definition to `postgres.CreateStatements` from `database/migrate/dialect/postgres`. Plan, preview and apply reject the entire bundle if it contains a `function` block.
+On **PostgreSQL 17**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Removing a block leaves that overload in place, even with `--allow-drops`. Extension-owned functions are outside the migration's control.
 
 ```hcl
 schema "public" {}
@@ -98,7 +98,6 @@ function "find_items" {
   lang   = SQL
   arg "prefix" {
     type    = text
-    default = ""
   }
   return_table {
     column "id"    { type = integer }
@@ -121,17 +120,23 @@ function "find_items" {
 
 Use `lang = SQL` or `lang = PLpgSQL`. Write the SQL in `body` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
 
+The planner compares the body byte for byte, including whitespace. It checks the arguments, result, language, options, settings and any declared comment. Renaming an input or changing the result can require dropping and re-creating the function. The planner preserves ownership and execution grants, orders dependent view rebuilds, and refuses changes it cannot restore safely. It never uses `DROP ... CASCADE`.
+
+SQL bodies and view queries supply ordering dependencies automatically. A signature can use an enum or a table's row type created in the same migration. Use `depends_on = [table.items, view.item_labels, function.format_label]` on a function or view for additional ordering, especially for PL/pgSQL bodies, which the planner does not parse. Cycles stop planning.
+
+Preview names views that call a new or changing signature, directly or through other views. They may need replacement or rebuilding. Apply checks them after the function is available. A body-only edit does not defer view checks. If validation fails or requires an unplanned dependent drop, the entire schema step rolls back.
+
 Use NFC Unicode in function bodies, view queries and argument defaults, including quoted Unicode escapes. Write `$${name}` for literal `${name}` and `%%{` for literal `%{`. HCL also treats the start of `$${...}$$` as an escape. To avoid that ambiguity in a function body, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
 
 PostgreSQL checks type names, modifiers and signature rules when you run `CREATE FUNCTION`. Offline generation does not require the types or extensions to be installed.
 
-- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`.
+- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. **Argument defaults are offline only.** Plan, preview and apply refuse defaults on a declaration or its matching live overload. For offline SQL, `postgres.CreateStatements` accepts strings, numbers, booleans and SQL expressions such as `sql("now()")` as defaults.
 - Choose one of `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead.
 - Use types such as `text`, `varchar(3)` and `numeric(12,2)`. If the HCL declares an enum named `status` in the function's schema, `enum.status` generates its schema-qualified name.
 - `sql("public.vector(3)")` and `sql("app.\"OrderCode\"")` preserve the type spelling and case. Unqualified custom types are allowed. Prefer schema-qualified names so resolution does not depend on `search_path`.
 - PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
 - Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps setting names to strings. Use comma-separated names without SQL quotes for `search_path` and `temp_tablespaces`.
-- `comment` generates a separate `COMMENT ON FUNCTION` for the overload. `depends_on` records table and view references in the model. It adds no SQL clause and does not inspect the body for dependencies.
+- `comment` generates a separate `COMMENT ON FUNCTION` for the overload. Omit it to preserve an existing comment or set it to `""` to clear it.
 
 ## Portable bundles for SQLite
 

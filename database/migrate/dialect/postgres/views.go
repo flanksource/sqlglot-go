@@ -94,7 +94,7 @@ func tableForcing(set *changeset.Set, drop *schema.DropTable) ([]engine.Forcing,
 // type or an array of it. PostgreSQL records nothing for what a function body
 // held as a string reads.
 const dependentReaders = `
-WITH RECURSIVE targets(idx, rel, col) AS (VALUES %s),
+WITH RECURSIVE targets(idx, rel, col, routine) AS (VALUES %s),
 refs(cls, obj, refcls, refobj, refsub, rel) AS (
   SELECT * FROM (
     SELECT CASE WHEN r.oid IS NULL THEN d.classid ELSE 'pg_class'::regclass::oid END AS cls, COALESCE(r.ev_class, d.objid) AS obj,
@@ -121,7 +121,12 @@ deps(cls, obj, idx, direct) AS (
   JOIN pg_class c ON c.oid = to_regclass(t.rel)
   LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = t.col AND NOT a.attisdropped
   JOIN refs ON refs.rel = c.oid AND ((c.relkind = 'v' AND t.col = '') OR refs.refsub = COALESCE(a.attnum, 0))
-  WHERE t.col = '' OR a.attnum IS NOT NULL
+  WHERE t.routine = '' AND (t.col = '' OR a.attnum IS NOT NULL)
+  UNION
+  SELECT refs.cls, refs.obj, t.idx, true FROM targets t
+  JOIN pg_namespace n ON t.routine <> '' AND n.nspname=(parse_ident(t.rel))[1]
+  JOIN pg_proc p ON p.pronamespace=n.oid AND p.proname=(parse_ident(t.rel))[2] AND '('||p.proargtypes::text||')'=t.routine
+  JOIN refs ON refs.refcls='pg_proc'::regclass AND refs.refobj=p.oid
   UNION
   SELECT refs.cls, refs.obj, deps.idx, false
   FROM deps
@@ -191,6 +196,9 @@ func readerDependents(ctx context.Context, q engine.Querier, columns []engine.Co
 			return nil, err
 		}
 		table := r.table()
+		if r.kind == "f" && slices.ContainsFunc(found.on[table], func(c engine.ColumnRef) bool { return c.Function != "" }) {
+			return nil, fmt.Errorf("cannot rebuild function: dependent function %s.%s would have to be dropped", r.schema, r.name)
+		}
 		definition := strings.Join(stmts, ";\n")
 		dep := engine.Dependent{Kind: kind, Table: table, Name: r.name, On: found.on[table], Reads: found.reads[table], Definition: definition, Refusal: refusal}
 		if read, ok := found.dropped[table]; ok && definition != "" {
@@ -232,10 +240,10 @@ type foundReaders struct {
 
 func findReaders(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) (_ foundReaders, returnErr error) {
 	values := make([]string, len(columns))
-	args := make([]any, 0, 3*len(columns))
+	args := make([]any, 0, 4*len(columns))
 	for i, c := range columns {
-		values[i] = fmt.Sprintf("($%d::int, $%d::text, $%d::text)", 3*i+1, 3*i+2, 3*i+3)
-		args = append(args, i, atlasdriver.QuoteIdent(c.Table.Schema)+"."+atlasdriver.QuoteIdent(c.Table.Name), c.Column)
+		values[i] = fmt.Sprintf("($%d::int, $%d::text, $%d::text, $%d::text)", 4*i+1, 4*i+2, 4*i+3, 4*i+4)
+		args = append(args, i, atlasdriver.NameString(c.Table), c.Column, c.Function)
 	}
 	rows, err := q.QueryContext(ctx, fmt.Sprintf(dependentReaders, strings.Join(values, ", ")), args...)
 	if err != nil {

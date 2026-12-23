@@ -132,6 +132,9 @@ func discardOnFailure(ctx context.Context, conn *sql.Conn, cleanup func(context.
 }
 
 func (backend) Exec(ctx context.Context, q engine.Querier, s engine.Statement) error {
+	if s.PendingView != nil {
+		return applyPendingView(ctx, q, *s.PendingView, s.SQL)
+	}
 	_, err := q.ExecContext(ctx, s.SQL)
 	return err
 }

@@ -139,7 +139,7 @@ func decodeFunction(b *hclsyntax.Block, realm *schema.Realm, source []byte) (mig
 	if f.Parallel, err = keyword(block.Parallel, "UNSAFE", "RESTRICTED", "SAFE"); err != nil {
 		return d, err
 	}
-	if d.Dependencies, err = declaredDependencies(block.Depends, ns); err != nil {
+	if d.Dependencies, err = declaredDependencies(block.Depends, &d); err != nil {
 		return d, err
 	}
 	if err := block.signature(f, s, source); err != nil {

@@ -11,17 +11,21 @@ import (
 )
 
 var _ = Describe("migration preview", func() {
-	It("refuses PostgreSQL functions before preview or apply connects", func(ctx SpecContext) {
+	It("refuses PostgreSQL argument defaults before preview or apply connects", func(ctx SpecContext) {
 		files := fstest.MapFS{"schema.hcl": {Data: []byte(`schema "public" {}
 function "answer" {
   schema = schema.public
   lang = SQL
+  arg {
+    type = integer
+    default = 42
+  }
   return = integer
   body = "SELECT 42"
 }`)}}
 		_, err := PreviewBundle(ctx, nil, "postgres", files, WithReviewedPlan())
-		Expect(err).To(MatchError(ContainSubstring("DDL generation only")))
-		Expect(Apply(ctx, "postgres://localhost/unused", files)).To(MatchError(ContainSubstring("DDL generation only")))
+		Expect(err).To(MatchError(ContainSubstring("argument defaults")))
+		Expect(Apply(ctx, "postgres://localhost/unused", files)).To(MatchError(ContainSubstring("argument defaults")))
 	})
 
 	It("projects SQL Server HCL and routine bundles into the native artifact model", func() {

@@ -135,6 +135,9 @@ type Definition struct {
 	// OFF, where double quotes delimit strings rather than identifiers.
 	QuotedIdentifierOff bool   `json:"quotedIdentifierOff,omitempty"`
 	Dependencies        []Name `json:"dependencies,omitempty"`
+	// Calls names declared PostgreSQL overloads separately from relations.
+	Calls              []string `json:"calls,omitempty"`
+	DependsOnFunctions []Name   `json:"dependsOnFunctions,omitempty"`
 	// RuntimeDependencies are references the catalog could not bind to a local
 	// object: missing objects, cross-database or linked-server names, built-ins
 	// and method calls. They resolve when the module runs, so they never order DDL.
@@ -153,6 +156,15 @@ type Function struct {
 	Parallel   string              `json:"parallel,omitempty"`
 	Config     map[string][]string `json:"config,omitempty"`
 	Comment    *string             `json:"comment,omitempty"`
+	Binding    *FunctionBinding    `json:"binding,omitempty"`
+}
+
+type FunctionBinding struct {
+	Baseline         string   `json:"baseline,omitempty"`
+	Changed          bool     `json:"changed"`
+	SignatureChanged bool     `json:"signatureChanged,omitempty"`
+	Restore          []string `json:"restore,omitempty"`
+	Identity         string   `json:"identity,omitempty"`
 }
 
 // InputTypes returns the declared argument types used to address an overload.
@@ -185,8 +197,11 @@ type View struct {
 // ViewBinding records what PostgreSQL resolved at preview time so replaying a
 // reviewed artifact needs neither a connection nor type inference.
 type ViewBinding struct {
-	Changed  bool   `json:"changed"`
-	Baseline string `json:"baseline,omitempty"`
+	Changed  bool     `json:"changed"`
+	Baseline string   `json:"baseline,omitempty"`
+	Pending  []string `json:"pending,omitempty"`
+	// Fallback holds attachments for an incompatible deferred replacement.
+	Fallback []string `json:"fallback,omitempty"`
 	// Restore is nonempty only when replacement in place is impossible.
 	Restore []string `json:"restore,omitempty"`
 	// Before names the live objects that must wait for this view's drop.
