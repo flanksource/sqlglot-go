@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/lib/pq"
@@ -31,7 +32,7 @@ func CreateStatements(d migrate.Definition) ([]string, error) {
 		for _, read := range reads {
 			if read.Schema == "" {
 				read.Schema = d.Name.Schema
-				return nil, fmt.Errorf("offline view %s: qualify relation %q as %s to avoid relying on search_path", qualifiedName(d.Name), read.Name, qualifiedName(read))
+				return nil, fmt.Errorf("offline view %s: qualify relation %q as %s to avoid relying on search_path", atlasdriver.NameString(d.Name), read.Name, atlasdriver.NameString(read))
 			}
 		}
 		out := []string{viewSQL(d, "CREATE VIEW ")}
@@ -55,10 +56,6 @@ func RefuseFunctions(s migrate.Schema) error {
 	return nil
 }
 
-func qualifiedName(n migrate.Name) string {
-	return pq.QuoteIdentifier(n.Schema) + "." + pq.QuoteIdentifier(n.Name)
-}
-
 func functionSignature(d migrate.Definition, formatType func(string) string) string {
 	var types []string
 	for _, a := range d.Function.Args {
@@ -66,32 +63,32 @@ func functionSignature(d migrate.Definition, formatType func(string) string) str
 			types = append(types, formatType(a.Type))
 		}
 	}
-	return qualifiedName(d.Name) + "(" + strings.Join(types, ", ") + ")"
+	return atlasdriver.NameString(d.Name) + "(" + strings.Join(types, ", ") + ")"
 }
 
 func functionSQL(d migrate.Definition) string {
 	f := d.Function
-	var args []string
-	for _, a := range f.Args {
+	args := make([]string, len(f.Args))
+	for i, a := range f.Args {
 		var parts []string
 		if a.Mode != "" {
 			parts = append(parts, a.Mode)
 		}
 		if a.Name != "" {
-			parts = append(parts, pq.QuoteIdentifier(a.Name))
+			parts = append(parts, atlasdriver.QuoteIdent(a.Name))
 		}
 		parts = append(parts, a.Type)
 		if a.Default != "" {
 			parts = append(parts, "DEFAULT", a.Default)
 		}
-		args = append(args, strings.Join(parts, " "))
+		args[i] = strings.Join(parts, " ")
 	}
-	lines := []string{"CREATE FUNCTION " + qualifiedName(d.Name) + "(" + strings.Join(args, ", ") + ")"}
+	lines := []string{"CREATE FUNCTION " + atlasdriver.NameString(d.Name) + "(" + strings.Join(args, ", ") + ")"}
 	switch {
 	case len(f.Table) > 0:
-		var cols []string
-		for _, c := range f.Table {
-			cols = append(cols, pq.QuoteIdentifier(c.Name)+" "+c.Type)
+		cols := make([]string, len(f.Table))
+		for i, c := range f.Table {
+			cols[i] = atlasdriver.QuoteIdent(c.Name) + " " + c.Type
 		}
 		lines = append(lines, "RETURNS TABLE ("+strings.Join(cols, ", ")+")")
 	case f.SetOf:
@@ -103,12 +100,10 @@ func functionSQL(d migrate.Definition) string {
 	if f.Volatility != "" {
 		lines = append(lines, f.Volatility)
 	}
-	if f.Strict != nil {
-		if *f.Strict {
-			lines = append(lines, "STRICT")
-		} else {
-			lines = append(lines, "CALLED ON NULL INPUT")
-		}
+	if f.Strict != nil && *f.Strict {
+		lines = append(lines, "STRICT")
+	} else if f.Strict != nil {
+		lines = append(lines, "CALLED ON NULL INPUT")
 	}
 	if f.Security != "" {
 		lines = append(lines, "SECURITY "+f.Security)
@@ -117,9 +112,9 @@ func functionSQL(d migrate.Definition) string {
 		lines = append(lines, "PARALLEL "+f.Parallel)
 	}
 	for _, key := range slices.Sorted(maps.Keys(f.Config)) {
-		var values []string
-		for _, value := range f.Config[key] {
-			values = append(values, pq.QuoteLiteral(value))
+		values := make([]string, len(f.Config[key]))
+		for i, value := range f.Config[key] {
+			values[i] = pq.QuoteLiteral(value)
 		}
 		lines = append(lines, "SET "+key+" TO "+strings.Join(values, ", "))
 	}

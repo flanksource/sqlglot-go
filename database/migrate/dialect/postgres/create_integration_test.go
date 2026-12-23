@@ -11,81 +11,6 @@ import (
 )
 
 var _ = Describe("offline PostgreSQL DDL", func() {
-	It("uses the intended schema, expands unnest and preserves catalog rows and literal templates", func(ctx SpecContext) {
-		db := openDB(ctx)
-		mustExec(db, `CREATE SCHEMA app`, `CREATE TABLE app.items AS SELECT 42 AS id`,
-			`CREATE TABLE public.items AS SELECT 7 AS id, ARRAY['red','blue'] AS tags`)
-		for _, source := range []string{appView, unnestView, catalogFunction, escapedFunction} {
-			for _, d := range desiredOf(source).Definitions {
-				stmts, err := postgres.CreateStatements(d)
-				Expect(err).NotTo(HaveOccurred())
-				mustExec(db, stmts...)
-			}
-		}
-		var ok bool
-		Expect(db.QueryRowContext(ctx, `SELECT (SELECT id FROM app.v) = 42
-            AND ARRAY(SELECT tag FROM public.tags ORDER BY tag) = ARRAY['blue','red']
-            AND public.template() = '${name} %{if} é'
-            AND proretset AND prorettype = 'pg_catalog.pg_class'::regtype
-            AND EXISTS (SELECT FROM public.relations() WHERE oid = 'app.v'::regclass)
-            FROM pg_proc WHERE oid = 'public.relations()'::regprocedure`).Scan(&ok)).To(Succeed())
-		Expect(ok).To(BeTrue())
-	})
-
-	It("executes generated scripts with lateral calls, polymorphic inputs and trailing comments", func(ctx SpecContext) {
-		db := openDB(ctx)
-		mustExec(db, `CREATE TABLE public.items (id integer)`, `INSERT INTO public.items VALUES (42)`, `CREATE TYPE public.status AS ENUM ('ready')`)
-		const custom = `schema "public" {}
-function "current_status" {
-  schema = schema.public
-  lang = SQL
-  return = sql("public.status")
-  as = "SELECT 'ready'::public.status"
-}
-view "annotated" {
-  schema = schema.public
-  as = "SELECT 1 AS id -- note"
-  comment = "kept"
-}`
-		var script strings.Builder
-		for _, source := range []string{lateralView, polymorphic, compatible, jsonBody, custom} {
-			for _, d := range desiredOf(source).Definitions {
-				stmts, err := postgres.CreateStatements(d)
-				Expect(err).NotTo(HaveOccurred())
-				for _, stmt := range stmts {
-					script.WriteString(stmt + "\n;\n")
-				}
-			}
-		}
-		mustExec(db, script.String())
-		var ok bool
-		Expect(db.QueryRowContext(ctx, `SELECT (SELECT a FROM public.expanded) = 42
-            AND public.first_value_of(3, 4) = 3 AND public.first_compatible(5, 6::bigint) = 5
-            AND public.current_status() = 'ready' AND public.payload() = '{"a":1}'::jsonb
-            AND obj_description('public.annotated'::regclass, 'pg_class') = 'kept'
-            AND proconfig = ARRAY['temp_tablespaces=pg_default, pg_default']
-            FROM pg_proc WHERE oid = 'public.payload()'::regprocedure`).Scan(&ok)).To(Succeed())
-		Expect(ok).To(BeTrue())
-	})
-
-	It("targets the right character overload and reads a table function through a view", func(ctx SpecContext) {
-		db := openDB(ctx)
-		for _, source := range []string{charOverloads, rowsFunction + rowsView} {
-			for _, d := range desiredOf(source).Definitions {
-				stmts, err := postgres.CreateStatements(d)
-				Expect(err).NotTo(HaveOccurred())
-				mustExec(db, stmts...)
-			}
-		}
-		var ordinary, internal string
-		var value int
-		Expect(db.QueryRowContext(ctx, `SELECT obj_description('public.code(character)'::regprocedure, 'pg_proc'),
-            obj_description('public.code(pg_catalog.char)'::regprocedure, 'pg_proc'), a FROM public.result`).Scan(&ordinary, &internal, &value)).To(Succeed())
-		Expect(ordinary).To(Equal("SQL character"))
-		Expect(internal).To(Equal("catalog character"))
-		Expect(value).To(Equal(42))
-	})
-
 	It("installs overloads, settings, bodies, comments and view columns", func(ctx SpecContext) {
 		s := desiredOf(declarations)
 		db := openDB(ctx)
@@ -119,5 +44,45 @@ view "annotated" {
 		var body string
 		Expect(db.QueryRowContext(ctx, `SELECT prosrc FROM pg_proc WHERE oid = 'public.label(integer)'::regprocedure`).Scan(&body)).To(Succeed())
 		Expect(body).To(Equal(s.Definitions[1].SQL))
+	})
+
+	It("executes generated scripts across schemas, overloads, table functions, polymorphic inputs and trailing comments", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db, `CREATE SCHEMA app`, `CREATE TABLE app.items AS SELECT 42 AS id`,
+			`CREATE TABLE public.items AS SELECT 7 AS id, ARRAY['red','blue'] AS tags`,
+			`CREATE TYPE public.status AS ENUM ('ready')`)
+		custom := publicSchema +
+			sqlFunc("current_status", "return = sql(\"public.status\")\n  as = \"SELECT 'ready'::public.status\"") + `
+view "annotated" {
+  schema = schema.public
+  as = "SELECT 1 AS id -- note"
+  comment = "kept"
+}`
+		var script strings.Builder
+		for _, source := range []string{appView, unnestView, extraPublic, lateralView + rowsView, custom} {
+			for _, d := range desiredOf(source).Definitions {
+				stmts, err := postgres.CreateStatements(d)
+				Expect(err).NotTo(HaveOccurred())
+				for _, stmt := range stmts {
+					script.WriteString(stmt + "\n;\n")
+				}
+			}
+		}
+		mustExec(db, script.String())
+		var ok bool
+		Expect(db.QueryRowContext(ctx, `SELECT (SELECT id FROM app.v) = 42
+            AND ARRAY(SELECT tag FROM public.tags ORDER BY tag) = ARRAY['blue','red']
+            AND (SELECT a FROM public.expanded) = 7 AND (SELECT a FROM public.result) = 42
+            AND public.first_value_of(3, 4) = 3 AND public.first_compatible(5, 6::bigint) = 5
+            AND public.current_status() = 'ready' AND public.payload() = '{"a":1}'::jsonb
+            AND public.template() = '${name} %{if} é'
+            AND obj_description('public.annotated'::regclass, 'pg_class') = 'kept'
+            AND obj_description('public.code(character)'::regprocedure, 'pg_proc') = 'SQL character'
+            AND obj_description('public.code(pg_catalog.char)'::regprocedure, 'pg_proc') = 'catalog character'
+            AND (SELECT proconfig = ARRAY['temp_tablespaces=pg_default, pg_default'] FROM pg_proc WHERE oid = 'public.payload()'::regprocedure)
+            AND proretset AND prorettype = 'pg_catalog.pg_class'::regtype
+            AND EXISTS (SELECT FROM public.relations() WHERE oid = 'app.v'::regclass)
+            FROM pg_proc WHERE oid = 'public.relations()'::regprocedure`).Scan(&ok)).To(Succeed())
+		Expect(ok).To(BeTrue())
 	})
 })

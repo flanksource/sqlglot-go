@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,7 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const declarations = `schema "public" {}
+const publicSchema = `schema "public" {}`
+
+func sqlFunc(name, body string) string {
+	return fmt.Sprintf("\nfunction %q {\n  schema = schema.public\n  lang = SQL\n  %s\n}", name, body)
+}
+
+const declarations = publicSchema + `
 function "label" {
   schema = schema.public
   lang = SQL
@@ -85,17 +92,67 @@ function "flags" {
   as = "SELECT enabled, cardinality(vals)"
 }`
 
+const (
+	appView = `schema "app" {}
+view "v" {
+  schema = schema.app
+  as = "SELECT id FROM app.items"
+}`
+	rowsView = `
+view "result" {
+  schema = schema.public
+  as = "SELECT r.* FROM public.rows_of_data(42) AS r"
+}`
+	unnestView = publicSchema + `
+table "items" {
+  schema = schema.public
+  column "tags" { type = sql("text[]") }
+}
+view "tags" {
+  schema = schema.public
+  as = "SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)"
+}`
+)
+
+var (
+	rowsFunction = publicSchema + sqlFunc("rows_of_data", "arg \"a\" { type = integer }\n  return_table {\n    column \"a\" { type = integer }\n  }\n  as = \"SELECT $1\"")
+	lateralView  = rowsFunction + `
+table "items" {
+  schema = schema.public
+  column "id" { type = integer }
+}
+view "expanded" {
+  schema = schema.public
+  as = "SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r"
+}`
+	extraPublic = publicSchema +
+		sqlFunc("code", "arg { type = char }\n  return = integer\n  comment = \"SQL character\"\n  as = \"SELECT 1\"") +
+		sqlFunc("code", "arg { type = sql(\"pg_catalog.char\") }\n  return = integer\n  comment = \"catalog character\"\n  as = \"SELECT 2\"") +
+		sqlFunc("first_value_of", "arg \"vals\" {\n    mode = VARIADIC\n    type = sql(\"anyarray\")\n  }\n  return = sql(\"anyelement\")\n  as = \"SELECT vals[1]\"") +
+		sqlFunc("first_compatible", "arg \"vals\" {\n    mode = VARIADIC\n    type = sql(\"anycompatiblearray\")\n  }\n  return = sql(\"anycompatible\")\n  as = \"SELECT vals[1]\"") +
+		sqlFunc("relations", "return_set = sql(\"pg_catalog.pg_class\")\n  as = \"SELECT * FROM pg_catalog.pg_class\"") +
+		sqlFunc("template", "return = text\n  as = \"SELECT '$${name} %%{if} \\u00e9'\"") +
+		sqlFunc("payload", "return = jsonb\n  config_params { temp_tablespaces = \"pg_default, pg_default\" }\n  as = <<SQL\nSELECT $j$ {\"a\":1} $j$::jsonb\nSQL")
+)
+
+func renderAll(t *testing.T, source string) []string {
+	t.Helper()
+	s, err := postgres.SchemaFromHCL(source)
+	require.NoError(t, err)
+	var out []string
+	for _, d := range s.Definitions {
+		stmts, err := postgres.CreateStatements(d)
+		require.NoError(t, err)
+		out = append(out, stmts...)
+	}
+	return out
+}
+
 func TestCreateStatements(t *testing.T) {
 	s, err := postgres.SchemaFromHCL(declarations)
 	require.NoError(t, err)
 	require.Len(t, s.Definitions, 5)
 	require.Equal(t, []migrate.Name{{Schema: "public", Name: "items"}, {Schema: "public", Name: "labels"}}, s.Definitions[1].Dependencies)
-	var got []string
-	for _, d := range s.Definitions {
-		stmts, err := postgres.CreateStatements(d)
-		require.NoError(t, err)
-		got = append(got, stmts...)
-	}
 	require.Equal(t, []string{
 		`CREATE FUNCTION "public"."label"(IN "value" varchar(3) DEFAULT 'a''b')
 RETURNS varchar(3)
@@ -128,79 +185,58 @@ AS $$SELECT generate_series(1, n)$$`,
 LANGUAGE SQL
 AS $$SELECT enabled, cardinality(vals)$$`,
 		`COMMENT ON FUNCTION "public"."flags"(boolean, integer[]) IS 'flags'`,
-	}, got)
-	current, err := postgres.SchemaFromHCL(`schema "public" {}`)
+	}, renderAll(t, declarations))
+
+	current, err := postgres.SchemaFromHCL(publicSchema)
 	require.NoError(t, err)
 	_, err = postgres.Dialect.Diff(current, s)
 	require.ErrorContains(t, err, "DDL generation only")
 }
 
-const charOverloads = `schema "public" {}
-function "code" {
-  schema = schema.public
-  lang = SQL
-  arg { type = char }
-  return = integer
-  as = "SELECT 1"
-  comment = "SQL character"
-}
-function "code" {
-  schema = schema.public
-  lang = SQL
-  arg { type = sql("pg_catalog.char") }
-  return = integer
-  as = "SELECT 2"
-  comment = "catalog character"
-}`
+func TestEdgeCaseStatements(t *testing.T) {
+	require.Equal(t, []string{
+		"CREATE FUNCTION \"public\".\"code\"(char)\nRETURNS integer\nLANGUAGE SQL\nAS $$SELECT 1$$",
+		`COMMENT ON FUNCTION "public"."code"(char) IS 'SQL character'`,
+		"CREATE FUNCTION \"public\".\"code\"(pg_catalog.char)\nRETURNS integer\nLANGUAGE SQL\nAS $$SELECT 2$$",
+		`COMMENT ON FUNCTION "public"."code"(pg_catalog.char) IS 'catalog character'`,
+		"CREATE FUNCTION \"public\".\"first_value_of\"(VARIADIC \"vals\" anyarray)\nRETURNS anyelement\nLANGUAGE SQL\nAS $$SELECT vals[1]$$",
+		"CREATE FUNCTION \"public\".\"first_compatible\"(VARIADIC \"vals\" anycompatiblearray)\nRETURNS anycompatible\nLANGUAGE SQL\nAS $$SELECT vals[1]$$",
+		"CREATE FUNCTION \"public\".\"relations\"()\nRETURNS SETOF pg_catalog.pg_class\nLANGUAGE SQL\nAS $$SELECT * FROM pg_catalog.pg_class$$",
+		"CREATE FUNCTION \"public\".\"template\"()\nRETURNS text\nLANGUAGE SQL\nAS $$SELECT '${name} %{if} é'$$",
+		"CREATE FUNCTION \"public\".\"payload\"()\nRETURNS jsonb\nLANGUAGE SQL\nSET temp_tablespaces TO 'fast1', 'fast2'\nAS $$SELECT $j$ {\"a\":1} $j$::jsonb\n$$",
+	}, renderAll(t, strings.Replace(extraPublic, "pg_default, pg_default", "fast1, fast2", 1)))
 
-const rowsFunction = `schema "public" {}
-function "rows_of_data" {
-  schema = schema.public
-  lang = SQL
-  arg "a" { type = integer }
-  return_table {
-    column "a" { type = integer }
-  }
-  as = "SELECT $1"
-}`
-
-const rowsView = `
-view "result" {
-  schema = schema.public
-  as = "SELECT r.* FROM public.rows_of_data(42) AS r"
-}`
-
-func TestQualifiedOverloadComments(t *testing.T) {
-	s, err := postgres.SchemaFromHCL(charOverloads)
-	require.NoError(t, err)
-	require.Len(t, s.Definitions, 2)
-	stmts, err := postgres.CreateStatements(s.Definitions[1])
-	require.NoError(t, err)
-	require.Equal(t, `COMMENT ON FUNCTION "public"."code"(pg_catalog.char) IS 'catalog character'`, stmts[1])
+	// Quoted identifier and body ending in '$' force a tagged dollar delimiter.
+	require.Equal(t, []string{"CREATE FUNCTION \"public\".\"say\"\"hi\"()\nRETURNS text\nLANGUAGE SQL\nAS $func0$SELECT $msg$hi$msg$$func0$"},
+		renderAll(t, publicSchema+sqlFunc(`say"hi`, "return = text\n  as = \"SELECT $msg$hi$msg$\"")))
 }
 
-func TestViewOfTableFunction(t *testing.T) {
+func TestOfflineViews(t *testing.T) {
 	for _, projection := range []string{"*", "r.*"} {
-		s, err := postgres.SchemaFromHCL(rowsFunction + strings.Replace(rowsView, "r.*", projection, 1))
-		require.NoError(t, err)
-		stmts, err := postgres.CreateStatements(s.Definitions[1])
-		require.NoError(t, err)
-		require.Equal(t, []string{`CREATE VIEW "public"."result" AS
-SELECT ` + projection + ` FROM public.rows_of_data(42) AS r`}, stmts)
+		stmts := renderAll(t, rowsFunction+strings.Replace(rowsView, "r.*", projection, 1))
+		require.Equal(t, "CREATE VIEW \"public\".\"result\" AS\nSELECT "+projection+" FROM public.rows_of_data(42) AS r", stmts[1])
 	}
-	_, err := postgres.SchemaFromHCL(rowsFunction + rowsView + `
-view "bad" {
-  schema = schema.public
-  as = "SELECT 1 AS x, 2 AS x"
-}`)
+	_, err := postgres.SchemaFromHCL(rowsFunction + rowsView + "\nview \"bad\" {\n  schema = schema.public\n  as = \"SELECT 1 AS x, 2 AS x\"\n}")
 	require.ErrorContains(t, err, "ambiguous output")
+
+	require.Equal(t, "CREATE VIEW \"public\".\"expanded\" AS\nSELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r", renderAll(t, lateralView)[1])
+	for _, extra := range []string{"", strings.TrimPrefix(rowsFunction, publicSchema)} {
+		require.Equal(t, "CREATE VIEW \"public\".\"tags\" AS\nSELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)", renderAll(t, unnestView+extra)[0])
+	}
+
+	for _, query := range []string{"SELECT id FROM items", "WITH items AS (SELECT id FROM items) SELECT id FROM items"} {
+		s, err := postgres.SchemaFromHCL(strings.Replace(appView, "SELECT id FROM app.items", query, 1))
+		require.NoError(t, err)
+		_, err = postgres.CreateStatements(s.Definitions[0])
+		require.ErrorContains(t, err, `"app"."items"`)
+	}
+	cte := "WITH items AS (SELECT id FROM app.items) SELECT id FROM items"
+	require.Equal(t, []string{"CREATE VIEW \"app\".\"v\" AS\n" + cte}, renderAll(t, strings.Replace(appView, "SELECT id FROM app.items", cte, 1)))
 }
 
-func TestFunctionOutputNames(t *testing.T) {
-	for _, source := range []string{rowsFunction, strings.Replace(rowsFunction, `return_table {
-    column "a" { type = integer }`, `arg "a" {
-    mode = OUT
-    type = integer`, 1)} {
+func TestFunctionOutputNamesAndSource(t *testing.T) {
+	outFn := strings.Replace(rowsFunction, "return_table {\n    column \"a\" { type = integer }\n  }", "arg \"a\" {\n    mode = OUT\n    type = integer\n  }", 1)
+	for _, source := range []string{rowsFunction, outFn} {
 		_, err := postgres.SchemaFromHCL(source)
 		require.NoError(t, err)
 		_, err = postgres.SchemaFromHCL(strings.Replace(source, "lang = SQL", "lang = PLpgSQL", 1))
@@ -208,173 +244,7 @@ func TestFunctionOutputNames(t *testing.T) {
 	}
 	_, err := postgres.SchemaFromHCL(strings.Replace(rowsFunction, `column "a"`, "column \"b\" { type = text }\n    column \"b\"", 1))
 	require.ErrorContains(t, err, "duplicate output")
-}
 
-func TestFunctionBodyEndingInDollar(t *testing.T) {
-	s, err := postgres.SchemaFromHCL(`schema "public" {}
-function "say\"hi" {
-  schema = schema.public
-  lang = SQL
-  return = text
-  as = "SELECT $msg$hi$msg$"
-}`)
-	require.NoError(t, err)
-	stmts, err := postgres.CreateStatements(s.Definitions[0])
-	require.NoError(t, err)
-	require.Equal(t, []string{`CREATE FUNCTION "public"."say""hi"()
-RETURNS text
-LANGUAGE SQL
-AS $func0$SELECT $msg$hi$msg$$func0$`}, stmts)
-}
-
-const lateralView = rowsFunction + `
-table "items" {
-  schema = schema.public
-  column "id" { type = integer }
-}
-view "expanded" {
-  schema = schema.public
-  as = "SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r"
-}`
-
-const polymorphic = `schema "public" {}
-function "first_value_of" {
-  schema = schema.public
-  lang = SQL
-  arg "vals" {
-    mode = VARIADIC
-    type = sql("anyarray")
-  }
-  return = sql("anyelement")
-  as = "SELECT vals[1]"
-}`
-
-const jsonBody = `schema "public" {}
-function "payload" {
-  schema = schema.public
-  lang = SQL
-  return = jsonb
-  config_params { temp_tablespaces = "pg_default, pg_default" }
-  as = <<SQL
-SELECT $j$ {"a":1} $j$::jsonb
-SQL
-}`
-
-func TestLateralView(t *testing.T) {
-	s, err := postgres.SchemaFromHCL(lateralView)
-	require.NoError(t, err)
-	stmts, err := postgres.CreateStatements(s.Definitions[1])
-	require.NoError(t, err)
-	require.Equal(t, []string{`CREATE VIEW "public"."expanded" AS
-SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r`}, stmts)
-}
-
-var compatible = strings.NewReplacer("first_value_of", "first_compatible", "anyarray", "anycompatiblearray", "anyelement", "anycompatible").Replace(polymorphic)
-
-func TestPolymorphicVariadic(t *testing.T) {
-	for _, tc := range []struct{ source, name, arg, result string }{
-		{polymorphic, "first_value_of", "anyarray", "anyelement"},
-		{compatible, "first_compatible", "anycompatiblearray", "anycompatible"},
-	} {
-		s, err := postgres.SchemaFromHCL(tc.source)
-		require.NoError(t, err)
-		stmts, err := postgres.CreateStatements(s.Definitions[0])
-		require.NoError(t, err)
-		require.Equal(t, []string{`CREATE FUNCTION "public"."` + tc.name + `"(VARIADIC "vals" ` + tc.arg + ")\nRETURNS " + tc.result + "\nLANGUAGE SQL\nAS $$SELECT vals[1]$$"}, stmts)
-	}
-}
-
-func TestFunctionSettingsAndBody(t *testing.T) {
-	s, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, "pg_default, pg_default", "fast1, fast2", 1))
-	require.NoError(t, err)
-	stmts, err := postgres.CreateStatements(s.Definitions[0])
-	require.NoError(t, err)
-	require.Equal(t, []string{`CREATE FUNCTION "public"."payload"()
-RETURNS jsonb
-LANGUAGE SQL
-SET temp_tablespaces TO 'fast1', 'fast2'
-AS $$SELECT $j$ {"a":1} $j$::jsonb
-$$`}, stmts)
-}
-
-const unnestView = `schema "public" {}
-table "items" {
-  schema = schema.public
-  column "tags" { type = sql("text[]") }
-}
-view "tags" {
-  schema = schema.public
-  as = "SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)"
-}`
-
-func TestUnnestView(t *testing.T) {
-	for _, extra := range []string{"", strings.TrimPrefix(rowsFunction, `schema "public" {}`)} {
-		s, err := postgres.SchemaFromHCL(unnestView + extra)
-		require.NoError(t, err)
-		stmts, err := postgres.CreateStatements(s.Definitions[0])
-		require.NoError(t, err)
-		require.Equal(t, []string{`CREATE VIEW "public"."tags" AS
-SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)`}, stmts)
-	}
-}
-
-const appView = `schema "app" {}
-view "v" {
-  schema = schema.app
-  as = "SELECT id FROM app.items"
-}`
-
-func TestOfflineViewRequiresQualifiedRelations(t *testing.T) {
-	for _, query := range []string{"SELECT id FROM items", "WITH items AS (SELECT id FROM items) SELECT id FROM items"} {
-		s, err := postgres.SchemaFromHCL(strings.Replace(appView, "SELECT id FROM app.items", query, 1))
-		require.NoError(t, err)
-		_, err = postgres.CreateStatements(s.Definitions[0])
-		require.ErrorContains(t, err, `"app"."items"`)
-	}
-	query := "WITH items AS (SELECT id FROM app.items) SELECT id FROM items"
-	s, err := postgres.SchemaFromHCL(strings.Replace(appView, "SELECT id FROM app.items", query, 1))
-	require.NoError(t, err)
-	stmts, err := postgres.CreateStatements(s.Definitions[0])
-	require.NoError(t, err)
-	require.Equal(t, []string{"CREATE VIEW \"app\".\"v\" AS\n" + query}, stmts)
-}
-
-const catalogFunction = `schema "public" {}
-function "relations" {
-  schema = schema.public
-  lang = SQL
-  return_set = sql("pg_catalog.pg_class")
-  as = "SELECT * FROM pg_catalog.pg_class"
-}`
-
-const escapedFunction = `schema "public" {}
-function "template" {
-  schema = schema.public
-  lang = SQL
-  return = text
-  as = "SELECT '$${name} %%{if} \u00e9'"
-}`
-
-func TestCatalogRowAndTemplateSQL(t *testing.T) {
-	for _, tc := range []struct{ source, want string }{
-		{catalogFunction, `CREATE FUNCTION "public"."relations"()
-RETURNS SETOF pg_catalog.pg_class
-LANGUAGE SQL
-AS $$SELECT * FROM pg_catalog.pg_class$$`},
-		{escapedFunction, `CREATE FUNCTION "public"."template"()
-RETURNS text
-LANGUAGE SQL
-AS $$SELECT '${name} %{if} é'$$`},
-	} {
-		s, err := postgres.SchemaFromHCL(tc.source)
-		require.NoError(t, err)
-		stmts, err := postgres.CreateStatements(s.Definitions[0])
-		require.NoError(t, err)
-		require.Equal(t, []string{tc.want}, stmts)
-	}
-}
-
-func TestSQLUnicodeSource(t *testing.T) {
 	for _, literal := range []string{"e\u0301", `e\u0301`, `e\U00000301`} {
 		for _, source := range []string{
 			strings.Replace(rowsFunction, "SELECT $1", "SELECT '"+literal+"'", 1),
@@ -386,30 +256,18 @@ func TestSQLUnicodeSource(t *testing.T) {
 			require.ErrorContains(t, err, "NFC", source)
 		}
 	}
-}
 
-func TestFunctionBodySource(t *testing.T) {
-	s, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, `$j$ {"a":1} $j$::jsonb`, `'e\u0301 $${name} %%{'`, 1))
+	s, err := postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$::jsonb`, `'e\u0301 $${name} %%{'`, 1))
 	require.NoError(t, err)
-	require.Equal(t, "SELECT 'e\\u0301 ${name} %{'\n", s.Definitions[0].SQL)
-
-	for _, tc := range []struct{ body, want string }{
-		{`$${"a":1}$$`, "$${"}, {"'e\u0301'", "NFC"},
-	} {
-		_, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, `$j$ {"a":1} $j$`, tc.body, 1))
+	require.Equal(t, "SELECT 'e\\u0301 ${name} %{'\n", s.Definitions[len(s.Definitions)-1].SQL)
+	for _, tc := range []struct{ body, want string }{{`$${"a":1}$$`, "$${"}, {"'e\u0301'", "NFC"}} {
+		_, err := postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$`, tc.body, 1))
 		require.ErrorContains(t, err, tc.want)
 	}
 }
 
 func TestInvalidFunction(t *testing.T) {
-	const block = `
-function "f" {
-  schema = schema.public
-  lang = SQL
-  as = "SELECT 1"
-  arg "n" { type = integer }
-  return = integer
-}`
+	block := sqlFunc("f", "as = \"SELECT 1\"\n  arg \"n\" { type = integer }\n  return = integer")
 	for _, tc := range []struct{ from, to, want string }{
 		{"schema.public", "schema.missing", "undeclared schema"},
 		{"lang = SQL", "lang = C", "lang must"},
@@ -447,7 +305,7 @@ function "f" {
 		{"type = integer }", "type = integer }\narg \"n\" { type = text }", "duplicate argument"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			_, err := postgres.SchemaFromHCL(`schema "public" {}` + strings.Replace(block, tc.from, tc.to, 1))
+			_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, tc.from, tc.to, 1))
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
@@ -455,7 +313,7 @@ function "f" {
 		{"integer", "int4"}, {"integer", `sql("pg_catalog.int4")`}, {"varchar(3)", "varchar(10)"},
 		{`sql("int[]")`, `sql("integer[][]")`}, {"numeric", `sql("dec")`}, {"char", `sql("nchar")`},
 	} {
-		_, err := postgres.SchemaFromHCL(`schema "public" {}` + strings.Replace(block, "integer", pair[0], 1) + strings.Replace(block, "integer", pair[1], 1))
+		_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, "integer", pair[0], 1) + strings.Replace(block, "integer", pair[1], 1))
 		require.ErrorContains(t, err, "duplicate function")
 	}
 }

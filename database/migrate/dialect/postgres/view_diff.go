@@ -135,11 +135,11 @@ func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engin
 }
 
 func viewSQL(d migrate.Definition, verb string) string {
-	return verb + qualifiedName(d.Name) + viewHeader(d.View) + bodyMarker + strings.TrimSuffix(d.SQL, ";")
+	return verb + atlasdriver.NameString(d.Name) + viewHeader(d.View) + bodyMarker + strings.TrimSuffix(d.SQL, ";")
 }
 
 func viewComment(d migrate.Definition) string {
-	return "COMMENT ON VIEW " + qualifiedName(d.Name) + " IS '" + strings.ReplaceAll(d.View.Comment, "'", "''") + "'"
+	return "COMMENT ON VIEW " + atlasdriver.NameString(d.Name) + " IS '" + strings.ReplaceAll(d.View.Comment, "'", "''") + "'"
 }
 
 func viewHeader(v *migrate.View) string {

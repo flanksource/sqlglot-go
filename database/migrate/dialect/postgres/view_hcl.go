@@ -37,9 +37,11 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 	}
 	s = atlasdriver.WithPartial(s, partial)
 	s.Definitions = append(s.Definitions, declarations.Definitions...)
-	views, err := offlineViews(declarations.Definitions)
-	if err != nil {
-		return migrate.Schema{}, err
+	var views []migrate.Definition
+	for _, def := range declarations.Definitions {
+		if def.View != nil && !hasTableFunctionStar(def.SQL) {
+			views = append(views, def)
+		}
 	}
 	if len(views) != 0 {
 		// Keep early validation for self-contained schemas. A star over an
@@ -67,30 +69,20 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 
 // A star over a table function needs PostgreSQL's overload resolution. Omit
 // that view only from early output validation, never from the rendered schema.
-func offlineViews(defs []migrate.Definition) ([]migrate.Definition, error) {
-	var views []migrate.Definition
-nextView:
-	for _, d := range defs {
-		if d.View == nil {
-			continue
-		}
-		if strings.Contains(d.SQL, "*") {
-			query, err := sqlglot.ParseOne(d.SQL, "postgres")
-			if err != nil {
-				return nil, err
-			}
-			for _, source := range query.FindAll("Table", "Lateral", "Unnest") {
-				if source.Class == "Unnest" {
-					continue nextView
-				}
-				if target := source.This(); target != nil && target.Class != "Identifier" && target.Class != "Subquery" {
-					continue nextView
-				}
-			}
-		}
-		views = append(views, d)
+func hasTableFunctionStar(querySQL string) bool {
+	if !strings.Contains(querySQL, "*") {
+		return false
 	}
-	return views, nil
+	query, err := sqlglot.ParseOne(querySQL, "postgres")
+	if err != nil || len(query.FindAll("Star")) == 0 {
+		return false
+	}
+	for _, src := range query.FindAll("Table", "Lateral", "Unnest") {
+		if src.Class == "Unnest" || (src.This() != nil && src.This().Class != "Identifier" && src.This().Class != "Subquery") {
+			return true
+		}
+	}
+	return false
 }
 
 // EvalHCL consumes a bundle's parser. Keep views and functions out of Atlas's table
@@ -114,27 +106,23 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 	}
 	seen := map[string]bool{}
 	for _, b := range blocks {
-		var d migrate.Definition
-		var err error
 		source := p.Files()[b.TypeRange.Filename].Bytes
 		if attr := b.Body.Attributes["as"]; attr != nil {
-			err = validateSQLSource(attr.Expr, source)
-		}
-		if err != nil {
-			return nil, declarations, fmt.Errorf("%s: as: %w", b.DefRange(), err)
-		}
-		if b.Type == "function" {
-			d, err = decodeFunction(b, source)
-			if _, ok := realm.Schema(d.Name.Schema); err == nil && !ok {
-				err = fmt.Errorf("undeclared schema %q", d.Name.Schema)
+			if err := validateSQLSource(attr.Expr, source); err != nil {
+				return nil, declarations, fmt.Errorf("%s: as: %w", b.DefRange(), err)
 			}
+		}
+		var d migrate.Definition
+		var err error
+		if b.Type == "function" {
+			d, err = decodeFunction(b, realm, source)
 		} else {
 			d, err = decodeView(b, realm)
 		}
 		if err != nil {
 			return nil, declarations, fmt.Errorf("%s: %s %q: %w", b.DefRange(), b.Type, strings.Join(b.Labels, "."), err)
 		}
-		key := qualifiedName(d.Name)
+		key := atlasdriver.NameString(d.Name)
 		if d.Function != nil {
 			key = functionSignature(d, identityType)
 		}
