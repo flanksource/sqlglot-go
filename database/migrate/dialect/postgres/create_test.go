@@ -31,7 +31,7 @@ function "label" {
   security = INVOKER
   parallel = SAFE
   comment = "owner's label"
-  as = " SELECT $1; "
+  body = " SELECT $1; "
 }
 function "label" {
   schema = schema.public
@@ -48,7 +48,7 @@ function "label" {
   }
   security = DEFINER
   strict = false
-  as = <<SQL
+  body = <<SQL
 BEGIN
   RETURN QUERY SELECT $1, $$a$func0$b$$;
 END;
@@ -59,7 +59,7 @@ view "labels" {
   column "title" { type = text }
   security { barrier = true }
   comment = "owner's view"
-  as = "SELECT 'hello'::text AS title;"
+  body = "SELECT 'hello'::text AS title;"
 }
 function "numbers" {
   schema = schema.public
@@ -69,7 +69,7 @@ function "numbers" {
     default = 2
   }
   return_set = integer
-  as = "SELECT generate_series(1, n)"
+  body = "SELECT generate_series(1, n)"
 }
 function "flags" {
   schema = schema.public
@@ -89,19 +89,19 @@ function "flags" {
     type = integer
   }
   comment = "flags"
-  as = "SELECT enabled, cardinality(vals)"
+  body = "SELECT enabled, cardinality(vals)"
 }`
 
 const (
 	appView = `schema "app" {}
 view "v" {
   schema = schema.app
-  as = "SELECT id FROM app.items"
+  body = "SELECT id FROM app.items"
 }`
 	rowsView = `
 view "result" {
   schema = schema.public
-  as = "SELECT r.* FROM public.rows_of_data(42) AS r"
+  body = "SELECT r.* FROM public.rows_of_data(42) AS r"
 }`
 	unnestView = publicSchema + `
 table "items" {
@@ -110,12 +110,12 @@ table "items" {
 }
 view "tags" {
   schema = schema.public
-  as = "SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)"
+  body = "SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)"
 }`
 )
 
 var (
-	rowsFunction = publicSchema + sqlFunc("rows_of_data", "arg \"a\" { type = integer }\n  return_table {\n    column \"a\" { type = integer }\n  }\n  as = \"SELECT $1\"")
+	rowsFunction = publicSchema + sqlFunc("rows_of_data", "arg \"a\" { type = integer }\n  return_table {\n    column \"a\" { type = integer }\n  }\n  body = \"SELECT $1\"")
 	lateralView  = rowsFunction + `
 table "items" {
   schema = schema.public
@@ -123,16 +123,16 @@ table "items" {
 }
 view "expanded" {
   schema = schema.public
-  as = "SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r"
+  body = "SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r"
 }`
 	extraPublic = publicSchema +
-		sqlFunc("code", "arg { type = char }\n  return = integer\n  comment = \"SQL character\"\n  as = \"SELECT 1\"") +
-		sqlFunc("code", "arg { type = sql(\"pg_catalog.char\") }\n  return = integer\n  comment = \"catalog character\"\n  as = \"SELECT 2\"") +
-		sqlFunc("first_value_of", "arg \"vals\" {\n    mode = VARIADIC\n    type = sql(\"anyarray\")\n  }\n  return = sql(\"anyelement\")\n  as = \"SELECT vals[1]\"") +
-		sqlFunc("first_compatible", "arg \"vals\" {\n    mode = VARIADIC\n    type = sql(\"anycompatiblearray\")\n  }\n  return = sql(\"anycompatible\")\n  as = \"SELECT vals[1]\"") +
-		sqlFunc("relations", "return_set = sql(\"pg_catalog.pg_class\")\n  as = \"SELECT * FROM pg_catalog.pg_class\"") +
-		sqlFunc("template", "return = text\n  as = \"SELECT '$${name} %%{if} \\u00e9'\"") +
-		sqlFunc("payload", "return = jsonb\n  config_params { temp_tablespaces = \"pg_default, pg_default\" }\n  as = <<SQL\nSELECT $j$ {\"a\":1} $j$::jsonb\nSQL")
+		sqlFunc("code", "arg { type = char }\n  return = integer\n  comment = \"SQL character\"\n  body = \"SELECT 1\"") +
+		sqlFunc("code", "arg { type = sql(\"pg_catalog.char\") }\n  return = integer\n  comment = \"catalog character\"\n  body = \"SELECT 2\"") +
+		sqlFunc("first_value_of", "arg \"vals\" {\n    mode = VARIADIC\n    type = sql(\"anyarray\")\n  }\n  return = sql(\"anyelement\")\n  body = \"SELECT vals[1]\"") +
+		sqlFunc("first_compatible", "arg \"vals\" {\n    mode = VARIADIC\n    type = sql(\"anycompatiblearray\")\n  }\n  return = sql(\"anycompatible\")\n  body = \"SELECT vals[1]\"") +
+		sqlFunc("relations", "return_set = sql(\"pg_catalog.pg_class\")\n  body = \"SELECT * FROM pg_catalog.pg_class\"") +
+		sqlFunc("template", "return = text\n  body = \"SELECT '$${name} %%{if} \\u00e9'\"") +
+		sqlFunc("payload", "return = jsonb\n  config_params { temp_tablespaces = \"pg_default, pg_default\" }\n  body = <<SQL\nSELECT $j$ {\"a\":1} $j$::jsonb\nSQL")
 )
 
 func renderAll(t *testing.T, source string) []string {
@@ -162,7 +162,7 @@ STRICT
 SECURITY INVOKER
 PARALLEL SAFE
 AS $$ SELECT $1; $$`,
-		`COMMENT ON FUNCTION "public"."label"(varchar) IS 'owner''s label'`,
+		`COMMENT ON FUNCTION "public"."label"(varchar(3)) IS 'owner''s label'`,
 		`CREATE FUNCTION "public"."label"(integer)
 RETURNS TABLE ("id" integer, "title" text)
 LANGUAGE PLpgSQL
@@ -190,7 +190,7 @@ AS $$SELECT enabled, cardinality(vals)$$`,
 	current, err := postgres.SchemaFromHCL(publicSchema)
 	require.NoError(t, err)
 	_, err = postgres.Dialect.Diff(current, s)
-	require.ErrorContains(t, err, "DDL generation only")
+	require.ErrorContains(t, err, `"public"."label"(varchar(3)) supports DDL generation only`)
 }
 
 func TestEdgeCaseStatements(t *testing.T) {
@@ -208,7 +208,7 @@ func TestEdgeCaseStatements(t *testing.T) {
 
 	// Quoted identifier and body ending in '$' force a tagged dollar delimiter.
 	require.Equal(t, []string{"CREATE FUNCTION \"public\".\"say\"\"hi\"()\nRETURNS text\nLANGUAGE SQL\nAS $func0$SELECT $msg$hi$msg$$func0$"},
-		renderAll(t, publicSchema+sqlFunc(`say"hi`, "return = text\n  as = \"SELECT $msg$hi$msg$\"")))
+		renderAll(t, publicSchema+sqlFunc(`say"hi`, "return = text\n  body = \"SELECT $msg$hi$msg$\"")))
 }
 
 func TestOfflineViews(t *testing.T) {
@@ -216,7 +216,7 @@ func TestOfflineViews(t *testing.T) {
 		stmts := renderAll(t, rowsFunction+strings.Replace(rowsView, "r.*", projection, 1))
 		require.Equal(t, "CREATE VIEW \"public\".\"result\" AS\nSELECT "+projection+" FROM public.rows_of_data(42) AS r", stmts[1])
 	}
-	_, err := postgres.SchemaFromHCL(rowsFunction + rowsView + "\nview \"bad\" {\n  schema = schema.public\n  as = \"SELECT 1 AS x, 2 AS x\"\n}")
+	_, err := postgres.SchemaFromHCL(rowsFunction + rowsView + "\nview \"bad\" {\n  schema = schema.public\n  body = \"SELECT 1 AS x, 2 AS x\"\n}")
 	require.ErrorContains(t, err, "ambiguous output")
 	_, err = postgres.SchemaFromHCL(strings.Replace(unnestView, "u.*", "1 * 2 AS x, 3 AS x", 1))
 	require.ErrorContains(t, err, "ambiguous output")
@@ -250,7 +250,7 @@ function "echo" {
     column "state" { type = enum.status }
     column "code" { type = sql("app.\"OrderCode\"") }
   }
-  as = "SELECT $1, $2"
+  body = "SELECT $1, $2"
 }`
 
 func TestFunctionTypes(t *testing.T) {
@@ -267,7 +267,7 @@ RETURNS public.vector(3)
 LANGUAGE SQL
 AS $$SELECT $1$$`}, renderAll(t, publicSchema+sqlFunc("embedding", `arg { type = vector }
   return = sql("public.vector(3)")
-  as = "SELECT $1"`)))
+  body = "SELECT $1"`)))
 }
 
 func TestFunctionSource(t *testing.T) {
@@ -297,8 +297,15 @@ func TestFunctionSource(t *testing.T) {
 	}
 }
 
+func TestPostgresBodyRejectsAs(t *testing.T) {
+	for _, source := range []string{appView, rowsFunction} {
+		_, err := postgres.SchemaFromHCL(strings.Replace(source, "body =", "as =", 1))
+		require.ErrorContains(t, err, `use "body" instead of "as"`)
+	}
+}
+
 func TestInvalidFunction(t *testing.T) {
-	block := sqlFunc("f", "as = \"SELECT 1\"\n  arg \"n\" { type = integer }\n  return = integer")
+	block := sqlFunc("f", "body = \"SELECT 1\"\n  arg \"n\" { type = integer }\n  return = integer")
 	for _, tc := range []struct{ from, to, want string }{
 		{"schema.public", "schema.missing", "undeclared schema"},
 		{"lang = SQL", "lang = C", "lang must"},
@@ -310,7 +317,8 @@ func TestInvalidFunction(t *testing.T) {
 		{"return = integer", "return = text\n parallel = ALWAYS", "parallel must"},
 		{"return = integer", "return = text\n strict = null", "strict must"},
 		{"return = integer", "return = text\n depends_on = [function.other]", "depends_on"},
-		{"return = integer", `return = sql("text; SELECT 1")`, "PostgreSQL type"},
+		{"return = integer", "return = 42", "expected a PostgreSQL type"},
+		{"type = integer", "type = []", "expected a PostgreSQL type"},
 		{"return = integer", "return = text\n config_params { temp_tablespaces = \"fast1,,fast2\" }", "temp_tablespaces"},
 		{"return = integer", "return = text\n config_params { search_path = \"public,,a\" }", "search_path"},
 		{"type = integer }", "\ntype = integer\n default = []\n}", "default"},
@@ -321,13 +329,5 @@ func TestInvalidFunction(t *testing.T) {
 			_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, tc.from, tc.to, 1))
 			require.ErrorContains(t, err, tc.want)
 		})
-	}
-	for _, pair := range [][2]string{
-		{"integer", "int4"}, {"integer", `sql("pg_catalog.int4")`}, {"varchar(3)", "varchar(10)"},
-		{"pg_class", `sql("pg_catalog.pg_class")`}, {"interval(3)", `sql("pg_catalog.interval")`},
-		{`sql("int[]")`, `sql("integer[][]")`}, {"numeric", `sql("dec")`}, {"char", `sql("nchar")`},
-	} {
-		_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, "integer", pair[0], 1) + strings.Replace(block, "integer", pair[1], 1))
-		require.ErrorContains(t, err, "duplicate function")
 	}
 }

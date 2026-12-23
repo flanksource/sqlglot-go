@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate"
@@ -34,7 +35,7 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 	// try to bind calls to functions that the planner cannot install.
 	for _, def := range req.Desired.Definitions {
 		if def.Function != nil {
-			return Artifact{}, fmt.Errorf("engine: %s function %q.%q supports DDL generation only; plan, preview and apply are not supported", req.Dialect, def.Name.Schema, def.Name.Name)
+			return Artifact{}, fmt.Errorf("engine: %s function %q.%q(%s) supports DDL generation only; plan, preview and apply are not supported", req.Dialect, def.Name.Schema, def.Name.Name, strings.Join(def.Function.InputTypes(), ", "))
 		}
 	}
 	if req.TableOnly {

@@ -74,7 +74,7 @@ func realViews(t *testing.T, db *sql.DB) {
 		if strings.Contains(header, "security_barrier = true") {
 			hcl.WriteString("  security { barrier = true }\n")
 		}
-		fmt.Fprintf(&hcl, "  as = <<SQL\n%s\nSQL\n}\n", query)
+		fmt.Fprintf(&hcl, "  body = <<SQL\n%s\nSQL\n}\n", query)
 	}
 	desired, err := postgres.SchemaFromHCL(hcl.String())
 	require.NoError(t, err)

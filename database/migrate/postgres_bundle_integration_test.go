@@ -66,7 +66,7 @@ var _ = Describe("PostgreSQL bundle planned through the engine", Label("integrat
 		bundle := hclBundle(`schema "public" {}
 view "item_ids" {
   schema = schema.public
-  as = "SELECT * FROM external_items"
+  body = "SELECT * FROM external_items"
 }`, nil)
 		Expect(pending(ctx, bundle)).To(HaveLen(1))
 		Expect(apply(ctx, bundle)).To(Succeed())

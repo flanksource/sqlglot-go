@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"ariga.io/atlas/sql/schema"
@@ -20,31 +19,17 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-const typeIdent = `(?:[\pL_][\pL\pN_$]*|"(?:[^"]|"")+")`
-
 var (
 	// A dollar-quoted JSON object looks like an HCL template escape ($${).
 	// Ordinary $${name} and %%{ escapes are intentional and valid.
 	dollarJSON = regexp.MustCompile(`\$\$\{(?:[^$]|\$[^$])*\}\s*\$\$`)
 	paramName  = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
-	// Match a single type, capturing its name and suffix without modifiers.
-	typeSyntax = regexp.MustCompile(`(?i)^((?:` + typeIdent + `\s*\.\s*)?` + typeIdent + `(?:\s+(?:precision|varying))?)` +
-		`(?:\s*\((?:[\pL\pN_,+\s]|-\d)+\))?` +
-		`((?:\s+with(?:out)?\s+time\s+zone)?(?:\s*\[\])*)$`)
-	sqlTypeAliases = map[string]string{
-		"int": "int4", "integer": "int4", "smallint": "int2", "bigint": "int8",
-		"real": "float4", "double precision": "float8", "float": "float8",
-		"boolean": "bool", "decimal": "numeric", "dec": "numeric",
-		"character varying": "varchar", "character": "bpchar", "char": "bpchar", "nchar": "bpchar",
-		"bit varying": "varbit", "timestamp with time zone": "timestamptz", "time with time zone": "timetz",
-		"timestamp without time zone": "timestamp", "time without time zone": "time",
-	}
 )
 
 type functionBlock struct {
 	Schema     hcl.Expression `hcl:"schema"`
 	Lang       hcl.Expression `hcl:"lang"`
-	As         hcl.Expression `hcl:"as"`
+	Body       hcl.Expression `hcl:"body"`
 	Comment    *hcl.Attribute `hcl:"comment"`
 	Strict     *hcl.Attribute `hcl:"strict"`
 	Volatility *hcl.Attribute `hcl:"volatility"`
@@ -128,12 +113,12 @@ func decodeFunction(b *hclsyntax.Block, realm *schema.Realm, source []byte) (mig
 	if !ok {
 		return d, fmt.Errorf("undeclared schema %q", ns)
 	}
-	if dollarJSON.Match(block.As.Range().SliceBytes(source)) {
-		return d, fmt.Errorf("HCL rewrites $${ in as; separate the dollar quote from the opening brace, e.g. $j$ { ... } $j$")
+	if dollarJSON.Match(block.Body.Range().SliceBytes(source)) {
+		return d, fmt.Errorf("HCL rewrites $${ in body; separate the dollar quote from the opening brace, e.g. $j$ { ... } $j$")
 	}
-	body, err := stringValue(block.As)
+	body, err := stringValue(block.Body)
 	if err != nil || strings.TrimSpace(body) == "" {
-		return d, fmt.Errorf("as must contain a non-empty function body string without NUL bytes")
+		return d, fmt.Errorf("function body must be a non-empty string without NUL bytes")
 	}
 	f := &migrate.Function{Language: hcl.ExprAsKeyword(block.Lang)}
 	if f.Language != "SQL" && f.Language != "PLpgSQL" {
@@ -325,62 +310,21 @@ func functionType(expr hcl.Expression, s *schema.Schema, source []byte) (string,
 		}
 		return "", fmt.Errorf("undeclared enum %q in schema %q", name, s.Name)
 	}
-	typ := hcl.ExprAsKeyword(expr)
-	if typ == "double_precision" {
-		typ = "double precision"
-	} else if call, ok := expr.(*hclsyntax.FunctionCallExpr); ok {
-		if call.Name == "sql" {
-			if err := validateSQLSource(expr, source); err != nil {
-				return "", err
-			}
-			v, err := rawSQL(call)
-			if err != nil {
-				return "", err
-			}
-			typ = v
-		} else {
-			if call.ExpandFinal {
-				return "", fmt.Errorf("unsupported type argument expansion")
-			}
-			params := make([]string, len(call.Args))
-			for i, arg := range call.Args {
-				var n int
-				if diag := gohcl.DecodeExpression(arg, nil, &n); diag.HasErrors() {
-					return "", fmt.Errorf("type parameters must be integers")
-				}
-				params[i] = strconv.Itoa(n)
-			}
-			typ = call.Name + "(" + strings.Join(params, ",") + ")"
+	if typ := hcl.ExprAsKeyword(expr); typ != "" {
+		if typ == "double_precision" {
+			return "double precision", nil
 		}
+		return typ, nil
 	}
-	if !typeSyntax.MatchString(strings.TrimSpace(typ)) {
-		return "", fmt.Errorf("expected a PostgreSQL type or sql(\"type\"), got %q", typ)
+	call, ok := expr.(*hclsyntax.FunctionCallExpr)
+	if !ok {
+		return "", fmt.Errorf("expected a PostgreSQL type, enum reference or sql(\"type\")")
 	}
-	return typ, nil
-}
-
-func signatureType(typ string) string {
-	return typeSyntax.ReplaceAllString(strings.TrimSpace(typ), "$1$2")
-}
-
-func identityType(typ string) string {
-	base := signatureType(typ)
-	array := strings.HasSuffix(base, "[]")
-	for strings.HasSuffix(base, "[]") {
-		base = strings.TrimSpace(strings.TrimSuffix(base, "[]"))
+	if err := validateSQLSource(expr, source); err != nil {
+		return "", err
 	}
-	if !strings.Contains(base, `"`) {
-		base = strings.ToLower(base)
+	if call.Name == "sql" {
+		return rawSQL(call)
 	}
-	// SQL aliases apply only to unqualified names. In particular, char means
-	// bpchar, but pg_catalog.char is the single-byte internal type.
-	if catalog, ok := strings.CutPrefix(base, "pg_catalog."); ok {
-		base = catalog
-	} else if alias, ok := sqlTypeAliases[base]; ok {
-		base = alias
-	}
-	if array {
-		return base + "[]"
-	}
-	return base
+	return string(call.Range().SliceBytes(source)), nil
 }

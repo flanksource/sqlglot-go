@@ -61,11 +61,11 @@ function "answer" {
   schema = schema.public
   lang = SQL
   return = integer
-  as = "SELECT 42"
+  body = "SELECT 42"
 }
 view "answers" {
   schema = schema.public
-  as = "SELECT public.answer() AS value"
+  body = "SELECT public.answer() AS value"
 }`
 		s, err := dialect.DesiredFromHCL("postgres", hcl)
 		Expect(err).NotTo(HaveOccurred())

@@ -71,12 +71,12 @@ Common column types include `uuid`, `boolean`, `bytea`, `text`, `varchar(n)`, `i
 ```hcl
 view "item_labels" {
   schema = schema.public
-  as     = "SELECT id, label FROM public.items"
+  body   = "SELECT id, label FROM public.items"
   security { invoker = true }
 }
 ```
 
-Use one read-only `SELECT` in `as`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
+Use one read-only `SELECT` in `body`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
 
 For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified.
 
@@ -112,15 +112,14 @@ function "find_items" {
     search_path = "pg_catalog, pg_temp"
     work_mem    = "8MB"
   }
-  depends_on = [table.items]
   comment    = "Items matching a label prefix"
-  as = <<-SQL
+  body = <<-SQL
     SELECT i.id, i.label FROM public.items AS i WHERE i.label LIKE prefix || $$%$$;
   SQL
 }
 ```
 
-Use `lang = SQL` or `lang = PLpgSQL`. Write the body in `as` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
+Use `lang = SQL` or `lang = PLpgSQL`. Write the SQL in `body` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
 
 Use NFC Unicode in function bodies, view queries and argument defaults, including quoted Unicode escapes. Write `$${name}` for literal `${name}` and `%%{` for literal `%{`. HCL also treats the start of `$${...}$$` as an escape. To avoid that ambiguity in a function body, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
 

@@ -52,7 +52,7 @@ schema "public" {}
 view "open_issues" {
   schema = schema.public
   column "id" { type = uuid }
-  as = <<-SQL
+  body = <<-SQL
     SELECT id FROM public.todo_issues WHERE closed_at IS NULL
   SQL
   check_option = LOCAL
@@ -76,6 +76,7 @@ if err != nil {
     return err
 }
 for _, d := range s.Definitions {
+    // Definitions also holds enums. CreateStatements handles only views and functions.
     if d.View == nil && d.Function == nil {
         continue
     }

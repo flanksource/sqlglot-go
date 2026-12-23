@@ -28,14 +28,14 @@ var _ = Describe("offline PostgreSQL DDL", func() {
 	It("refuses functions before live planning can bind a view or discard definitions", func(ctx SpecContext) {
 		db := openDB(ctx)
 		desired := desiredOf(publicSchema + sqlFunc("answer", `return = integer
-  as = "SELECT 42"`) + `
+  body = "SELECT 42"`) + `
 table "items" {
   schema = schema.public
   column "id" { type = integer }
 }
 view "answers" {
   schema = schema.public
-  as = "SELECT public.answer() AS value"
+  body = "SELECT public.answer() AS value"
 }`)
 		for _, req := range []engine.PlanLiveRequest{
 			{Dialect: postgres.Name, Desired: desired, Scope: scope(engine.ScopeDeclared)},
@@ -44,6 +44,17 @@ view "answers" {
 			_, err := engine.PlanLive(ctx, db, req)
 			Expect(err).To(MatchError(ContainSubstring("DDL generation only")))
 		}
+	})
+
+	It("comments on a function using the declared varchar(3) argument", func(ctx SpecContext) {
+		db := openDB(ctx)
+		stmts, err := postgres.CreateStatements(desiredOf(declarations).Definitions[0])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stmts[1]).To(ContainSubstring(`"label"(varchar(3))`))
+		mustExec(db, stmts...)
+		var comment string
+		Expect(db.QueryRowContext(ctx, `SELECT obj_description('public.label(varchar)'::regprocedure, 'pg_proc')`).Scan(&comment)).To(Succeed())
+		Expect(comment).To(Equal("owner's label"))
 	})
 
 	It("installs overloads, settings, bodies, comments and view columns", func(ctx SpecContext) {
@@ -57,7 +68,7 @@ view "answers" {
 		for _, query := range []string{
 			`SELECT prorettype = 'varchar'::regtype AND proisstrict AND NOT prosecdef
                 AND provolatile = 'i' AND proparallel = 's' AND pronargdefaults = 1
-                AND prosrc = ' SELECT $1; ' AND obj_description(oid, 'pg_proc') = 'owner''s label'
+                AND prosrc = ' SELECT $1; '
              FROM pg_proc WHERE oid = 'public.label(varchar)'::regprocedure`,
 			`SELECT proretset AND prosecdef AND NOT proisstrict AND prorettype = 'record'::regtype
                 AND proargmodes = '{i,t,t}' AND proargnames = '{"",id,title}'
@@ -87,10 +98,10 @@ view "answers" {
 			`CREATE TABLE public.items AS SELECT 7 AS id, ARRAY['red','blue'] AS tags`,
 			`CREATE TYPE public.status AS ENUM ('ready')`)
 		custom := publicSchema +
-			sqlFunc("current_status", "return = sql(\"public.status\")\n  as = \"SELECT 'ready'::public.status\"") + `
+			sqlFunc("current_status", "return = sql(\"public.status\")\n  body = \"SELECT 'ready'::public.status\"") + `
 view "annotated" {
   schema = schema.public
-  as = "SELECT 1 AS id -- note"
+  body = "SELECT 1 AS id -- note"
   comment = "kept"
 }`
 		var script strings.Builder

@@ -17,7 +17,7 @@ function "answer" {
   schema = schema.public
   lang = SQL
   return = integer
-  as = "SELECT 42"
+  body = "SELECT 42"
 }`)}}
 		_, err := PreviewBundle(ctx, nil, "postgres", files, WithReviewedPlan())
 		Expect(err).To(MatchError(ContainSubstring("DDL generation only")))

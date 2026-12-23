@@ -104,12 +104,15 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 	if err := postgres.EvalHCL.Eval(p, realm, input); err != nil {
 		return nil, declarations, fmt.Errorf("evaluate HCL schemas: %w", err)
 	}
-	seen := map[string]bool{}
+	views := map[migrate.Name]bool{}
 	for _, b := range blocks {
 		source := p.Files()[b.TypeRange.Filename].Bytes
-		if attr := b.Body.Attributes["as"]; attr != nil {
+		if attr := b.Body.Attributes["as"]; attr != nil && (b.Type == "function" || b.Type == "view") {
+			return nil, declarations, fmt.Errorf(`%s: %s: use "body" instead of "as"`, attr.Range(), b.Type)
+		}
+		if attr := b.Body.Attributes["body"]; attr != nil {
 			if err := validateSQLSource(attr.Expr, source); err != nil {
-				return nil, declarations, fmt.Errorf("%s: as: %w", b.DefRange(), err)
+				return nil, declarations, fmt.Errorf("%s: body: %w", b.DefRange(), err)
 			}
 		}
 		var d migrate.Definition
@@ -122,14 +125,12 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 		if err != nil {
 			return nil, declarations, fmt.Errorf("%s: %s %q: %w", b.DefRange(), b.Type, strings.Join(b.Labels, "."), err)
 		}
-		key := atlasdriver.NameString(d.Name)
-		if d.Function != nil {
-			key = functionSignature(d, identityType)
+		if d.View != nil {
+			if views[d.Name] {
+				return nil, declarations, fmt.Errorf("%s: duplicate view %s", b.DefRange(), atlasdriver.NameString(d.Name))
+			}
+			views[d.Name] = true
 		}
-		if seen[key] {
-			return nil, declarations, fmt.Errorf("%s: duplicate %s %s", b.DefRange(), b.Type, key)
-		}
-		seen[key] = true
 		declarations.Definitions = append(declarations.Definitions, d)
 	}
 	return realm, declarations, nil
@@ -137,7 +138,7 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 
 type viewBlock struct {
 	Schema  hcl.Expression `hcl:"schema"`
-	As      string         `hcl:"as"`
+	Body    string         `hcl:"body"`
 	Comment string         `hcl:"comment,optional"`
 	Check   *hcl.Attribute `hcl:"check_option"`
 	Depends *hcl.Attribute `hcl:"depends_on"`
@@ -173,9 +174,9 @@ func decodeView(b *hclsyntax.Block, realm *schema.Realm) (migrate.Definition, er
 	if _, ok := s.Table(d.Name.Name); ok {
 		return d, fmt.Errorf("name already used by a table")
 	}
-	d.Kind, d.SQL = viewKind, strings.TrimSpace(v.As)
+	d.Kind, d.SQL = viewKind, strings.TrimSpace(v.Body)
 	if d.SQL == "" {
-		return d, fmt.Errorf("as must contain a SELECT")
+		return d, fmt.Errorf("body must contain a SELECT")
 	}
 	d.View = &migrate.View{Comment: v.Comment}
 	if v.Check != nil {

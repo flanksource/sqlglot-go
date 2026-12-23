@@ -19,7 +19,7 @@ func CreateStatements(d migrate.Definition) ([]string, error) {
 	case d.Function != nil:
 		out := []string{functionSQL(d)}
 		if c := d.Function.Comment; c != nil {
-			out = append(out, "COMMENT ON FUNCTION "+functionSignature(d, signatureType)+" IS "+pq.QuoteLiteral(*c))
+			out = append(out, "COMMENT ON FUNCTION "+functionSignature(d)+" IS "+pq.QuoteLiteral(*c))
 		}
 		return out, nil
 	case d.View != nil:
@@ -50,20 +50,14 @@ func CreateStatements(d migrate.Definition) ([]string, error) {
 func RefuseFunctions(s migrate.Schema) error {
 	for _, d := range s.Definitions {
 		if d.Function != nil {
-			return fmt.Errorf("postgres: function %s supports DDL generation only; plan, preview and apply are not supported", functionSignature(d, signatureType))
+			return fmt.Errorf("postgres: function %s supports DDL generation only; plan, preview and apply are not supported", functionSignature(d))
 		}
 	}
 	return nil
 }
 
-func functionSignature(d migrate.Definition, formatType func(string) string) string {
-	var types []string
-	for _, a := range d.Function.Args {
-		if a.Mode != "OUT" {
-			types = append(types, formatType(a.Type))
-		}
-	}
-	return atlasdriver.NameString(d.Name) + "(" + strings.Join(types, ", ") + ")"
+func functionSignature(d migrate.Definition) string {
+	return atlasdriver.NameString(d.Name) + "(" + strings.Join(d.Function.InputTypes(), ", ") + ")"
 }
 
 func functionSQL(d migrate.Definition) string {

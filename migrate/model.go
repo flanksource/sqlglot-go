@@ -155,6 +155,17 @@ type Function struct {
 	Comment    *string             `json:"comment,omitempty"`
 }
 
+// InputTypes returns the declared argument types used to address an overload.
+func (f *Function) InputTypes() []string {
+	var types []string
+	for _, arg := range f.Args {
+		if arg.Mode != "OUT" {
+			types = append(types, arg.Type)
+		}
+	}
+	return types
+}
+
 type FunctionArg struct {
 	Name    string `json:"name,omitempty"`
 	Mode    string `json:"mode,omitempty"`
