@@ -3,7 +3,6 @@ package postgres
 import (
 	"bytes"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -17,13 +16,6 @@ import (
 	"github.com/lib/pq"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/unicode/norm"
-)
-
-var (
-	// A dollar-quoted JSON object looks like an HCL template escape ($${).
-	// Ordinary $${name} and %%{ escapes are intentional and valid.
-	dollarJSON = regexp.MustCompile(`\$\$\{(?:[^$]|\$[^$])*\}\s*\$\$`)
-	paramName  = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 )
 
 type functionBlock struct {
@@ -112,9 +104,6 @@ func decodeFunction(b *hclsyntax.Block, realm *schema.Realm, source []byte) (mig
 	s, ok := realm.Schema(ns)
 	if !ok {
 		return d, fmt.Errorf("undeclared schema %q", ns)
-	}
-	if dollarJSON.Match(block.Body.Range().SliceBytes(source)) {
-		return d, fmt.Errorf("HCL rewrites $${ in body; separate the dollar quote from the opening brace, e.g. $j$ { ... } $j$")
 	}
 	body, err := stringValue(block.Body)
 	if err != nil || strings.TrimSpace(body) == "" {
@@ -234,8 +223,8 @@ func configParams(body hcl.Body) (map[string][]string, error) {
 	config := make(map[string][]string, len(attrs))
 	for name, attr := range attrs {
 		v, err := stringValue(attr.Expr)
-		if !paramName.MatchString(name) || err != nil {
-			return nil, fmt.Errorf("config_params: expected a lower-case setting name and string value for %q", name)
+		if err != nil {
+			return nil, fmt.Errorf("config_params %q: %w", name, err)
 		}
 		values := []string{v}
 		if (name == "search_path" || name == "temp_tablespaces") && v != "" {

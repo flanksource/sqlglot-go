@@ -130,7 +130,7 @@ PostgreSQL checks type names, modifiers and signature rules when you run `CREATE
 - Use types such as `text`, `varchar(3)` and `numeric(12,2)`. If the HCL declares an enum named `status` in the function's schema, `enum.status` generates its schema-qualified name.
 - `sql("public.vector(3)")` and `sql("app.\"OrderCode\"")` preserve the type spelling and case. Unqualified custom types are allowed. Prefer schema-qualified names so resolution does not depend on `search_path`.
 - PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
-- Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps lower-case setting names to strings. Use comma-separated names without SQL quotes for `search_path` and `temp_tablespaces`.
+- Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps setting names to strings. Use comma-separated names without SQL quotes for `search_path` and `temp_tablespaces`.
 - `comment` generates a separate `COMMENT ON FUNCTION` for the overload. `depends_on` records table and view references in the model. It adds no SQL clause and does not inspect the body for dependencies.
 
 ## Portable bundles for SQLite

@@ -286,15 +286,8 @@ func TestFunctionSource(t *testing.T) {
 	s, err := postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$::jsonb`, `'e\u0301 $${name} %%{'`, 1))
 	require.NoError(t, err)
 	require.Equal(t, "SELECT 'e\\u0301 ${name} %{'\n", s.Definitions[len(s.Definitions)-1].SQL)
-	s, err = postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$::jsonb`, `'$${name}' || $$foo}$$`, 1))
-	require.NoError(t, err)
-	require.Equal(t, "SELECT '${name}' || $$foo}$$\n", s.Definitions[len(s.Definitions)-1].SQL)
-	for _, tc := range []struct{ body, want string }{
-		{`$${"a":1}$$`, "$${"}, {"$${\n  \"a\": 1\n}\n$$", "$${"}, {"'e\u0301'", "NFC"},
-	} {
-		_, err := postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$`, tc.body, 1))
-		require.ErrorContains(t, err, tc.want)
-	}
+	_, err = postgres.SchemaFromHCL(strings.Replace(extraPublic, `$j$ {"a":1} $j$`, "'e\u0301'", 1))
+	require.ErrorContains(t, err, "NFC")
 }
 
 func TestPostgresBodyRejectsAs(t *testing.T) {

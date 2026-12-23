@@ -12,6 +12,20 @@ import (
 )
 
 var _ = Describe("offline PostgreSQL DDL", func() {
+	It("preserves DateStyle and applies it inside the function", func(ctx SpecContext) {
+		db := openDB(ctx)
+		s := desiredOf(publicSchema + sqlFunc("date_style", `return = text
+  config_params { DateStyle = "SQL, DMY" }
+  body = "SELECT current_setting('DateStyle')"`))
+		stmts, err := postgres.CreateStatements(s.Definitions[0])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stmts[0]).To(ContainSubstring(`SET DateStyle TO 'SQL, DMY'`))
+		mustExec(db, stmts...)
+		var style string
+		Expect(db.QueryRowContext(ctx, `SELECT public.date_style()`).Scan(&style)).To(Succeed())
+		Expect(style).To(Equal("SQL, DMY"))
+	})
+
 	It("uses the declared enum schema and preserves quoted type names", func(ctx SpecContext) {
 		db := openDB(ctx)
 		mustExec(db, `CREATE SCHEMA app`, `CREATE TYPE app.status AS ENUM ('ready', 'done')`, `CREATE DOMAIN app."OrderCode" AS text`)
