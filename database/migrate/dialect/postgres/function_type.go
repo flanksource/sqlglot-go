@@ -17,14 +17,13 @@ var typeSyntax = regexp.MustCompile(`^([a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*|dou
 
 func functionType(expr hcl.Expression) (string, error) {
 	typ := hcl.ExprAsKeyword(expr)
-	raw := false
 	if call, ok := expr.(*hclsyntax.FunctionCallExpr); ok {
 		if call.Name == "sql" {
 			v, err := rawSQL(call)
 			if err != nil {
 				return "", err
 			}
-			typ, raw = strings.ToLower(strings.TrimSpace(v)), true
+			typ = strings.ToLower(strings.TrimSpace(v))
 		} else {
 			var params []string
 			for _, arg := range call.Args {
@@ -40,22 +39,15 @@ func functionType(expr hcl.Expression) (string, error) {
 			typ = call.Name + "(" + strings.Join(params, ",") + ")"
 		}
 	}
-	if typ == "double_precision" {
+	if typ == "double_precision" && hcl.ExprAsKeyword(expr) != "" {
 		typ = "double precision"
 	}
 	if !typeSyntax.MatchString(typ) {
 		return "", fmt.Errorf("expected a PostgreSQL type or sql(\"type\"), got %q", typ)
 	}
 	base, array := strings.CutSuffix(identityType(typ), "[]")
-	if array {
-		// PostgreSQL 17 pseudo-types without a corresponding array in pg_type.
-		switch base {
-		case "void", "unknown", "internal", "trigger", "event_trigger", "pg_ddl_command",
-			"any", "anyarray", "anyelement", "anyenum", "anymultirange", "anynonarray", "anyrange",
-			"anycompatible", "anycompatiblearray", "anycompatiblemultirange", "anycompatiblenonarray", "anycompatiblerange",
-			"fdw_handler", "index_am_handler", "language_handler", "table_am_handler", "tsm_handler":
-			return "", fmt.Errorf("PostgreSQL has no array type for %s", base)
-		}
+	if strings.HasPrefix(base[strings.LastIndexByte(base, '.')+1:], "_") {
+		return "", fmt.Errorf("unsupported internal array name %q; use element_type[]", typ)
 	}
 	if params := typeModifier.FindStringSubmatch(typ); params != nil {
 		precision, err := strconv.Atoi(params[1])
@@ -63,13 +55,30 @@ func functionType(expr hcl.Expression) (string, error) {
 			return "", fmt.Errorf("invalid type modifiers for %s", typ)
 		}
 	}
+	// PostgreSQL 17 pg_type names, not SQL aliases. Custom types must be
+	// qualified because offline overload detection cannot resolve search_path.
 	switch base {
-	case "numeric", "varchar", "char", "bit", "varbit", "time", "timetz", "timestamp", "timestamptz", "interval",
-		"smallint", "integer", "bigint", "real", "double precision", "boolean", "text", "bytea", "uuid", "json", "jsonb",
-		"date", "inet", "cidr", "macaddr", "money", "xml", "oid", "record", "void", "name", "tsvector", "tsquery":
+	case "void", "unknown", "internal", "trigger", "event_trigger", "pg_ddl_command",
+		"any", "anyarray", "anyelement", "anyenum", "anymultirange", "anynonarray", "anyrange",
+		"anycompatible", "anycompatiblearray", "anycompatiblemultirange", "anycompatiblenonarray", "anycompatiblerange",
+		"fdw_handler", "index_am_handler", "language_handler", "table_am_handler", "tsm_handler",
+		"pg_brin_bloom_summary", "pg_brin_minmax_multi_summary", "pg_dependencies", "pg_mcv_list", "pg_ndistinct", "pg_node_tree":
+		if array {
+			return "", fmt.Errorf("PostgreSQL has no array type for %s", base)
+		}
+	case "numeric", "varchar", "char", "bpchar", "bit", "varbit", "time", "timetz", "timestamp", "timestamptz", "interval",
+		"int2", "int4", "int8", "float4", "float8", "bool", "text", "bytea", "uuid", "json", "jsonb", "jsonpath",
+		"date", "inet", "cidr", "macaddr", "macaddr8", "money", "xml", "oid", "record", "name", "tsvector", "tsquery",
+		"int4range", "int8range", "numrange", "daterange", "tsrange", "tstzrange", "int4multirange", "int8multirange",
+		"nummultirange", "datemultirange", "tsmultirange", "tstzmultirange", "point", "line", "lseg", "box", "path", "polygon", "circle",
+		"regclass", "regcollation", "regconfig", "regdictionary", "regnamespace", "regoper", "regoperator", "regproc", "regprocedure", "regrole", "regtype",
+		"aclitem", "cid", "cstring", "gtsvector", "int2vector", "oidvector", "pg_lsn", "pg_snapshot", "refcursor", "tid", "txid_snapshot", "xid", "xid8":
 	default:
-		if !raw || strings.Contains(base, " ") {
-			return "", fmt.Errorf("unsupported PostgreSQL type %q; use sql(\"type\") for custom types", typ)
+		if strings.HasPrefix(typ, "pg_catalog.") {
+			return "", fmt.Errorf("unsupported pg_catalog type %q; use its catalog name", typ)
+		}
+		if !strings.Contains(base, ".") || strings.Contains(base, " ") {
+			return "", fmt.Errorf("unsupported PostgreSQL type %q; use a schema-qualified custom type such as sql(\"public.status\")", typ)
 		}
 	}
 	return typ, nil
@@ -85,7 +94,7 @@ func validModifiers(base string, n int, scale string) bool {
 	switch base {
 	case "numeric":
 		return n >= 1 && n <= 1000
-	case "varchar", "char":
+	case "varchar", "bpchar":
 		return n >= 1 && n <= 10485760
 	case "bit", "varbit":
 		return n >= 1 && n <= 83886080
@@ -101,40 +110,47 @@ func signatureType(typ string) string {
 
 func identityType(typ string) string {
 	base, _, array := strings.Cut(signatureType(typ), "[")
-	// SQL char means bpchar. The catalog's single-byte char is a distinct type.
-	if base != "pg_catalog.char" {
-		base = strings.TrimPrefix(base, "pg_catalog.")
-	}
-	switch base {
-	case "int", "int4":
-		base = "integer"
-	case "int2":
-		base = "smallint"
-	case "int8":
-		base = "bigint"
-	case "float4":
-		base = "real"
-	case "float8", "float":
-		base = "double precision"
-	case "bool":
-		base = "boolean"
-	case "decimal":
-		base = "numeric"
-	case "character varying":
-		base = "varchar"
-	case "character", "bpchar":
-		base = "char"
-	case "bit varying":
-		base = "varbit"
-	case "timestamp with time zone":
-		base = "timestamptz"
-	case "time with time zone":
-		base = "timetz"
-	case "timestamp without time zone", "time without time zone":
-		base = strings.TrimSuffix(base, " without time zone")
+	// SQL aliases apply only to unqualified names. In particular, char means
+	// bpchar, but pg_catalog.char is the single-byte internal type.
+	if catalog, ok := strings.CutPrefix(base, "pg_catalog."); ok {
+		base = catalog
+	} else {
+		base = catalogName(base)
 	}
 	if array {
 		return base + "[]"
+	}
+	return base
+}
+
+func catalogName(base string) string {
+	switch base {
+	case "int", "integer":
+		return "int4"
+	case "smallint":
+		return "int2"
+	case "bigint":
+		return "int8"
+	case "real":
+		return "float4"
+	case "double precision", "float":
+		return "float8"
+	case "boolean":
+		return "bool"
+	case "decimal", "dec":
+		return "numeric"
+	case "character varying":
+		return "varchar"
+	case "character", "char", "nchar":
+		return "bpchar"
+	case "bit varying":
+		return "varbit"
+	case "timestamp with time zone":
+		return "timestamptz"
+	case "time with time zone":
+		return "timetz"
+	case "timestamp without time zone", "time without time zone":
+		return strings.TrimSuffix(base, " without time zone")
 	}
 	return base
 }

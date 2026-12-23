@@ -80,8 +80,8 @@ nextView:
 			if err != nil {
 				return nil, err
 			}
-			for _, table := range query.FindAll("Table") {
-				if table.This() != nil && table.This().Class != "Identifier" {
+			for _, source := range query.FindAll("Table", "Lateral") {
+				if target := source.This(); target != nil && target.Class != "Identifier" && target.Class != "Subquery" {
 					continue nextView
 				}
 			}
@@ -115,7 +115,7 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 		var d migrate.Definition
 		var err error
 		if b.Type == "function" {
-			d, err = decodeFunction(b)
+			d, err = decodeFunction(b, p.Files()[b.TypeRange.Filename].Bytes)
 			if _, ok := realm.Schema(d.Name.Schema); err == nil && !ok {
 				err = fmt.Errorf("undeclared schema %q", d.Name.Schema)
 			}

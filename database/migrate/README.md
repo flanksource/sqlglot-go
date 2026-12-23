@@ -82,7 +82,8 @@ for _, d := range s.Definitions {
         return err
     }
     for _, statement := range statements {
-        fmt.Println(statement + ";")
+        // A trailing SQL line comment would swallow a same-line semicolon.
+        fmt.Println(statement + "\n;")
     }
 }
 ```

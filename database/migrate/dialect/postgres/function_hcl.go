@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/lib/pq"
 	"github.com/zclconf/go-cty/cty"
+	"golang.org/x/text/unicode/norm"
 )
 
 type functionBlock struct {
@@ -44,7 +46,7 @@ type functionBlock struct {
 	} `hcl:"config_params,block"`
 }
 
-func decodeFunction(b *hclsyntax.Block) (migrate.Definition, error) {
+func decodeFunction(b *hclsyntax.Block, source []byte) (migrate.Definition, error) {
 	var d migrate.Definition
 	if len(b.Labels) != 1 || !validName(b.Labels[0]) {
 		return d, fmt.Errorf("expected one non-empty function name of at most 63 bytes")
@@ -65,6 +67,18 @@ func decodeFunction(b *hclsyntax.Block) (migrate.Definition, error) {
 	kind, ns := reference(block.Schema)
 	if kind != "schema" || !validName(ns) {
 		return d, fmt.Errorf("schema must reference a declared schema (e.g. schema.public)")
+	}
+	// cty normalizes strings and HCL consumes template escapes before Value.
+	// Check the source so neither can silently rewrite SQL literals.
+	raw := block.As.Range().SliceBytes(source)
+	if !norm.NFC.IsNormal(raw) {
+		return d, fmt.Errorf("as must use NFC Unicode normalization")
+	}
+	if bytes.Contains(raw, []byte("$${")) {
+		return d, fmt.Errorf("HCL rewrites $${ in as; separate the dollar quote from the opening brace, e.g. $j$ { ... } $j$")
+	}
+	if bytes.Contains(raw, []byte("%%{")) {
+		return d, fmt.Errorf("HCL rewrites the template escape %s in as", "%%{")
 	}
 	body, err := stringValue(block.As)
 	if err != nil || strings.TrimSpace(body) == "" {
@@ -164,7 +178,9 @@ func (b *functionBlock) signature(f *migrate.Function) error {
 			}
 			variadic = mode == "VARIADIC"
 			if variadic && !strings.HasSuffix(typ, "[]") {
-				return fmt.Errorf("VARIADIC requires an array type")
+				if name := identityType(typ); name != "anyarray" && name != "anycompatiblearray" {
+					return fmt.Errorf("VARIADIC requires an array type")
+				}
 			}
 			if arg.Default != nil {
 				defaults = true
@@ -215,7 +231,7 @@ func (b *functionBlock) signature(f *migrate.Function) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", result.Name, err)
 	}
-	if len(outputs) == 1 && identityType(typ) != outputs[0] || len(outputs) > 1 && typ != "record" {
+	if len(outputs) == 1 && identityType(typ) != outputs[0] || len(outputs) > 1 && identityType(typ) != "record" {
 		return fmt.Errorf("return type conflicts with OUT/INOUT arguments")
 	}
 	f.Return = typ
@@ -236,12 +252,12 @@ func configParams(body hcl.Body) (map[string][]string, error) {
 			return nil, fmt.Errorf("config_params: expected a lower-case setting name and string value for %q", name)
 		}
 		values := []string{v}
-		if name == "search_path" && v != "" {
+		if (name == "search_path" || name == "temp_tablespaces") && v != "" {
 			values = strings.Split(v, ",")
 			for i, item := range values {
 				values[i] = strings.TrimSpace(item)
 				if !validName(values[i]) || strings.Contains(values[i], `"`) {
-					return nil, fmt.Errorf("invalid search_path entry %q", item)
+					return nil, fmt.Errorf("invalid %s entry %q", name, item)
 				}
 			}
 		}

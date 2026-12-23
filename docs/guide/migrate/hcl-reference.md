@@ -120,10 +120,13 @@ function "find_items" {
 
 Use `lang = SQL` or `lang = PLpgSQL`. Write the body in `as` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
 
-- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. Use an array such as `sql("integer[]")` for the last variadic input. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`. After the first default, every later input needs one.
+Use NFC Unicode in `as`. HCL rewrites `$${` and `%%{` before SQL generation, so the decoder rejects those sequences. For JSON, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
+
+- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. For the last variadic input, use an array such as `sql("integer[]")` or a polymorphic type such as `anyarray` or `anycompatiblearray`. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`. After the first default, every later input needs one.
 - Choose `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead of a return declaration. They cannot accompany `return_table`.
-- Use built-in types such as `text`, `varchar(3)` and `numeric(12,2)`, or `sql("public.status")` for an unquoted custom type. PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
-- Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps lower-case setting names to strings. Use comma-separated schema names without SQL quotes for `search_path`.
+- Use built-in types such as `text`, `varchar(3)` and `numeric(12,2)`. Qualify custom types as `sql("public.status")` because offline generation cannot resolve `search_path`. Use catalog names with `pg_catalog` (`pg_catalog.int4`, not `pg_catalog.integer`) and `[]` for arrays (`integer[]`, not `_int4`).
+- PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
+- Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps lower-case setting names to strings. Use comma-separated names without SQL quotes for `search_path` and `temp_tablespaces`.
 - `comment` generates a separate `COMMENT ON FUNCTION` for the overload. `depends_on` records table and view references in the model. It adds no SQL clause and does not inspect the body for dependencies.
 
 ## Portable bundles for SQLite

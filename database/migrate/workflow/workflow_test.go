@@ -55,6 +55,34 @@ var _ = Describe("content-backed migration workflow", func() {
 	var db *sql.DB
 	BeforeEach(func() { db = openSQLite(filepath.Join(GinkgoT().TempDir(), "target.db")) })
 
+	It("refuses PostgreSQL functions before selecting tables or inspecting a desired schema", func() {
+		hcl := strings.ReplaceAll(itemsHCL, "main", "public") + `
+function "answer" {
+  schema = schema.public
+  lang = SQL
+  return = integer
+  as = "SELECT 42"
+}
+view "answers" {
+  schema = schema.public
+  as = "SELECT public.answer() AS value"
+}`
+		s, err := dialect.DesiredFromHCL("postgres", hcl)
+		Expect(err).NotTo(HaveOccurred())
+		data, err := json.Marshal(dialect.Snapshot{Dialect: "postgres", Schemas: []string{"public"}, Schema: s})
+		Expect(err).NotTo(HaveOccurred())
+		picker := tablescope.WithPicker(context.Background(), func(context.Context, tablescope.Prompt) (tablescope.Choice, error) {
+			Fail("the table picker must not open for a function declaration")
+			return tablescope.Choice{}, nil
+		})
+		for _, source := range []Source{{Kind: "hcl", Content: hcl}, {Kind: "snapshot", Content: string(data)}} {
+			for _, ctx := range []context.Context{picker, context.Background()} {
+				_, err := Plan(ctx, nil, Options{Dialect: "postgres", Schema: "public", Source: source})
+				Expect(err).To(MatchError(ContainSubstring("DDL generation only")))
+			}
+		}
+	})
+
 	It("applies a saved table selection without dropping other tables", func() {
 		_, err := db.Exec("CREATE TABLE excluded (id INTEGER PRIMARY KEY); INSERT INTO excluded VALUES (1);")
 		Expect(err).NotTo(HaveOccurred())

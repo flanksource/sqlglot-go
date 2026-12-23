@@ -3,12 +3,50 @@
 package postgres_test
 
 import (
+	"strings"
+
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("offline PostgreSQL DDL", func() {
+	It("executes generated scripts with lateral calls, polymorphic inputs and trailing comments", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db, `CREATE TABLE public.items (id integer)`, `INSERT INTO public.items VALUES (42)`, `CREATE TYPE public.status AS ENUM ('ready')`)
+		const custom = `schema "public" {}
+function "current_status" {
+  schema = schema.public
+  lang = SQL
+  return = sql("public.status")
+  as = "SELECT 'ready'::public.status"
+}
+view "annotated" {
+  schema = schema.public
+  as = "SELECT 1 AS id -- note"
+  comment = "kept"
+}`
+		var script strings.Builder
+		for _, source := range []string{lateralView, polymorphic, compatible, jsonBody, custom} {
+			for _, d := range desiredOf(source).Definitions {
+				stmts, err := postgres.CreateStatements(d)
+				Expect(err).NotTo(HaveOccurred())
+				for _, stmt := range stmts {
+					script.WriteString(stmt + "\n;\n")
+				}
+			}
+		}
+		mustExec(db, script.String())
+		var ok bool
+		Expect(db.QueryRowContext(ctx, `SELECT (SELECT a FROM public.expanded) = 42
+            AND public.first_value_of(3, 4) = 3 AND public.first_compatible(5, 6::bigint) = 5
+            AND public.current_status() = 'ready' AND public.payload() = '{"a":1}'::jsonb
+            AND obj_description('public.annotated'::regclass, 'pg_class') = 'kept'
+            AND proconfig = ARRAY['temp_tablespaces=pg_default, pg_default']
+            FROM pg_proc WHERE oid = 'public.payload()'::regprocedure`).Scan(&ok)).To(Succeed())
+		Expect(ok).To(BeTrue())
+	})
+
 	It("targets the right character overload and reads a table function through a view", func(ctx SpecContext) {
 		db := openDB(ctx)
 		for _, source := range []string{charOverloads, rowsFunction + rowsView} {

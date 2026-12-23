@@ -227,6 +227,85 @@ LANGUAGE SQL
 AS $func0$SELECT $msg$hi$msg$$func0$`}, stmts)
 }
 
+const lateralView = rowsFunction + `
+table "items" {
+  schema = schema.public
+  column "id" { type = integer }
+}
+view "expanded" {
+  schema = schema.public
+  as = "SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r"
+}`
+
+const polymorphic = `schema "public" {}
+function "first_value_of" {
+  schema = schema.public
+  lang = SQL
+  arg "vals" {
+    mode = VARIADIC
+    type = sql("anyarray")
+  }
+  return = sql("anyelement")
+  as = "SELECT vals[1]"
+}`
+
+const jsonBody = `schema "public" {}
+function "payload" {
+  schema = schema.public
+  lang = SQL
+  return = jsonb
+  config_params { temp_tablespaces = "pg_default, pg_default" }
+  as = <<SQL
+SELECT $j$ {"a":1} $j$::jsonb
+SQL
+}`
+
+func TestLateralView(t *testing.T) {
+	s, err := postgres.SchemaFromHCL(lateralView)
+	require.NoError(t, err)
+	stmts, err := postgres.CreateStatements(s.Definitions[1])
+	require.NoError(t, err)
+	require.Equal(t, []string{`CREATE VIEW "public"."expanded" AS
+SELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r`}, stmts)
+}
+
+var compatible = strings.NewReplacer("first_value_of", "first_compatible", "anyarray", "anycompatiblearray", "anyelement", "anycompatible").Replace(polymorphic)
+
+func TestPolymorphicVariadic(t *testing.T) {
+	for _, tc := range []struct{ source, name, arg, result string }{
+		{polymorphic, "first_value_of", "anyarray", "anyelement"},
+		{compatible, "first_compatible", "anycompatiblearray", "anycompatible"},
+	} {
+		s, err := postgres.SchemaFromHCL(tc.source)
+		require.NoError(t, err)
+		stmts, err := postgres.CreateStatements(s.Definitions[0])
+		require.NoError(t, err)
+		require.Equal(t, []string{`CREATE FUNCTION "public"."` + tc.name + `"(VARIADIC "vals" ` + tc.arg + ")\nRETURNS " + tc.result + "\nLANGUAGE SQL\nAS $$SELECT vals[1]$$"}, stmts)
+	}
+}
+
+func TestFunctionSettingsAndBody(t *testing.T) {
+	s, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, "pg_default, pg_default", "fast1, fast2", 1))
+	require.NoError(t, err)
+	stmts, err := postgres.CreateStatements(s.Definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, []string{`CREATE FUNCTION "public"."payload"()
+RETURNS jsonb
+LANGUAGE SQL
+SET temp_tablespaces TO 'fast1', 'fast2'
+AS $$SELECT $j$ {"a":1} $j$::jsonb
+$$`}, stmts)
+}
+
+func TestFunctionBodySource(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`$${"a":1}$$`, "$${"}, {`'%%{'`, "%%{"}, {"'e\u0301'", "NFC"},
+	} {
+		_, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, `$j$ {"a":1} $j$`, tc.body, 1))
+		require.ErrorContains(t, err, tc.want)
+	}
+}
+
 func TestInvalidFunction(t *testing.T) {
 	const block = `
 function "f" {
@@ -248,6 +327,13 @@ function "f" {
 		{"return = integer", "return = text\n strict = null", "strict must"},
 		{"return = integer", "return = text\n depends_on = [function.other]", "depends_on"},
 		{"return = integer", `return = sql("text; SELECT 1")`, "PostgreSQL type"},
+		{"return = integer", `return = sql("pg_catalog.integer")`, "pg_catalog"},
+		{"return = integer", `return = sql("pg_catalog.boolean")`, "pg_catalog"},
+		{"return = integer", `return = sql("pg_catalog.double precision")`, "pg_catalog"},
+		{"return = integer", `return = sql("status")`, "schema-qualified"},
+		{"return = integer", `return = sql("_int4")`, "array"},
+		{"return = integer", `return = sql("pg_catalog._int4")`, "array"},
+		{"return = integer", "return = text\n config_params { temp_tablespaces = \"fast1,,fast2\" }", "temp_tablespaces"},
 		{"return = integer", `return = sql("void[]")`, "array"},
 		{"return = integer", `return = sql("anyelement[]")`, "array"},
 		{"type = integer }", `type = sql("pg_catalog.void[][]") }`, "array"},
@@ -268,7 +354,10 @@ function "f" {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
-	for _, pair := range [][2]string{{"integer", "int4"}, {"integer", `sql("pg_catalog.int4")`}, {"varchar(3)", "varchar(10)"}, {`sql("int[]")`, `sql("integer[][]")`}} {
+	for _, pair := range [][2]string{
+		{"integer", "int4"}, {"integer", `sql("pg_catalog.int4")`}, {"varchar(3)", "varchar(10)"},
+		{`sql("int[]")`, `sql("integer[][]")`}, {"numeric", `sql("dec")`}, {"char", `sql("nchar")`},
+	} {
 		_, err := postgres.SchemaFromHCL(`schema "public" {}` + strings.Replace(block, "integer", pair[0], 1) + strings.Replace(block, "integer", pair[1], 1))
 		require.ErrorContains(t, err, "duplicate function")
 	}
