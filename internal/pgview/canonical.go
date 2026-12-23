@@ -205,9 +205,10 @@ func (c Catalog) normalizeSelect(sel *expr, ctes, outer scope) ([]migrate.Column
 		if schema != "" {
 			cols = c.Relations[migrate.Name{Schema: schema, Name: name}]
 		}
-		if t.Class == "Lateral" {
+		switch t.Class {
+		case "Lateral":
 			cols = derived[t.This().This()]
-		} else if t.Class == "Subquery" {
+		case "Subquery":
 			cols = derived[t.This()]
 		}
 		if a := child(t, "alias"); a != nil {
@@ -226,7 +227,8 @@ func (c Catalog) normalizeSelect(sel *expr, ctes, outer scope) ([]migrate.Column
 	}
 	var projections []*expr
 	for _, e := range expressions(sel) {
-		if e.Class != "Star" && !(e.Class == "Column" && e.This().Class == "Star") {
+		qualifiedStar := e.Class == "Column" && e.This().Class == "Star"
+		if e.Class != "Star" && !qualifiedStar {
 			projections = append(projections, e)
 			continue
 		}
