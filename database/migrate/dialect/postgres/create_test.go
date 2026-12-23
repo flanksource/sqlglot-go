@@ -236,17 +236,41 @@ func TestOfflineViews(t *testing.T) {
 	require.Equal(t, []string{"CREATE VIEW \"app\".\"v\" AS\n" + cte}, renderAll(t, strings.Replace(appView, "SELECT id FROM app.items", cte, 1)))
 }
 
-func TestFunctionOutputNamesAndSource(t *testing.T) {
-	outFn := strings.Replace(rowsFunction, "return_table {\n    column \"a\" { type = integer }\n  }", "arg \"a\" {\n    mode = OUT\n    type = integer\n  }", 1)
-	for _, source := range []string{rowsFunction, outFn} {
-		_, err := postgres.SchemaFromHCL(source)
-		require.NoError(t, err)
-		_, err = postgres.SchemaFromHCL(strings.Replace(source, "lang = SQL", "lang = PLpgSQL", 1))
-		require.ErrorContains(t, err, "duplicate")
-	}
-	_, err := postgres.SchemaFromHCL(strings.Replace(rowsFunction, `column "a"`, "column \"b\" { type = text }\n    column \"b\"", 1))
-	require.ErrorContains(t, err, "duplicate output")
+const customTypes = `schema "app" {}
+enum "status" {
+  schema = schema.app
+  values = ["ready", "done"]
+}
+function "echo" {
+  schema = schema.app
+  lang = SQL
+  arg { type = enum.status }
+  arg { type = sql("app.\"OrderCode\"") }
+  return_table {
+    column "state" { type = enum.status }
+    column "code" { type = sql("app.\"OrderCode\"") }
+  }
+  as = "SELECT $1, $2"
+}`
 
+func TestFunctionTypes(t *testing.T) {
+	s, err := postgres.SchemaFromHCL(customTypes)
+	require.NoError(t, err)
+	stmts, err := postgres.CreateStatements(s.Definitions[1])
+	require.NoError(t, err)
+	require.Equal(t, []string{`CREATE FUNCTION "app"."echo"("app"."status", app."OrderCode")
+RETURNS TABLE ("state" "app"."status", "code" app."OrderCode")
+LANGUAGE SQL
+AS $$SELECT $1, $2$$`}, stmts)
+	require.Equal(t, []string{`CREATE FUNCTION "public"."embedding"(vector)
+RETURNS public.vector(3)
+LANGUAGE SQL
+AS $$SELECT $1$$`}, renderAll(t, publicSchema+sqlFunc("embedding", `arg { type = vector }
+  return = sql("public.vector(3)")
+  as = "SELECT $1"`)))
+}
+
+func TestFunctionSource(t *testing.T) {
 	for _, literal := range []string{"e\u0301", `e\u0301`, `e\U00000301`} {
 		for _, source := range []string{
 			strings.Replace(rowsFunction, "SELECT $1", "SELECT '"+literal+"'", 1),
@@ -279,7 +303,7 @@ func TestInvalidFunction(t *testing.T) {
 		{"schema.public", "schema.missing", "undeclared schema"},
 		{"lang = SQL", "lang = C", "lang must"},
 		{"SELECT 1", "  ", "function body"},
-		{"return = integer", "", "expected return"},
+		{"return = integer", "return = enum.status", "undeclared enum"},
 		{"return = integer", "return = text\n return_set = integer", "mutually exclusive"},
 		{"return = integer", "return_table {}", "requires columns"},
 		{"return = integer", "return = text\n leakproof = true", "Unsupported argument"},
@@ -287,32 +311,11 @@ func TestInvalidFunction(t *testing.T) {
 		{"return = integer", "return = text\n strict = null", "strict must"},
 		{"return = integer", "return = text\n depends_on = [function.other]", "depends_on"},
 		{"return = integer", `return = sql("text; SELECT 1")`, "PostgreSQL type"},
-		{"return = integer", `return = sql("pg_catalog.integer")`, "pg_catalog"},
-		{"return = integer", `return = sql("pg_catalog.boolean")`, "pg_catalog"},
-		{"return = integer", `return = sql("pg_catalog.pg_nonexistent")`, "pg_catalog"},
-		{"type = integer }", `type = sql("pg_catalog.interval(3)") }`, "invalid type modifiers"},
-		{"return = integer", `return = sql("pg_catalog.double precision")`, "pg_catalog"},
-		{"return = integer", `return = sql("status")`, "schema-qualified"},
-		{"return = integer", `return = sql("_int4")`, "array"},
-		{"return = integer", `return = sql("pg_catalog._int4")`, "array"},
 		{"return = integer", "return = text\n config_params { temp_tablespaces = \"fast1,,fast2\" }", "temp_tablespaces"},
-		{"return = integer", `return = sql("void[]")`, "array"},
-		{"return = integer", `return = sql("anyelement[]")`, "array"},
-		{"type = integer }", `type = sql("pg_catalog.void[][]") }`, "array"},
-		{"return = integer", "return = varchar(0)", "invalid type modifiers"},
-		{"return = integer", "return = numeric(1001,2)", "invalid type modifiers"},
-		{"return = integer", "return = numeric(12,1001)", "invalid type modifiers"},
 		{"return = integer", "return = text\n config_params { search_path = \"public,,a\" }", "search_path"},
-		{"type = integer }", "\ntype = integer\n mode = VARIADIC\n}", "array type"},
-		{"type = integer }", "\ntype = integer\n mode = OUT\n default = 1\n}", "OUT argument"},
-		{"type = integer }", "\ntype = integer\n default = 1\n}\narg { type = text }", "need defaults"},
 		{"type = integer }", "\ntype = integer\n default = []\n}", "default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"1, 2\")\n}", "one SQL default"},
-		{"type = integer }", "\ntype = integer\n default = sql(\"1 AS x\")\n}", "one SQL default"},
-		{"type = integer }", "\ntype = integer\n default = sql(\"(1 AS x)\")\n}", "one SQL default"},
-		{"type = integer }", "\ntype = integer\n default = sql(\"(SELECT 1)\")\n}", "one SQL default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"1; SELECT 2\")\n}", "one SQL default"},
-		{"type = integer }", "type = integer }\narg \"n\" { type = text }", "duplicate argument"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, tc.from, tc.to, 1))

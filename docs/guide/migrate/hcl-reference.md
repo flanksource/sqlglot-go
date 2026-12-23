@@ -124,9 +124,12 @@ Use `lang = SQL` or `lang = PLpgSQL`. Write the body in `as` without outer SQL q
 
 Use NFC Unicode in function bodies, view queries and argument defaults, including quoted Unicode escapes. Write `$${name}` for literal `${name}` and `%%{` for literal `%{`. HCL also treats the start of `$${...}$$` as an escape. To avoid that ambiguity in a function body, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
 
-- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. For the last variadic input, use an array such as `sql("integer[]")` or a polymorphic type such as `anyarray` or `anycompatiblearray`. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`. After the first default, every later input needs one.
-- Choose `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead of a return declaration. They cannot accompany `return_table`.
-- Use built-in types such as `text`, `varchar(3)` and `numeric(12,2)`. Qualify custom types as `sql("public.status")` because offline generation cannot resolve `search_path`. Use catalog names with `pg_catalog` (`pg_catalog.int4`, not `pg_catalog.integer`) and `[]` for arrays (`integer[]`, not `_int4`).
+PostgreSQL checks type names, modifiers and signature rules when you run `CREATE FUNCTION`. Offline generation does not require the types or extensions to be installed.
+
+- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`.
+- Choose one of `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead.
+- Use types such as `text`, `varchar(3)` and `numeric(12,2)`. If the HCL declares an enum named `status` in the function's schema, `enum.status` generates its schema-qualified name.
+- `sql("public.vector(3)")` and `sql("app.\"OrderCode\"")` preserve the type spelling and case. Unqualified custom types are allowed. Prefer schema-qualified names so resolution does not depend on `search_path`.
 - PostgreSQL identifies overloads by schema, name and ordered input types, including `INOUT` and `VARIADIC`. Argument names, `OUT` arguments, return types and length or precision modifiers do not distinguish overloads.
 - Optional settings are `volatility` (`VOLATILE`, `STABLE`, `IMMUTABLE`), `strict` (boolean), `security` (`INVOKER`, `DEFINER`) and `parallel` (`UNSAFE`, `RESTRICTED`, `SAFE`). `config_params` maps lower-case setting names to strings. Use comma-separated names without SQL quotes for `search_path` and `temp_tablespaces`.
 - `comment` generates a separate `COMMENT ON FUNCTION` for the overload. `depends_on` records table and view references in the model. It adds no SQL clause and does not inspect the body for dependencies.

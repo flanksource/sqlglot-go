@@ -12,6 +12,19 @@ import (
 )
 
 var _ = Describe("offline PostgreSQL DDL", func() {
+	It("uses the declared enum schema and preserves quoted type names", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db, `CREATE SCHEMA app`, `CREATE TYPE app.status AS ENUM ('ready', 'done')`, `CREATE DOMAIN app."OrderCode" AS text`)
+		stmts, err := postgres.CreateStatements(desiredOf(customTypes).Definitions[1])
+		Expect(err).NotTo(HaveOccurred())
+		mustExec(db, stmts...)
+		var ok bool
+		Expect(db.QueryRowContext(ctx, `SELECT state = 'ready' AND code = 'ABC'
+            AND pg_typeof(state) = 'app.status'::regtype AND pg_typeof(code) = 'app."OrderCode"'::regtype
+            FROM app.echo('ready', 'ABC')`).Scan(&ok)).To(Succeed())
+		Expect(ok).To(BeTrue())
+	})
+
 	It("refuses functions before live planning can bind a view or discard definitions", func(ctx SpecContext) {
 		db := openDB(ctx)
 		desired := desiredOf(publicSchema + sqlFunc("answer", `return = integer
