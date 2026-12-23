@@ -61,6 +61,19 @@ var _ = Describe("PostgreSQL bundle planned through the engine", Label("integrat
 		return preview.Artifact.Units
 	}
 
+	It("previews and applies a declared view over a table owned by another bundle", func(ctx SpecContext) {
+		mustExecAll(ctx, db, "CREATE TABLE external_items(id int)", "INSERT INTO external_items VALUES (7)")
+		bundle := hclBundle(`schema "public" {}
+view "item_ids" {
+  schema = schema.public
+  as = "SELECT * FROM external_items"
+}`, nil)
+		Expect(pending(ctx, bundle)).To(HaveLen(1))
+		Expect(apply(ctx, bundle)).To(Succeed())
+		Expect(scalarOf(ctx, db, "SELECT id::text FROM item_ids")).To(Equal("7"))
+		Expect(pending(ctx, bundle)).To(BeEmpty())
+	})
+
 	It("adds an enum value, then a column typed by it, keeping rows, and settles", func(ctx SpecContext) {
 		Expect(apply(ctx, hclBundle(jobsHCL(`"new", "done"`, ""), nil))).To(Succeed())
 		mustExecAll(ctx, db, "INSERT INTO jobs VALUES (1, 'done')")

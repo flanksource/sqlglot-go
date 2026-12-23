@@ -1,7 +1,5 @@
 package migrate
 
-import "fmt"
-
 type Name struct {
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
@@ -159,16 +157,6 @@ type ViewBinding struct {
 	Restore []string `json:"restore,omitempty"`
 	// Before names the live objects that must wait for this view's drop.
 	Before []Name `json:"before,omitempty"`
-}
-
-// RefuseDeclaredViews runs before scope selection can discard declarations.
-func (s Schema) RefuseDeclaredViews() error {
-	for _, d := range s.Definitions {
-		if d.View != nil {
-			return fmt.Errorf("PostgreSQL view %s.%s: declared views cannot be applied yet", d.Name.Schema, d.Name.Name)
-		}
-	}
-	return nil
 }
 
 type RuntimeDependency struct {
