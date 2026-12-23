@@ -46,6 +46,35 @@ type functionBlock struct {
 	} `hcl:"config_params,block"`
 }
 
+// cty normalizes strings before Expr.Value. Decode quoted HCL escapes first
+// so a combining character written as \u0301 is checked just like raw text.
+func validateSQLSource(expr hcl.Expression, source []byte) error {
+	r := expr.Range()
+	raw := r.SliceBytes(source)
+	if !norm.NFC.IsNormal(raw) {
+		return fmt.Errorf("SQL must use NFC Unicode normalization")
+	}
+	if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\U`)) {
+		tokens, diags := hclsyntax.LexExpression(raw, r.Filename, r.Start)
+		if diags.HasErrors() {
+			return diags
+		}
+		for _, tok := range tokens {
+			if tok.Type != hclsyntax.TokenQuotedLit {
+				continue
+			}
+			literal, diags := hclsyntax.ParseStringLiteralToken(tok)
+			if diags.HasErrors() {
+				return diags
+			}
+			if !norm.NFC.IsNormalString(literal) {
+				return fmt.Errorf("SQL must use NFC Unicode normalization")
+			}
+		}
+	}
+	return nil
+}
+
 func decodeFunction(b *hclsyntax.Block, source []byte) (migrate.Definition, error) {
 	var d migrate.Definition
 	if len(b.Labels) != 1 || !validName(b.Labels[0]) {
@@ -68,17 +97,10 @@ func decodeFunction(b *hclsyntax.Block, source []byte) (migrate.Definition, erro
 	if kind != "schema" || !validName(ns) {
 		return d, fmt.Errorf("schema must reference a declared schema (e.g. schema.public)")
 	}
-	// cty normalizes strings and HCL consumes template escapes before Value.
-	// Check the source so neither can silently rewrite SQL literals.
-	raw := block.As.Range().SliceBytes(source)
-	if !norm.NFC.IsNormal(raw) {
-		return d, fmt.Errorf("as must use NFC Unicode normalization")
-	}
-	if bytes.Contains(raw, []byte("$${")) {
+	// A dollar-quoted JSON object looks like an HCL template escape.
+	// Ordinary $${name} and %%{ escapes are intentional and valid.
+	if _, rest, ok := bytes.Cut(block.As.Range().SliceBytes(source), []byte("$${")); ok && bytes.Contains(rest, []byte("}$$")) {
 		return d, fmt.Errorf("HCL rewrites $${ in as; separate the dollar quote from the opening brace, e.g. $j$ { ... } $j$")
-	}
-	if bytes.Contains(raw, []byte("%%{")) {
-		return d, fmt.Errorf("HCL rewrites the template escape %s in as", "%%{")
 	}
 	body, err := stringValue(block.As)
 	if err != nil || strings.TrimSpace(body) == "" {
@@ -116,7 +138,7 @@ func decodeFunction(b *hclsyntax.Block, source []byte) (migrate.Definition, erro
 	if d.Dependencies, err = declaredDependencies(block.Depends, ns); err != nil {
 		return d, err
 	}
-	if err := block.signature(f); err != nil {
+	if err := block.signature(f, source); err != nil {
 		return d, err
 	}
 	if block.Config != nil {
@@ -140,7 +162,7 @@ func keyword(attr *hcl.Attribute, choices ...string) (string, error) {
 	return v, nil
 }
 
-func (b *functionBlock) signature(f *migrate.Function) error {
+func (b *functionBlock) signature(f *migrate.Function, source []byte) error {
 	inputs, results := map[string]bool{}, map[string]bool{}
 	// PL/pgSQL puts all parameters in one namespace. SQL allows an input
 	// and an output to share a name, but INOUT occupies both namespaces.
@@ -184,6 +206,9 @@ func (b *functionBlock) signature(f *migrate.Function) error {
 			}
 			if arg.Default != nil {
 				defaults = true
+				if err := validateSQLSource(arg.Default.Expr, source); err != nil {
+					return fmt.Errorf("arg %d default: %w", i+1, err)
+				}
 				a.Default, err = defaultSQL(arg.Default.Expr)
 				if err != nil {
 					return fmt.Errorf("arg %d default: %w", i+1, err)
@@ -274,7 +299,7 @@ func defaultSQL(expr hcl.Expression) (string, error) {
 		}
 		// A list parses as a tuple rather than a single parenthesized expression.
 		parsed, err := sqlglot.ParseOne("("+sql+")", "postgres")
-		if err != nil || parsed == nil || parsed.Class != "Paren" {
+		if err != nil || parsed == nil || parsed.Class != "Paren" || len(parsed.FindAll("Alias")) != 0 {
 			return "", fmt.Errorf("expected one SQL default expression")
 		}
 		return sql, nil

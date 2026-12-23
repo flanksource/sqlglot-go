@@ -11,6 +11,27 @@ import (
 )
 
 var _ = Describe("offline PostgreSQL DDL", func() {
+	It("uses the intended schema, expands unnest and preserves catalog rows and literal templates", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db, `CREATE SCHEMA app`, `CREATE TABLE app.items AS SELECT 42 AS id`,
+			`CREATE TABLE public.items AS SELECT 7 AS id, ARRAY['red','blue'] AS tags`)
+		for _, source := range []string{appView, unnestView, catalogFunction, escapedFunction} {
+			for _, d := range desiredOf(source).Definitions {
+				stmts, err := postgres.CreateStatements(d)
+				Expect(err).NotTo(HaveOccurred())
+				mustExec(db, stmts...)
+			}
+		}
+		var ok bool
+		Expect(db.QueryRowContext(ctx, `SELECT (SELECT id FROM app.v) = 42
+            AND ARRAY(SELECT tag FROM public.tags ORDER BY tag) = ARRAY['blue','red']
+            AND public.template() = '${name} %{if} é'
+            AND proretset AND prorettype = 'pg_catalog.pg_class'::regtype
+            AND EXISTS (SELECT FROM public.relations() WHERE oid = 'app.v'::regclass)
+            FROM pg_proc WHERE oid = 'public.relations()'::regprocedure`).Scan(&ok)).To(Succeed())
+		Expect(ok).To(BeTrue())
+	})
+
 	It("executes generated scripts with lateral calls, polymorphic inputs and trailing comments", func(ctx SpecContext) {
 		db := openDB(ctx)
 		mustExec(db, `CREATE TABLE public.items (id integer)`, `INSERT INTO public.items VALUES (42)`, `CREATE TYPE public.status AS ENUM ('ready')`)

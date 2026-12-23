@@ -297,9 +297,104 @@ AS $$SELECT $j$ {"a":1} $j$::jsonb
 $$`}, stmts)
 }
 
+const unnestView = `schema "public" {}
+table "items" {
+  schema = schema.public
+  column "tags" { type = sql("text[]") }
+}
+view "tags" {
+  schema = schema.public
+  as = "SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)"
+}`
+
+func TestUnnestView(t *testing.T) {
+	for _, extra := range []string{"", strings.TrimPrefix(rowsFunction, `schema "public" {}`)} {
+		s, err := postgres.SchemaFromHCL(unnestView + extra)
+		require.NoError(t, err)
+		stmts, err := postgres.CreateStatements(s.Definitions[0])
+		require.NoError(t, err)
+		require.Equal(t, []string{`CREATE VIEW "public"."tags" AS
+SELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)`}, stmts)
+	}
+}
+
+const appView = `schema "app" {}
+view "v" {
+  schema = schema.app
+  as = "SELECT id FROM app.items"
+}`
+
+func TestOfflineViewRequiresQualifiedRelations(t *testing.T) {
+	for _, query := range []string{"SELECT id FROM items", "WITH items AS (SELECT id FROM items) SELECT id FROM items"} {
+		s, err := postgres.SchemaFromHCL(strings.Replace(appView, "SELECT id FROM app.items", query, 1))
+		require.NoError(t, err)
+		_, err = postgres.CreateStatements(s.Definitions[0])
+		require.ErrorContains(t, err, `"app"."items"`)
+	}
+	query := "WITH items AS (SELECT id FROM app.items) SELECT id FROM items"
+	s, err := postgres.SchemaFromHCL(strings.Replace(appView, "SELECT id FROM app.items", query, 1))
+	require.NoError(t, err)
+	stmts, err := postgres.CreateStatements(s.Definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, []string{"CREATE VIEW \"app\".\"v\" AS\n" + query}, stmts)
+}
+
+const catalogFunction = `schema "public" {}
+function "relations" {
+  schema = schema.public
+  lang = SQL
+  return_set = sql("pg_catalog.pg_class")
+  as = "SELECT * FROM pg_catalog.pg_class"
+}`
+
+const escapedFunction = `schema "public" {}
+function "template" {
+  schema = schema.public
+  lang = SQL
+  return = text
+  as = "SELECT '$${name} %%{if} \u00e9'"
+}`
+
+func TestCatalogRowAndTemplateSQL(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{catalogFunction, `CREATE FUNCTION "public"."relations"()
+RETURNS SETOF pg_catalog.pg_class
+LANGUAGE SQL
+AS $$SELECT * FROM pg_catalog.pg_class$$`},
+		{escapedFunction, `CREATE FUNCTION "public"."template"()
+RETURNS text
+LANGUAGE SQL
+AS $$SELECT '${name} %{if} é'$$`},
+	} {
+		s, err := postgres.SchemaFromHCL(tc.source)
+		require.NoError(t, err)
+		stmts, err := postgres.CreateStatements(s.Definitions[0])
+		require.NoError(t, err)
+		require.Equal(t, []string{tc.want}, stmts)
+	}
+}
+
+func TestSQLUnicodeSource(t *testing.T) {
+	for _, literal := range []string{"e\u0301", `e\u0301`, `e\U00000301`} {
+		for _, source := range []string{
+			strings.Replace(rowsFunction, "SELECT $1", "SELECT '"+literal+"'", 1),
+			strings.Replace(appView, "SELECT id FROM app.items", "SELECT '"+literal+"' AS id", 1),
+			strings.Replace(declarations, "a'b", literal, 1),
+			strings.Replace(declarations, `"a'b"`, `sql("'`+literal+`'")`, 1),
+		} {
+			_, err := postgres.SchemaFromHCL(source)
+			require.ErrorContains(t, err, "NFC", source)
+		}
+	}
+}
+
 func TestFunctionBodySource(t *testing.T) {
+	s, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, `$j$ {"a":1} $j$::jsonb`, `'e\u0301 $${name} %%{'`, 1))
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 'e\\u0301 ${name} %{'\n", s.Definitions[0].SQL)
+
 	for _, tc := range []struct{ body, want string }{
-		{`$${"a":1}$$`, "$${"}, {`'%%{'`, "%%{"}, {"'e\u0301'", "NFC"},
+		{`$${"a":1}$$`, "$${"}, {"'e\u0301'", "NFC"},
 	} {
 		_, err := postgres.SchemaFromHCL(strings.Replace(jsonBody, `$j$ {"a":1} $j$`, tc.body, 1))
 		require.ErrorContains(t, err, tc.want)
@@ -346,6 +441,8 @@ function "f" {
 		{"type = integer }", "\ntype = integer\n default = 1\n}\narg { type = text }", "need defaults"},
 		{"type = integer }", "\ntype = integer\n default = []\n}", "default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"1, 2\")\n}", "one SQL default"},
+		{"type = integer }", "\ntype = integer\n default = sql(\"1 AS x\")\n}", "one SQL default"},
+		{"type = integer }", "\ntype = integer\n default = sql(\"(1 AS x)\")\n}", "one SQL default"},
 		{"type = integer }", "\ntype = integer\n default = sql(\"1; SELECT 2\")\n}", "one SQL default"},
 		{"type = integer }", "type = integer }\narg \"n\" { type = text }", "duplicate argument"},
 	} {

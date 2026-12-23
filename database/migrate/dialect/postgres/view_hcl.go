@@ -68,19 +68,21 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 // A star over a table function needs PostgreSQL's overload resolution. Omit
 // that view only from early output validation, never from the rendered schema.
 func offlineViews(defs []migrate.Definition) ([]migrate.Definition, error) {
-	hasFunctions := slices.ContainsFunc(defs, func(d migrate.Definition) bool { return d.Function != nil })
 	var views []migrate.Definition
 nextView:
 	for _, d := range defs {
 		if d.View == nil {
 			continue
 		}
-		if hasFunctions && strings.Contains(d.SQL, "*") {
+		if strings.Contains(d.SQL, "*") {
 			query, err := sqlglot.ParseOne(d.SQL, "postgres")
 			if err != nil {
 				return nil, err
 			}
-			for _, source := range query.FindAll("Table", "Lateral") {
+			for _, source := range query.FindAll("Table", "Lateral", "Unnest") {
+				if source.Class == "Unnest" {
+					continue nextView
+				}
 				if target := source.This(); target != nil && target.Class != "Identifier" && target.Class != "Subquery" {
 					continue nextView
 				}
@@ -114,8 +116,15 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 	for _, b := range blocks {
 		var d migrate.Definition
 		var err error
+		source := p.Files()[b.TypeRange.Filename].Bytes
+		if attr := b.Body.Attributes["as"]; attr != nil {
+			err = validateSQLSource(attr.Expr, source)
+		}
+		if err != nil {
+			return nil, declarations, fmt.Errorf("%s: as: %w", b.DefRange(), err)
+		}
 		if b.Type == "function" {
-			d, err = decodeFunction(b, p.Files()[b.TypeRange.Filename].Bytes)
+			d, err = decodeFunction(b, source)
 			if _, ok := realm.Schema(d.Name.Schema); err == nil && !ok {
 				err = fmt.Errorf("undeclared schema %q", d.Name.Schema)
 			}

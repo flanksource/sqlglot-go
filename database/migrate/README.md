@@ -68,6 +68,8 @@ Omit columns to infer outputs, using `AS` aliases for expressions. Otherwise dec
 
 Use `database/migrate/dialect/postgres` to render an ordinary view or function without a connection. `CreateStatements` returns the `CREATE` statement followed by a separate `COMMENT ON` statement when applicable. It does not sort dependencies or execute SQL.
 
+For offline views, qualify tables and views in the query (`FROM app.items`, not `FROM items`). `CreateStatements` rejects unqualified relations because the session running the generated SQL may have a different `search_path`. CTE names stay unqualified. Live migration planning still resolves unqualified relations in the declared schema.
+
 ```go
 s, err := postgres.SchemaFromHCL(source)
 if err != nil {

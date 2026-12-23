@@ -78,6 +78,8 @@ view "item_labels" {
 
 Use one read-only `SELECT` in `as`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
 
+For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified.
+
 Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist when the planner resolves their names. Planning needs a live connection with permission to create temporary objects. It checks the queries against temporary copies of changed relations and rolls them back without reading their rows.
 
 A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
@@ -120,7 +122,7 @@ function "find_items" {
 
 Use `lang = SQL` or `lang = PLpgSQL`. Write the body in `as` without outer SQL quotes. The generator preserves the decoded string, including whitespace, and chooses a dollar delimiter that does not conflict with the body. PostgreSQL checks the body when you install or call the function.
 
-Use NFC Unicode in `as`. HCL rewrites `$${` and `%%{` before SQL generation, so the decoder rejects those sequences. For JSON, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
+Use NFC Unicode in function bodies, view queries and argument defaults, including quoted Unicode escapes. Write `$${name}` for literal `${name}` and `%%{` for literal `%{`. HCL also treats the start of `$${...}$$` as an escape. To avoid that ambiguity in a function body, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
 
 - List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. For the last variadic input, use an array such as `sql("integer[]")` or a polymorphic type such as `anyarray` or `anycompatiblearray`. Defaults accept strings, numbers, booleans and SQL expressions such as `sql("now()")`. After the first default, every later input needs one.
 - Choose `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead of a return declaration. They cannot accompany `return_table`.

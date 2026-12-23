@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/lib/pq"
 )
@@ -21,6 +22,18 @@ func CreateStatements(d migrate.Definition) ([]string, error) {
 		}
 		return out, nil
 	case d.View != nil:
+		// An offline caller may run this SQL with a different search_path.
+		// An empty default schema exposes unqualified reads, excluding CTEs.
+		reads, err := pgview.Dependencies("", d.SQL, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, read := range reads {
+			if read.Schema == "" {
+				read.Schema = d.Name.Schema
+				return nil, fmt.Errorf("offline view %s: qualify relation %q as %s to avoid relying on search_path", qualifiedName(d.Name), read.Name, qualifiedName(read))
+			}
+		}
 		out := []string{viewSQL(d, "CREATE VIEW ")}
 		if d.View.Comment != "" {
 			out = append(out, viewComment(d))
