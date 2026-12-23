@@ -4,33 +4,16 @@ package harness_test
 
 import (
 	"database/sql"
-	"net"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 	"github.com/flanksource/sqlglot-go/internal/pgfunction"
 	"github.com/stretchr/testify/require"
 )
 
 func TestPostgresFunctionOracle(t *testing.T) {
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	require.NoError(t, err)
-	port := listener.Addr().(*net.TCPAddr).AddrPort().Port()
-	require.NoError(t, listener.Close())
-	config := embeddedpostgres.DefaultConfig().Version(embeddedpostgres.V17).
-		RuntimePath(t.TempDir()).Port(uint32(port)).Locale("C").Encoding("UTF8")
-	server := embeddedpostgres.NewDatabase(config)
-	require.NoError(t, server.Start())
-	t.Cleanup(func() { require.NoError(t, server.Stop()) })
-	db, err := sql.Open("postgres", config.GetConnectionURL()+"?sslmode=disable")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	var version int
-	require.NoError(t, db.QueryRow(`SHOW server_version_num`).Scan(&version))
-	require.Equal(t, 17, version/10000)
-
+	db := openPostgres17(t)
 	tx, err := db.Begin()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, tx.Rollback()) })

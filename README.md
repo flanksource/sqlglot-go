@@ -240,8 +240,9 @@ service container and `make postgres` starts one locally. An engine it cannot
 reach is skipped with a note, not a failure.
 
 The [PostgreSQL function corpus](testdata/postgres-functions/) compares `CREATE FUNCTION`
-statements with `pg_get_functiondef`. Run `go test -tags integration ./harness -run '^TestPostgresFunctionOracle$' -count=1 -v`
-as a non-root user. The test downloads and caches PostgreSQL 17 and starts a temporary cluster.
+statements with `pg_get_functiondef`. Run `make postgres`, export the `PGDSN` it prints, then run
+`go test -tags integration ./harness -run '^TestPostgresFunctionOracle$' -count=1 -v`. The test skips
+without `PGDSN`, requires PostgreSQL 17 and rolls back its fixtures.
 `internal/pgfunction` normalizes signatures and options in Go and compares decoded SQL and PL/pgSQL
 bodies exactly, including comments and whitespace. It needs only the declaration and default schema.
 
