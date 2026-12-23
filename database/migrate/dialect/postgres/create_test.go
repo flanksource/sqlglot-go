@@ -270,6 +270,27 @@ AS $$SELECT $1$$`}, renderAll(t, publicSchema+sqlFunc("embedding", `arg { type =
   body = "SELECT $1"`)))
 }
 
+func TestFunctionListSettings(t *testing.T) {
+	stmts := renderAll(t, publicSchema+sqlFunc("settings", `return = integer
+  config_params {
+    Search_Path = "pg_catalog, public"
+    Temp_Tablespaces = "fast1, fast2"
+  }
+  body = "SELECT 1"`))
+	require.Contains(t, stmts[0], "SET Search_Path TO 'pg_catalog', 'public'")
+	require.Contains(t, stmts[0], "SET Temp_Tablespaces TO 'fast1', 'fast2'")
+}
+
+func TestFunctionSQLDefault(t *testing.T) {
+	stmts := renderAll(t, publicSchema+sqlFunc("network", `arg {
+    type = cidr
+    default = sql("cidr '10.0.0.0/8'")
+  }
+  return = cidr
+  body = "SELECT $1"`))
+	require.Contains(t, stmts[0], "(cidr DEFAULT cidr '10.0.0.0/8')")
+}
+
 func TestFunctionSource(t *testing.T) {
 	for _, literal := range []string{"e\u0301", `e\u0301`, `e\U00000301`} {
 		for _, source := range []string{
@@ -303,6 +324,7 @@ func TestInvalidFunction(t *testing.T) {
 		{"schema.public", "schema.missing", "undeclared schema"},
 		{"lang = SQL", "lang = C", "lang must"},
 		{"SELECT 1", "  ", "function body"},
+		{"SELECT 1", "SELECT ${var.x}", "variables are not supported in function bodies; use $${ to write a literal ${"},
 		{"return = integer", "return = enum.status", "undeclared enum"},
 		{"return = integer", "return = text\n return_set = integer", "mutually exclusive"},
 		{"return = integer", "return_table {}", "requires columns"},
@@ -315,8 +337,6 @@ func TestInvalidFunction(t *testing.T) {
 		{"return = integer", "return = text\n config_params { temp_tablespaces = \"fast1,,fast2\" }", "temp_tablespaces"},
 		{"return = integer", "return = text\n config_params { search_path = \"public,,a\" }", "search_path"},
 		{"type = integer }", "\ntype = integer\n default = []\n}", "default"},
-		{"type = integer }", "\ntype = integer\n default = sql(\"1, 2\")\n}", "one SQL default"},
-		{"type = integer }", "\ntype = integer\n default = sql(\"1; SELECT 2\")\n}", "one SQL default"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			_, err := postgres.SchemaFromHCL(publicSchema + strings.Replace(block, tc.from, tc.to, 1))

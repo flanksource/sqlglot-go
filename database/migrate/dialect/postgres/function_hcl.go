@@ -9,7 +9,6 @@ import (
 	"ariga.io/atlas/sql/schema"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/migrate"
-	"github.com/flanksource/sqlglot-go/sqlglot"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -104,6 +103,9 @@ func decodeFunction(b *hclsyntax.Block, realm *schema.Realm, source []byte) (mig
 	s, ok := realm.Schema(ns)
 	if !ok {
 		return d, fmt.Errorf("undeclared schema %q", ns)
+	}
+	if len(block.Body.Variables()) > 0 {
+		return d, fmt.Errorf("variables are not supported in function bodies; use $${ to write a literal ${")
 	}
 	body, err := stringValue(block.Body)
 	if err != nil || strings.TrimSpace(body) == "" {
@@ -227,7 +229,7 @@ func configParams(body hcl.Body) (map[string][]string, error) {
 			return nil, fmt.Errorf("config_params %q: %w", name, err)
 		}
 		values := []string{v}
-		if (name == "search_path" || name == "temp_tablespaces") && v != "" {
+		if (strings.EqualFold(name, "search_path") || strings.EqualFold(name, "temp_tablespaces")) && v != "" {
 			values = strings.Split(v, ",")
 			for i, item := range values {
 				values[i] = strings.TrimSpace(item)
@@ -246,16 +248,7 @@ func defaultSQL(expr hcl.Expression, source []byte) (string, error) {
 		return "", err
 	}
 	if call, ok := expr.(*hclsyntax.FunctionCallExpr); ok && call.Name == "sql" {
-		sql, err := rawSQL(call)
-		if err != nil {
-			return "", err
-		}
-		// A list parses as a tuple rather than a single parenthesized expression.
-		parsed, err := sqlglot.ParseOne("("+sql+")", "postgres")
-		if err != nil || parsed == nil || parsed.Class != "Paren" {
-			return "", fmt.Errorf("expected one SQL default expression")
-		}
-		return sql, nil
+		return rawSQL(call)
 	}
 	v, diag := expr.Value(nil)
 	if !diag.HasErrors() && !v.IsNull() {
