@@ -256,7 +256,7 @@ func (p *parser) arguments() ([]argument, error) {
 			}
 			if p.take("::") {
 				typ := p.dataType()
-				if typ != a.Type || !(a.Default == "null" || strings.HasPrefix(a.Default, "'")) {
+				if typ != a.Type || (a.Default != "null" && !strings.HasPrefix(a.Default, "'")) {
 					a.DefaultCast = typ
 				}
 			}
