@@ -142,11 +142,23 @@ type Definition struct {
 }
 
 type View struct {
-	Columns         []Column `json:"columns,omitempty"`
-	CheckOption     string   `json:"checkOption,omitempty"`
-	Comment         string   `json:"comment,omitempty"`
-	SecurityBarrier bool     `json:"securityBarrier,omitempty"`
-	SecurityInvoker bool     `json:"securityInvoker,omitempty"`
+	Columns         []Column     `json:"columns,omitempty"`
+	CheckOption     string       `json:"checkOption,omitempty"`
+	Comment         string       `json:"comment,omitempty"`
+	SecurityBarrier bool         `json:"securityBarrier,omitempty"`
+	SecurityInvoker bool         `json:"securityInvoker,omitempty"`
+	Binding         *ViewBinding `json:"binding,omitempty"`
+}
+
+// ViewBinding records what PostgreSQL resolved at preview time so replaying a
+// reviewed artifact needs neither a connection nor type inference.
+type ViewBinding struct {
+	Changed  bool   `json:"changed"`
+	Baseline string `json:"baseline,omitempty"`
+	// Restore is nonempty only when replacement in place is impossible.
+	Restore []string `json:"restore,omitempty"`
+	// Before names the live objects that must wait for this view's drop.
+	Before []Name `json:"before,omitempty"`
 }
 
 // RefuseDeclaredViews runs before scope selection can discard declarations.
