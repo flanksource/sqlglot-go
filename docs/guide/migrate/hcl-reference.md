@@ -51,7 +51,7 @@ table "items" {
 
 ## PostgreSQL
 
-Use the PostgreSQL Atlas table syntax for columns, defaults, keys, indexes, and checks. PostgreSQL-specific attributes are available when they round-trip through the supported catalog snapshot and schema differ. An executable reviewed schema plan covers one schema and its tables. Live views, materialized views, foreign tables, partitions, row-level security, standalone sequences, routines, user triggers, domains, table inheritance, and exclusion, deferrable, or unvalidated constraints fall outside the reviewed snapshot. Use `schema inspect --snapshot` to check whether the catalog fits that contract.
+Use the PostgreSQL Atlas table syntax for columns, defaults, keys, indexes, and checks. PostgreSQL-specific attributes are available when they round-trip through the supported catalog snapshot and schema differ. An executable reviewed schema plan covers one schema, its tables and declared ordinary views. Materialized views, foreign tables, partitions, row-level security, standalone sequences, routines, user triggers, domains, table inheritance, and exclusion, deferrable, or unvalidated constraints fall outside the reviewed snapshot. Use `schema inspect --snapshot` to check whether the catalog fits that contract.
 
 User triggers and exclusion, deferrable, or unvalidated constraints are usually created by a bundle's post scripts, so they do not stop a plan for their table. A plan fails only when it would break one: a retype or drop of a column that a trigger's `UPDATE OF` list or `WHEN` clause reads, or a change to the constraint itself. The error names the trigger with its definition, or names the constraint. Drop it in a pre script and re-create it in a post script.
 
@@ -65,6 +65,24 @@ User triggers and exclusion, deferrable, or unvalidated constraints are usually 
 | `check "NAME"` | SQL predicate in `expr`. |
 
 Common column types include `uuid`, `boolean`, `bytea`, `text`, `varchar(n)`, `integer`, `bigint`, `numeric(p,s)`, `double_precision`, `jsonb`, `date`, and `timestamptz(p)`. The Atlas references define the complete PostgreSQL syntax. Check availability against sqlglot's bundled Atlas version and reviewed table scope before using newer features. [Atlas PostgreSQL HCL reference](https://atlasgo.io/hcl/postgres) · [Atlas type syntax](https://atlasgo.io/atlas-schema/hcl-types) · [Bundled PostgreSQL type registry](https://github.com/ariga/atlas/blob/v0.38.0/sql/postgres/sqlspec_oss.go#L976)
+
+### PostgreSQL views
+
+```hcl
+view "item_labels" {
+  schema = schema.public
+  as     = "SELECT id, label FROM public.items"
+  security { invoker = true }
+}
+```
+
+Use one read-only `SELECT` in `as`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
+
+Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist when the planner resolves their names. Planning needs a live connection with permission to create temporary objects. It checks the queries against temporary copies of changed relations and rolls them back without reading their rows.
+
+A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
+
+Removing a `view` block leaves the view in the database, even with `--allow-drops`. There is no record of which project owns it.
 
 ## Portable bundles for SQLite
 
