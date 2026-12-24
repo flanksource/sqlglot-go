@@ -62,7 +62,7 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 			}
 			if col.Dropped == engine.DroppedTable && col.Column == "" {
 				for _, d := range desired.Definitions {
-					if slices.Contains(d.Dependencies, col.Table) {
+					if d.Trigger == nil && slices.Contains(d.Dependencies, col.Table) {
 						return fmt.Errorf("view %s reads table %s which the plan drops", atlasdriver.NameString(d.Name), atlasdriver.NameString(col.Table))
 					}
 				}
@@ -110,9 +110,15 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 				return err
 			}
 		}
+		triggers := map[migrate.Name][]string{}
+		for _, d := range desired.Definitions {
+			if d.Trigger != nil {
+				triggers[d.Name] = append(triggers[d.Name], d.Trigger.Name)
+			}
+		}
 		for _, d := range desired.Definitions {
 			if d.View != nil {
-				if err := bindRebuild(ctx, q, d.Name, d.View.Binding, live[d.Name], prior[d.Name], roots, found); err != nil {
+				if err := bindRebuild(ctx, q, d.Name, d.View.Binding, live[d.Name], prior[d.Name], roots, found, triggers[d.Name]); err != nil {
 					return err
 				}
 			}
@@ -155,7 +161,7 @@ func compareView(old, want storedView, comment string) (changed, rebuild bool) {
 	return
 }
 
-func bindRebuild(ctx context.Context, tx engine.Querier, n migrate.Name, b *migrate.ViewBinding, live storedView, prior *migrate.ViewBinding, roots []engine.ColumnRef, found foundReaders) error {
+func bindRebuild(ctx context.Context, tx engine.Querier, n migrate.Name, b *migrate.ViewBinding, live storedView, prior *migrate.ViewBinding, roots []engine.ColumnRef, found foundReaders, triggers []string) error {
 	for _, col := range found.on[n] {
 		if !slices.Contains(b.Before, col.Table) {
 			b.Before = append(b.Before, col.Table)
@@ -169,7 +175,7 @@ func bindRebuild(ctx context.Context, tx engine.Querier, n migrate.Name, b *migr
 		return nil
 	}
 	owner := "ALTER VIEW " + atlasdriver.NameString(n) + " OWNER TO " + atlasdriver.QuoteIdent(live.owner)
-	restore, err := viewAttachments(ctx, tx, readerRef{schema: n.Schema, name: n.Name, kind: "v"}, []string{owner})
+	restore, err := viewAttachments(ctx, tx, readerRef{schema: n.Schema, name: n.Name, kind: "v"}, []string{owner}, triggers)
 	if err != nil {
 		return err
 	}

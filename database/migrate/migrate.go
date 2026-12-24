@@ -51,8 +51,9 @@ func WithDir(dir string) Option {
 	return func(o *options) { o.dir = strings.Trim(path.Clean(dir), "/") }
 }
 
-// WithDefinitions declares PostgreSQL functions and views from .sql files under
-// dir, relative to the filesystem root. These files are not run-once scripts.
+// WithDefinitions declares PostgreSQL functions, views, triggers and function
+// permissions from .sql files under dir, relative to the filesystem root.
+// These files are not run-once scripts.
 func WithDefinitions(dir string) Option {
 	return func(o *options) { o.definitions = path.Clean(strings.Trim(dir, "/")) }
 }

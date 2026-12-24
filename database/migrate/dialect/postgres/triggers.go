@@ -28,10 +28,8 @@ JOIN pg_depend d ON d.classid = 'pg_trigger'::regclass AND d.refclassid = 'pg_cl
 JOIN pg_trigger t ON t.oid = d.objid AND NOT t.tgisinternal
 ORDER BY 1, 2, 3, 5`
 
-// triggerDependents lists the triggers that read the forcing columns, each
-// carrying a Refusal: the engine cannot re-create a trigger, and it belongs to
-// whatever created it (a bundle's post scripts). A table drop forces none,
-// since the triggers go with the table.
+// The engine applies the refusal only if no selected change targets the same
+// trigger. A table drop forces none, since the triggers go with the table.
 func triggerDependents(ctx context.Context, q engine.Querier, columns []engine.ColumnRef) (_ []engine.Dependent, returnErr error) {
 	var values []string
 	var args []any

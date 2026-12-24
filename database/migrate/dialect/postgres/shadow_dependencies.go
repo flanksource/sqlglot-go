@@ -234,6 +234,9 @@ func (s *shadowSchema) copyDependencies(ctx context.Context, q engine.Querier, d
 	// otherwise bind a call to an existing overload before an exact match.
 	pending = append(pending, desired...)
 	priority := func(d shadowDDL) int {
+		if d.definition != nil && d.definition.Trigger != nil {
+			return 3
+		}
 		if d.definition != nil && d.definition.View != nil || strings.HasPrefix(d.sql, "CREATE VIEW ") {
 			return 2
 		}

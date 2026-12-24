@@ -9,6 +9,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
+	"github.com/lib/pq"
 )
 
 const (
@@ -40,6 +41,7 @@ const (
  LEFT JOIN pg_rewrite r ON d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
  LEFT JOIN pg_class v ON v.oid = r.ev_class AND v.relkind IN ('v', 'm')
  WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = $1 AND d.deptype IN ('n', 'a') AND d.classid <> 'pg_proc'::regclass AND v.oid IS NULL
+ AND NOT (d.classid='pg_trigger'::regclass AND d.objid=ANY(coalesce($2::oid[],'{}')))
  ORDER BY 1 LIMIT 1`
 )
 
@@ -73,10 +75,10 @@ func captureFunction(ctx context.Context, q engine.Querier, f readerRef) (stmts 
 	if comment != "" {
 		stmts = append(stmts, fmt.Sprintf("COMMENT ON %s IS '%s'", target, strings.ReplaceAll(comment, "'", "''")))
 	}
-	return functionPrivileges(ctx, q, f, target, stmts)
+	return functionPrivileges(ctx, q, f, target, stmts, nil)
 }
 
-func functionPrivileges(ctx context.Context, q engine.Querier, f readerRef, target string, stmts []string) ([]string, string, error) {
+func functionPrivileges(ctx context.Context, q engine.Querier, f readerRef, target string, stmts []string, triggers []int64) ([]string, string, error) {
 	revokes, err := queryStrings(ctx, q, functionRevokesSQL, f.oid)
 	if err != nil {
 		return nil, "", fmt.Errorf("capture default privileges for %s.%s: %w", f.schema, f.name, err)
@@ -89,7 +91,7 @@ func functionPrivileges(ctx context.Context, q engine.Querier, f readerRef, targ
 	if err != nil {
 		return nil, "", fmt.Errorf("capture grants of %s.%s: %w", f.schema, f.name, err)
 	}
-	users, err := queryStrings(ctx, q, functionUserSQL, f.oid)
+	users, err := queryStrings(ctx, q, functionUserSQL, f.oid, pq.Array(triggers))
 	if err != nil {
 		return nil, "", fmt.Errorf("inspect what uses %s.%s: %w", f.schema, f.name, err)
 	}

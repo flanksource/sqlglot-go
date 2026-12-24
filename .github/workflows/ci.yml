@@ -37,6 +37,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      postgres18:
+        image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:18' || '' }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
       other-major:
         image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:16' || '' }}
         env:
@@ -75,8 +86,14 @@ jobs:
             export SQLGLOT_TEST_POSTGRES_URL=$SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL
             export SQLGLOT_SHADOW_DATABASE_URL=postgres://postgres@127.0.0.1:5433/sqlglot_shadow?sslmode=disable
             unset SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL
-            go test -tags integration ./database/migrate -ginkgo.focus='PostgreSQL function'
+            go test -p 1 -tags integration ./database/migrate ./database/migrate/workflow -ginkgo.focus='PostgreSQL function'
             go test -tags integration ./database/migrate/dialect/postgres
+          )
+          (
+            export SQLGLOT_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5434/postgres?sslmode=disable
+            psql "$SQLGLOT_TEST_POSTGRES_URL" -c 'CREATE DATABASE sqlglot_shadow'
+            export SQLGLOT_SHADOW_DATABASE_URL=postgres://postgres@127.0.0.1:5434/sqlglot_shadow?sslmode=disable
+            go test -p 1 -count=1 -tags integration ./database/migrate ./database/migrate/workflow -ginkgo.focus='SQL definitions|PostgreSQL function plan files'
           )
           export SQLGLOT_SHADOW_DATABASE_URL=postgres://postgres@127.0.0.1:5432/sqlglot_shadow?sslmode=disable
           go test -p 1 -tags integration ./database/migrate ./database/migrate/workflow -ginkgo.focus='PostgreSQL function'

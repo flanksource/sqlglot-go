@@ -46,6 +46,18 @@ func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection chang
 	if err != nil {
 		return artifact, fmt.Errorf("plan %s schema changes: %w", s.Dialect, err)
 	}
+	// A trigger can target an existing table outside the HCL. Complete scope
+	// must not silently remove that table and its declared trigger together.
+	for _, change := range artifact.Changes {
+		if change.Action != "drop" || change.Kind != "table" {
+			continue
+		}
+		for _, d := range s.Desired.Definitions {
+			if d.Trigger != nil && change.Object == d.Name {
+				return engine.Artifact{}, fmt.Errorf("%s: trigger %s targets table %s which the plan drops", d.Source, d.Trigger.Name, atlasdriver.NameString(d.Name))
+			}
+		}
+	}
 	return artifact, nil
 }
 

@@ -62,13 +62,24 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 			if err := s.bindComments(ctx, *desired); err != nil {
 				return err
 			}
-			if err := bindFunctions(ctx, live, tx, *desired); err != nil {
+			triggers, ids, err := readTriggers(ctx, live, *desired)
+			if err != nil {
+				return err
+			}
+			prior := slices.Clone(desired.Definitions)
+			if err := bindFunctions(ctx, live, tx, *desired, ids); err != nil {
+				return err
+			}
+			if err := s.bindPermissions(ctx, *desired, prior); err != nil {
 				return err
 			}
 			if err := s.bindReferences(ctx, *desired); err != nil {
 				return err
 			}
-			return s.bindViews(ctx, *desired, tables)
+			if err := s.bindViews(ctx, *desired, tables); err != nil {
+				return err
+			}
+			return s.bindTriggers(ctx, *desired, tables, triggers)
 		})
 	})
 	return changed, err

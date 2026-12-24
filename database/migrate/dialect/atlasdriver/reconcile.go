@@ -19,7 +19,7 @@ func (d *Dialect) Reconcile(ctx context.Context, q engine.Querier, current, desi
 	}
 	var tables engine.Diff
 	var err error
-	if slices.ContainsFunc(desired.Definitions, func(v migrate.Definition) bool { return v.View != nil || v.Function != nil }) {
+	if slices.ContainsFunc(desired.Definitions, func(v migrate.Definition) bool { return v.View != nil || v.Function != nil || v.Trigger != nil }) {
 		tables, err = d.tableDiff(current, desired)
 		if err != nil {
 			return migrate.Schema{}, err

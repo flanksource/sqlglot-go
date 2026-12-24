@@ -116,6 +116,7 @@ const (
 
 type Statement struct {
 	SQL              string `json:"sql"`
+	Source           string `json:"source,omitempty"`
 	NonTransactional bool   `json:"nonTransactional,omitempty"`
 	SizeOfData       bool   `json:"sizeOfData,omitempty"`
 }
