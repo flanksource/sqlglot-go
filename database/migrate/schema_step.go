@@ -80,6 +80,9 @@ func (s schemaStep) run(ctx context.Context, db *sql.DB) error {
 	request := engine.ApplyRequest{
 		Artifact: artifact, Hash: artifact.Hash, Acknowledgements: engine.Acknowledgements(artifact), LockTimeout: lockTimeout,
 	}
+	if s.Dialect == "postgres" {
+		request.LockTimeout = postgresSchemaLockTimeout
+	}
 	err = retryOnLockContention(ctx, "apply schema changes", func() error {
 		_, err := engine.Apply(atlasdriver.WithExclude(ctx, s.Exclude), db, request)
 		return err
@@ -91,9 +94,9 @@ func (s schemaStep) run(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// lockTimeout is how long a unit waits for a lock before the database cancels
-// it and the apply retries. It is the policy the script phases use
-// (migrationLockTimeout); a variable so a spec can shorten it.
+// Zero uses the PostgreSQL dialect default. Tests can shorten the wait.
+var postgresSchemaLockTimeout time.Duration
+
 var lockTimeout = func() time.Duration {
 	timeout, err := time.ParseDuration(migrationLockTimeout)
 	if err != nil {

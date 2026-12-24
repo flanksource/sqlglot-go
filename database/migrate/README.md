@@ -91,9 +91,11 @@ for _, d := range s.Definitions {
 }
 ```
 
-On PostgreSQL 17, [function declarations](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) also work in plan, preview and apply. The planner reads the catalog without installing functions. It matches overloads by input types, compares the exact body and options, and leaves omitted overloads alone. Argument defaults still require offline generation.
+On PostgreSQL 17, plan, preview and apply match [function declarations](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and leave omitted overloads alone. PostgreSQL normalizes literal and `sql("now()")` defaults on a copy in `pg_temp`. Removing a default requires a guarded drop and rebuild.
 
-The schema step applies tables, functions and views together in one transaction when the bundle declares functions. Preview names any view waiting for a new or changed function signature. Apply checks that view after installing the function and rolls back the schema step if validation fails or another unplanned object would need rebuilding. Pre- and post-scripts remain separate phases.
+Planning needs a writable connection. To validate views, the planner creates new overloads under their real names so PostgreSQL sees existing overloads too. It never calls the functions or evaluates their defaults. Scratch transactions always roll back and use a 500 ms lock timeout and a 10 s statement timeout. Ordinary reads and writes can continue.
+
+Preview defers only views that depend on a function requiring a drop. When a bundle declares functions, `Apply` runs tables, functions and views in one transaction. Failed validation or an unplanned dependent drop rolls back that step. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
 
 ## Portable canonical HCL
 

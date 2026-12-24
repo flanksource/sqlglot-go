@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons/logger"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	sharedscripts "github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	"github.com/lib/pq"
 	mssql "github.com/microsoft/go-mssqldb"
@@ -265,6 +266,9 @@ func applyTransactionalScript(ctx context.Context, db *sql.DB, scope string, s *
 // retry can clear: a detected deadlock, a lock_timeout, or a serialization
 // failure. A wrapped *pq.Error carries the SQLSTATE that classifies it.
 func isRetryableMigrationErr(err error) bool {
+	if errors.Is(err, postgres.ErrDDLLockTimeout) {
+		return false
+	}
 	var mssqlErr mssql.Error
 	if errors.As(err, &mssqlErr) {
 		return mssqlErr.Number == 1205 || // deadlock victim

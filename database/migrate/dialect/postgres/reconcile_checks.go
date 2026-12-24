@@ -88,23 +88,25 @@ func withScratch(ctx context.Context, q engine.Querier, fn func(engine.Querier) 
 			return fmt.Errorf("begin scratch transaction: %w", err)
 		}
 		defer func() { returnErr = errors.Join(returnErr, rollbackScratch(tx)) }()
-		if err := setConfig(ctx, tx, "lock_timeout", lockTimeout(0), true); err != nil {
-			return fmt.Errorf("bound scratch lock wait: %w", err)
-		}
-		return fn(tx)
+		q = tx
 	case *sql.Tx:
 		if _, err := c.ExecContext(ctx, "SAVEPOINT "+scratchSavepoint); err != nil {
 			return fmt.Errorf("open scratch savepoint: %w", err)
 		}
 		defer func() {
-			_, undo := c.ExecContext(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+scratchSavepoint)
-			_, release := c.ExecContext(context.WithoutCancel(ctx), "RELEASE SAVEPOINT "+scratchSavepoint)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			defer cancel()
+			_, undo := c.ExecContext(cleanup, "ROLLBACK TO SAVEPOINT "+scratchSavepoint)
+			_, release := c.ExecContext(cleanup, "RELEASE SAVEPOINT "+scratchSavepoint)
 			returnErr = errors.Join(returnErr, undo, release)
 		}()
-		return fn(c)
 	default:
 		return fmt.Errorf("cannot normalize checks through a %T: it can neither begin a transaction nor is one", q)
 	}
+	if _, err := q.ExecContext(ctx, `SET LOCAL lock_timeout = '500ms'; SET LOCAL statement_timeout = '10s'`); err != nil {
+		return fmt.Errorf("set scratch timeouts: %w", err)
+	}
+	return fn(q)
 }
 
 func rollbackScratch(tx *sql.Tx) error {

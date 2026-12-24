@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/flanksource/sqlglot-go/migrate/engine"
+	"github.com/lib/pq"
 )
 
 const (
@@ -16,7 +17,7 @@ const (
 	// units never plan or apply against the same schema at once.
 	migrationLock = 7561364747649
 	// defaultLockTimeout bounds lock waits when the caller sets none.
-	defaultLockTimeout = 5 * time.Second
+	defaultLockTimeout = 2 * time.Second
 	cleanupTimeout     = 5 * time.Second
 )
 
@@ -131,10 +132,20 @@ func discardOnFailure(ctx context.Context, conn *sql.Conn, cleanup func(context.
 	return err
 }
 
+// ErrDDLLockTimeout distinguishes a blocked statement from contention for
+// the migration advisory lock. Retrying DDL queues new readers behind it.
+var ErrDDLLockTimeout = errors.New("schema lock timeout; end the blocking transaction and retry")
+
 func (backend) Exec(ctx context.Context, q engine.Querier, s engine.Statement) error {
+	var err error
 	if s.PendingView != nil {
-		return applyPendingView(ctx, q, *s.PendingView, s.SQL)
+		err = applyPendingView(ctx, q, *s.PendingView, s.SQL)
+	} else {
+		_, err = q.ExecContext(ctx, s.SQL)
 	}
-	_, err := q.ExecContext(ctx, s.SQL)
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %w", ErrDDLLockTimeout, err)
+	}
 	return err
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
-	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
 // metadataTables are the tables the bundle itself keeps in the migration
@@ -71,9 +70,6 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	realm, declarations, err := pgdialect.EvalHCL(loaded.Parser, cfg.input)
 	if err != nil {
-		return schemaStep{}, err
-	}
-	if err := engine.CheckFunctionDefaults(declarations); err != nil {
 		return schemaStep{}, err
 	}
 	if err := remapDesiredSchema(realm, cfg.schema); err != nil {

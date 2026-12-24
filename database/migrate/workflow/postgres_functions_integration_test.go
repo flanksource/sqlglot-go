@@ -34,9 +34,9 @@ function "get_answer" {
 		}
 		execAll(ctx, db, "CREATE VIEW answer AS SELECT 42 AS n")
 		p := plan(hcl)
-		Expect(p.Warnings).To(ConsistOf(And(ContainSubstring(`"answer"`), ContainSubstring(`"get_answer"()`), ContainSubstring("replaced or rebuilt"))))
+		Expect(p.Warnings).To(BeEmpty())
 		execAll(ctx, db, "CREATE VIEW late_reader AS SELECT n FROM answer")
-		Expect(apply(p)).To(MatchError(ContainSubstring("not approved in preview")))
+		Expect(apply(p)).To(MatchError(ContainSubstring("cannot drop view answer because other objects depend on it")))
 		Expect(scalarString(ctx, db, `SELECT n::text FROM late_reader WHERE to_regprocedure('get_answer()') IS NULL`)).To(Equal("42"))
 		execAll(ctx, db, "DROP VIEW late_reader")
 		Expect(apply(p)).To(Succeed())

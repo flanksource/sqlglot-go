@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate"
@@ -31,9 +30,6 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
-	if err := CheckFunctionDefaults(req.Desired); err != nil {
-		return Artifact{}, err
-	}
 	// A failed function or deferred view must roll back the tables too.
 	functions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil })
 	if functions {
@@ -137,16 +133,6 @@ func readDependents(ctx context.Context, d Dialect, q Querier, plan *PlanRequest
 		}
 	}
 	return addContext(ctx, d, q, plan)
-}
-
-// CheckFunctionDefaults runs before a selection can discard declarations.
-func CheckFunctionDefaults(s migrate.Schema) error {
-	for _, d := range s.Definitions {
-		if d.Function != nil && slices.ContainsFunc(d.Function.Args, func(a migrate.FunctionArg) bool { return a.Default != "" }) {
-			return fmt.Errorf("postgres: function %q.%q(%s): argument defaults are supported only for offline SQL generation", d.Name.Schema, d.Name.Name, strings.Join(d.Function.InputTypes(), ", "))
-		}
-	}
-	return nil
 }
 
 // addContext inspects the tables and views the live dependents sit on (and the

@@ -24,8 +24,8 @@ func scratchDDL(ctx context.Context, q engine.Querier, ddl string) error {
 	return errors.Join(err, stmt.Close())
 }
 
-// Unqualified names already see pg_temp first. Redirect qualified references
-// in the scratch copy only, without touching string literals or comments.
+// Unqualified relations already see pg_temp first. Never redirect a function
+// call just because it shares a name with a shadow relation.
 func shadowSQL(body string, shadow map[migrate.Name]bool) (string, error) {
 	tokens, err := sqlglot.Tokenize(body, "postgres")
 	if err != nil {
@@ -42,6 +42,9 @@ func shadowSQL(body string, shadow map[migrate.Name]bool) (string, error) {
 	start := 0
 	for i, t := range tokens {
 		if i+2 >= len(tokens) || tokens[i+1].Type != sqlglot.TokDOT || t.Type == sqlglot.TokSTRING {
+			continue
+		}
+		if i+3 < len(tokens) && tokens[i+3].Type == sqlglot.TokL_PAREN {
 			continue
 		}
 		if shadow[migrate.Name{Schema: identifier(t), Name: identifier(tokens[i+2])}] {

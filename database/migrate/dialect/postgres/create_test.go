@@ -190,7 +190,7 @@ AS $$SELECT enabled, cardinality(vals)$$`,
 	current, err := postgres.SchemaFromHCL(publicSchema)
 	require.NoError(t, err)
 	_, err = postgres.Dialect.Diff(current, s)
-	require.ErrorContains(t, err, `"public"."label"(varchar(3)): argument defaults`)
+	require.ErrorContains(t, err, `"public"."label"(varchar(3)) needs live PostgreSQL planning`)
 }
 
 func TestEdgeCaseStatements(t *testing.T) {

@@ -78,7 +78,7 @@ view "item_labels" {
 
 Use one read-only `SELECT` in `body`. Give computed columns aliases. Optional `column` blocks set output names in order and check their types. You can also set `comment`, `check_option` (`LOCAL` or `CASCADED`), `security.barrier` and `security.invoker`. The planner reads dependencies from the query. Use `depends_on = [view.other]` for additional ordering requirements.
 
-For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified.
+For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified. Offline generation leaves output names and types for PostgreSQL to validate during live planning.
 
 Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist when the planner resolves their names. Planning needs a live connection with permission to create temporary objects. It checks the queries against temporary copies of changed relations and rolls them back without reading their rows.
 
@@ -98,6 +98,7 @@ function "find_items" {
   lang   = SQL
   arg "prefix" {
     type    = text
+    default = ""
   }
   return_table {
     column "id"    { type = integer }
@@ -124,13 +125,17 @@ The planner compares the body byte for byte, including whitespace. It checks the
 
 SQL bodies and view queries supply ordering dependencies automatically. A signature can use an enum or a table's row type created in the same migration. Use `depends_on = [table.items, view.item_labels, function.format_label]` on a function or view for additional ordering, especially for PL/pgSQL bodies, which the planner does not parse. Cycles stop planning.
 
-Preview names views that call a new or changing signature, directly or through other views. They may need replacement or rebuilding. Apply checks them after the function is available. A body-only edit does not defer view checks. If validation fails or requires an unplanned dependent drop, the entire schema step rolls back.
+Plan and preview need a writable target connection. PostgreSQL normalizes defaults on a copy in `pg_temp` without calling the function or evaluating the defaults. Adding or editing a default keeps the overload in place. Removing a default requires a drop and rebuild with the same ownership, grant and dependency checks as a return type change.
+
+To validate views, the planner creates new functions under their declared names alongside live overloads. A body-only edit leaves the live function untouched during planning. The planner rolls back these changes even on errors or cancellation. Scratch transactions use a 500 ms lock timeout and a 10 s statement timeout.
+
+The planner never drops live functions. Preview names views that depend directly or indirectly on a function requiring a drop. Apply checks those views after rebuilding the function. Failed validation or an unplanned dependent drop rolls back the entire schema step.
 
 Use NFC Unicode in function bodies, view queries and argument defaults, including quoted Unicode escapes. Write `$${name}` for literal `${name}` and `%%{` for literal `%{`. HCL also treats the start of `$${...}$$` as an escape. To avoid that ambiguity in a function body, separate the dollar quote from the opening brace, for example `SELECT $j$ {"a":1} $j$::jsonb` in a heredoc.
 
 PostgreSQL checks type names, modifiers and signature rules when you run `CREATE FUNCTION`. Offline generation does not require the types or extensions to be installed.
 
-- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. **Argument defaults are offline only.** Plan, preview and apply refuse defaults on a declaration or its matching live overload. For offline SQL, `postgres.CreateStatements` accepts strings, numbers, booleans and SQL expressions such as `sql("now()")` as defaults.
+- List `arg` blocks in order. Names are optional. `mode` accepts `IN` (default), `OUT`, `INOUT` or `VARIADIC`. Defaults accept strings, numbers, booleans and SQL expressions such as `default = sql("now()")`. After the first default, every following input argument needs a default.
 - Choose one of `return = integer`, `return_set = integer` for `SETOF`, or `return_table` with named columns. `OUT` and `INOUT` arguments can supply the result instead.
 - Use types such as `text`, `varchar(3)` and `numeric(12,2)`. If the HCL declares an enum named `status` in the function's schema, `enum.status` generates its schema-qualified name.
 - `sql("public.vector(3)")` and `sql("app.\"OrderCode\"")` preserve the type spelling and case. Unqualified custom types are allowed. Prefer schema-qualified names so resolution does not depend on `search_path`.

@@ -3,8 +3,10 @@
 package migrate
 
 import (
+	"context"
 	"database/sql"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -41,6 +43,114 @@ table "person" {
 		Expect(err).NotTo(HaveOccurred())
 		return p
 	}
+	const defaults = `function "greet" {
+  schema = schema.public
+  lang = SQL
+  arg "who" {
+    type = text
+    default = "Ada"
+  }
+  arg "at_time" {
+    type = timestamptz
+    default = sql("now()")
+  }
+  return = text
+  body = "SELECT who"
+}
+`
+	It("normalizes defaults, repairs drift and rebuilds only when removing a default", func(ctx SpecContext) {
+		hcl := people + defaults
+		Expect(apply(ctx, hcl)).To(Succeed())
+		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
+		Expect(apply(ctx, hcl)).To(Succeed())
+		const oid = `SELECT 'greet(text,timestamptz)'::regprocedure::oid`
+		original := scalarOf(ctx, db, oid)
+		changed := strings.Replace(hcl, "Ada", "Grace", 1)
+		Expect(apply(ctx, changed)).To(Succeed())
+		Expect(scalarOf(ctx, db, "SELECT greet()")).To(Equal("Grace"))
+		Expect(scalarOf(ctx, db, oid)).To(Equal(original))
+		mustExecAll(ctx, db, `CREATE OR REPLACE FUNCTION greet(who text DEFAULT 'manual', at_time timestamptz DEFAULT now()) RETURNS text LANGUAGE SQL AS $$SELECT who$$`, `GRANT EXECUTE ON FUNCTION greet(text,timestamptz) TO pg_monitor`, `REVOKE EXECUTE ON FUNCTION greet(text,timestamptz) FROM PUBLIC`)
+		Expect(preview(ctx, changed).Artifact.Changes).To(HaveLen(1))
+		Expect(apply(ctx, changed)).To(Succeed())
+		Expect(scalarOf(ctx, db, "SELECT greet()")).To(Equal("Grace"))
+		removed := strings.Replace(hcl, `default = "Ada"`, "", 1)
+		Expect(apply(ctx, removed)).To(Succeed())
+		rebuilt := scalarOf(ctx, db, oid)
+		Expect(rebuilt).NotTo(Equal(original))
+		Expect(scalarOf(ctx, db, `SELECT pronargdefaults FROM pg_proc WHERE oid='greet(text,timestamptz)'::regprocedure AND has_function_privilege('pg_monitor',oid,'EXECUTE') AND NOT has_function_privilege('pg_signal_backend',oid,'EXECUTE')`)).To(Equal("1"))
+		Expect(apply(ctx, hcl)).To(Succeed())
+		Expect(scalarOf(ctx, db, oid)).To(Equal(rebuilt))
+		Expect(scalarOf(ctx, db, "SELECT greet()")).To(Equal("Ada"))
+		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
+	})
+	It("rolls back scratch objects without executing defaults or bodies, even on a view error", func(ctx SpecContext) {
+		db.SetMaxOpenConns(1)
+		mustExecAll(ctx, db, "CREATE SEQUENCE probe")
+		hcl := people + strings.NewReplacer(`"Ada"`, `sql("nextval('probe')::text")`, "SELECT who", "SELECT nextval('probe')::text").Replace(defaults) + `view "welcome" {
+  schema = schema.public
+  body = "SELECT public.greet() AS label"
+}`
+		const clean = `SELECT (NOT is_called AND to_regclass('person') IS NULL AND to_regclass('welcome') IS NULL AND NOT EXISTS (SELECT FROM pg_proc WHERE proname='greet' OR pronamespace=pg_my_temp_schema()))::text FROM probe`
+		Expect(preview(ctx, hcl).Warnings).To(BeEmpty())
+		Expect(scalarOf(ctx, db, clean)).To(Equal("true"))
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(strings.Replace(hcl, "AS label", "AS label, missing", 1), nil), WithDir("db"))
+		Expect(err).To(MatchError(ContainSubstring("missing")))
+		Expect(scalarOf(ctx, db, clean)).To(Equal("true"))
+		Expect(apply(ctx, hcl)).To(Succeed())
+		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
+		Expect(scalarOf(ctx, db, "SELECT is_called::text FROM probe")).To(Equal("false"))
+	})
+	It("rolls back a new function when view binding is cancelled", func(ctx SpecContext) {
+		mustExecAll(ctx, db, "CREATE TABLE busy (id int)")
+		holder, err := db.BeginTx(ctx, nil)
+		Expect(err).NotTo(HaveOccurred())
+		defer holder.Rollback()
+		_, err = holder.ExecContext(ctx, "LOCK TABLE busy IN ACCESS EXCLUSIVE MODE")
+		Expect(err).NotTo(HaveOccurred())
+		planning, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			hcl := people + fn + strings.Replace(view, "FROM public.person", "FROM public.busy", 1)
+			_, err := PreviewBundle(planning, db, "postgres", hclBundle(hcl, nil), WithDir("db"))
+			done <- err
+		}()
+		Eventually(func() string {
+			return scalarOf(ctx, db, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'CREATE TEMP VIEW%')::text`)
+		}).WithTimeout(3 * time.Second).Should(Equal("true"))
+		cancel()
+		Expect(<-done).To(HaveOccurred())
+		Expect(holder.Rollback()).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT (to_regprocedure('person_name(integer)') IS NULL)::text`)).To(Equal("true"))
+		Expect(apply(ctx, people+fn+view)).To(Succeed())
+	})
+	It("plans against live and new overloads while a reader and writer stay open, then bounds the view lock wait", func(ctx SpecContext) {
+		Expect(apply(ctx, people+fn+view)).To(Succeed())
+		tx, err := db.BeginTx(ctx, nil)
+		Expect(err).NotTo(HaveOccurred())
+		defer tx.Rollback()
+		_, err = tx.ExecContext(ctx, `INSERT INTO person VALUES (1,'Ada'); SELECT label, person_name(1) FROM names`)
+		Expect(err).NotTo(HaveOccurred())
+		hcl := people + `function "person_name" {
+  schema = schema.public
+  lang = SQL
+  arg { type = text }
+  return = text
+  body = "SELECT $1"
+}
+view "names" {
+  schema = schema.public
+  body = "SELECT public.person_name(1) AS label, person_name(name) AS other FROM public.person"
+}`
+		Expect(preview(ctx, hcl).Warnings).To(BeEmpty())
+		Expect(scalarOf(ctx, db, `SELECT (to_regprocedure('person_name(text)') IS NULL)::text`)).To(Equal("true"))
+		start := time.Now()
+		Expect(apply(ctx, hcl)).To(MatchError(And(ContainSubstring("names"), ContainSubstring("schema lock timeout"))))
+		Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
+		Expect(tx.Commit()).To(Succeed())
+		Expect(apply(ctx, hcl)).To(Succeed())
+		Expect(scalarOf(ctx, db, "SELECT label || other FROM names")).To(Equal("AdaAda"))
+	})
 	It("creates, adopts aliases, replaces the body in place and repairs live drift", func(ctx SpecContext) {
 		Expect(apply(ctx, people+fn)).To(Succeed())
 		mustExecAll(ctx, db, "INSERT INTO person VALUES(7,'Ada')")
@@ -87,10 +197,7 @@ function "first_label" {
   return = text
   body = "SELECT label FROM report LIMIT 1"
 }`
-		warnings := preview(ctx, hcl).Warnings
-		for _, name := range []string{"names", "report"} {
-			Expect(warnings).To(ContainElement(And(ContainSubstring(name), ContainSubstring("person_name"), ContainSubstring("replaced or rebuilt"))))
-		}
+		Expect(preview(ctx, hcl).Warnings).To(BeEmpty())
 		Expect(apply(ctx, hcl)).To(Succeed())
 		mustExecAll(ctx, db, "INSERT INTO person VALUES(7,'Ada')")
 		Expect(scalarOf(ctx, db, "SELECT first_label()")).To(Equal("Ada"))
@@ -102,6 +209,7 @@ function "first_label" {
 		mustExecAll(ctx, db, "INSERT INTO person VALUES(7,'Ada')", "REVOKE EXECUTE ON FUNCTION person_name(integer) FROM PUBLIC", "GRANT EXECUTE ON FUNCTION person_name(integer) TO pg_monitor", "ALTER FUNCTION person_name(integer) OWNER TO pg_database_owner")
 		hcl := people + view + strings.NewReplacer("return = text", "return = integer", "SELECT name", "SELECT length(name)").Replace(fn)
 		for _, desired := range []string{hcl, strings.ReplaceAll(hcl, "person_id", "pid")} {
+			Expect(preview(ctx, desired).Warnings).To(ContainElement(ContainSubstring("pending validation")))
 			Expect(apply(ctx, desired)).To(Succeed())
 			Expect(scalarOf(ctx, db, "SELECT label FROM names")).To(Equal("3"))
 			Expect(scalarOf(ctx, db, `SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='person_name(integer)'::regprocedure AND has_function_privilege('pg_monitor',oid,'EXECUTE') AND NOT has_function_privilege('pg_signal_backend',oid,'EXECUTE')`)).To(Equal("pg_database_owner"))
@@ -123,19 +231,15 @@ function "first_label" {
 	DescribeTable("rolls the entire schema back", func(ctx SpecContext, hcl, why string) {
 		Expect(apply(ctx, hcl)).To(MatchError(ContainSubstring(why)))
 		Expect(scalarOf(ctx, db, `SELECT (to_regclass('person') IS NULL AND to_regprocedure('person_name(integer)') IS NULL AND to_regclass('names') IS NULL)::text`)).To(Equal("true"))
-	}, Entry("invalid function", people+strings.Replace(fn, "SELECT name", "SELECT nonexistent", 1), "nonexistent"), Entry("invalid pending view", people+fn+strings.Replace(view, "(id)", "(missing)", 1), "deferred validation"))
-	It("refuses unreviewed dependent drops", func(ctx SpecContext) {
+	}, Entry("invalid function", people+strings.Replace(fn, "SELECT name", "SELECT nonexistent", 1), "nonexistent"), Entry("invalid view", people+fn+strings.Replace(view, "(id)", "(missing)", 1), "missing"))
+	It("checks dependent views against a new function before applying", func(ctx SpecContext) {
 		mustExecAll(ctx, db, "CREATE VIEW names AS SELECT 1 AS label", "CREATE VIEW external_reader AS SELECT * FROM names")
-		Expect(preview(ctx, people+fn+view).Warnings).NotTo(BeEmpty())
-		Expect(apply(ctx, people+fn+view)).To(MatchError(ContainSubstring("not approved in preview")))
-		Expect(scalarOf(ctx, db, "SELECT label FROM external_reader WHERE to_regclass('person') IS NULL")).To(Equal("1"))
+		Expect(preview(ctx, people+fn+view).Warnings).To(BeEmpty())
+		Expect(apply(ctx, people+fn+view)).To(Succeed())
+		mustExecAll(ctx, db, "INSERT INTO person VALUES (1, 'Ada')")
+		Expect(scalarOf(ctx, db, "SELECT label FROM external_reader")).To(Equal("Ada"))
 	})
-	It("plans on a read-only connection and leaves unrelated view checks in preview", func(ctx SpecContext) {
-		db.SetMaxOpenConns(1)
-		mustExecAll(ctx, db, "SET default_transaction_read_only = on")
-		Expect(preview(ctx, people+fn).Artifact.Changes).To(HaveLen(2))
-		Expect(preview(ctx, people+fn+view).Warnings).To(HaveLen(1))
-		mustExecAll(ctx, db, "RESET default_transaction_read_only")
+	It("checks unrelated views in preview", func(ctx SpecContext) {
 		bad := `view "unrelated" {
  schema = schema.public
  depends_on = [function.person_name]

@@ -18,7 +18,7 @@ import (
 )
 
 // PostgreSQL discards typmods in pg_proc. Let its type parser resolve both
-// aliases and modifiers, without preparing or executing any user SQL.
+// aliases and modifiers before matching overloads.
 func bindFunctions(ctx context.Context, q engine.Querier, desired migrate.Schema) error {
 	types := map[string]string{}
 	functions := map[migrate.Name][]migrate.Definition{}
@@ -108,7 +108,8 @@ SELECT '('||ids||')', EXISTS(SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=
 				}
 			}
 			for _, fn := range functions[n] {
-				if args == nil || len(args) == len(fn.Function.InputTypes()) || slices.ContainsFunc(fn.Function.Args, func(a migrate.FunctionArg) bool { return a.Mode == "VARIADIC" }) {
+				arity := len(fn.Function.InputTypes())
+				if args == nil || len(args) >= arity-defaultCount(fn.Function) && len(args) <= arity || slices.ContainsFunc(fn.Function.Args, func(a migrate.FunctionArg) bool { return a.Mode == "VARIADIC" }) {
 					d.Calls = append(d.Calls, functionSignature(fn))
 				}
 			}
@@ -122,10 +123,20 @@ SELECT '('||ids||')', EXISTS(SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=
 	return nil
 }
 
+func defaultCount(f *migrate.Function) int {
+	n := 0
+	for _, a := range f.Args {
+		if a.Default != "" {
+			n++
+		}
+	}
+	return n
+}
+
 const liveFunction = `SELECT p.oid, pg_get_userbyid(p.proowner), md5(p::text || coalesce(obj_description(p.oid,'pg_proc'),'')),
  p.prosrc, l.lanname, p.provolatile, p.proisstrict, p.prosecdef, p.proparallel, p.proconfig,
  p.prorettype::text, p.proretset, p.proargnames, p.proargmodes::text[], p.proallargtypes::text[],
- coalesce(obj_description(p.oid,'pg_proc'),''), p.pronargdefaults,
+ coalesce(obj_description(p.oid,'pg_proc'),''), p.pronargdefaults, coalesce(pg_get_expr(p.proargdefaults,0),''),
  EXISTS(SELECT FROM pg_depend WHERE classid='pg_proc'::regclass AND objid=p.oid AND deptype='e')
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
  WHERE n.nspname=$1 AND p.proname=$2 AND p.proargtypes::text=$3 AND p.prokind='f'`
@@ -177,13 +188,13 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 	}
 	seen[identity] = true
 	var oid int64
-	var owner, body, lang, vol, parallel, ret, comment string
+	var owner, body, lang, vol, parallel, ret, comment, oldDefaults string
 	var strict, security, set, extension bool
 	var config, oldNames, oldModes, oldTypes pq.StringArray
-	var defaults int
+	var oldCount int
 	err := q.QueryRowContext(ctx, liveFunction, d.Name.Schema, d.Name.Name, key).Scan(
 		&oid, &owner, &b.Baseline, &body, &lang, &vol, &strict, &security, &parallel, &config,
-		&ret, &set, &oldNames, &oldModes, &oldTypes, &comment, &defaults, &extension)
+		&ret, &set, &oldNames, &oldModes, &oldTypes, &comment, &oldCount, &oldDefaults, &extension)
 	if errors.Is(err, sql.ErrNoRows) {
 		if prior != nil && prior.Baseline != "" {
 			return errors.New("removed since preview; plan again")
@@ -196,8 +207,18 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 	if extension {
 		return errors.New("owned by an extension; cannot manage this overload")
 	}
-	if defaults != 0 {
-		return errors.New("live argument defaults are not supported; refusing to overwrite them")
+	var defaults string
+	count := defaultCount(f)
+	if count > 0 {
+		tmp := *d
+		tmp.Name = migrate.Name{Schema: "pg_temp", Name: fmt.Sprintf("sqlglot_defaults_%d", oid)}
+		if err := scratchDDL(ctx, q, functionSQL(tmp)); err != nil {
+			return fmt.Errorf("normalize defaults: %w", err)
+		}
+		if err := q.QueryRowContext(ctx, `SELECT pg_get_expr(proargdefaults,0) FROM pg_proc
+ WHERE pronamespace=pg_my_temp_schema() AND proname=$1 AND proargtypes::text=$2`, tmp.Name.Name, key).Scan(&defaults); err != nil {
+			return err
+		}
 	}
 	if oldModes == nil {
 		for range inputs {
@@ -208,8 +229,8 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 	if oldNames == nil {
 		oldNames = make([]string, len(oldTypes))
 	}
-	rebuild := ret != result || set != (f.SetOf || len(f.Table) > 0)
-	b.SignatureChanged = rebuild || !slices.Equal(oldTypes, all) || !slices.Equal(oldModes, modes) || !slices.Equal(oldNames, names)
+	rebuild := oldCount > count || ret != result || set != (f.SetOf || len(f.Table) > 0)
+	b.SignatureChanged = rebuild || oldCount != count || !slices.Equal(oldTypes, all) || !slices.Equal(oldModes, modes) || !slices.Equal(oldNames, names)
 	if b.SignatureChanged && !rebuild {
 		oldIn, oldOut := argumentShape(oldNames, oldModes, oldTypes)
 		in, out := argumentShape(names, modes, all)
@@ -233,7 +254,7 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 	for k, vs := range f.Config {
 		want[strings.ToLower(k)] = strings.Join(vs, ", ")
 	}
-	b.Changed = b.SignatureChanged || body != d.SQL || !strings.EqualFold(lang, f.Language) ||
+	b.Changed = b.SignatureChanged || defaults != oldDefaults || body != d.SQL || !strings.EqualFold(lang, f.Language) ||
 		vol != strings.ToLower(cmp.Or(f.Volatility, "VOLATILE")[:1]) || strict != (f.Strict != nil && *f.Strict) ||
 		security != (f.Security == "DEFINER") || parallel != strings.ToLower(cmp.Or(f.Parallel, "UNSAFE")[:1]) ||
 		!maps.Equal(settings, want) || f.Comment != nil && *f.Comment != comment

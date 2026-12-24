@@ -85,23 +85,11 @@ func bindQuery(ctx context.Context, tx engine.Querier, d *migrate.Definition, sh
 // casts and stars, and prints both sides in the same search path.
 func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.Schema, tables engine.Diff) (migrate.Schema, error) {
 	desired.Definitions = slices.Clone(desired.Definitions)
-	if err := bindFunctions(ctx, q, desired); err != nil {
-		return desired, err
-	}
-	unavailable := map[string]bool{}
-	var routines []engine.ColumnRef
 	declared := map[migrate.Name]*migrate.Definition{}
 	live := map[migrate.Name]storedView{}
 	reviewed := map[migrate.Name]*migrate.ViewBinding{}
 	for i := range desired.Definitions {
 		d := &desired.Definitions[i]
-		if d.Function != nil {
-			b := d.Function.Binding
-			unavailable[functionSignature(*d)] = b.SignatureChanged
-			if len(b.Restore) > 0 {
-				routines = append(routines, engine.ColumnRef{Table: d.Name, Function: b.Identity})
-			}
-		}
 		if d.View == nil {
 			continue
 		}
@@ -110,10 +98,15 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 		d.View = &v
 		declared[d.Name] = d
 	}
-	if len(declared) == 0 {
-		return desired, nil
-	}
 	err := withScratch(ctx, q, func(tx engine.Querier) error {
+		// Bodies can reference tables and views that don't exist yet. Only
+		// signatures and defaults are needed here; apply checks the bodies.
+		if err := setConfig(ctx, tx, "check_function_bodies", "off", true); err != nil {
+			return err
+		}
+		if err := bindFunctions(ctx, tx, desired); err != nil {
+			return err
+		}
 		for name := range declared {
 			old, err := readView(ctx, tx, atlasdriver.NameString(name))
 			if err != nil {
@@ -122,10 +115,34 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 			live[name] = old
 		}
 		shadow := map[migrate.Name]bool{}
-		// Only an immediate view comparison needs shadow tables. A bundle
-		// of functions and pending views can plan with catalog reads alone.
-		var roots []engine.ColumnRef
-		prepared := false
+		roots, err := prepareTables(ctx, tx, current, desired, tables, shadow)
+		if err != nil {
+			return err
+		}
+		unavailable := map[string]bool{}
+		for _, d := range desired.Definitions {
+			if d.Function == nil {
+				continue
+			}
+			b := d.Function.Binding
+			if len(b.Restore) > 0 {
+				unavailable[functionSignature(d)] = true
+				roots = append(roots, engine.ColumnRef{Table: d.Name, Function: b.Identity})
+			} else if b.Baseline == "" {
+				// Use the real namespace so PostgreSQL considers live overloads too.
+				// Qualified row types can refer to a newly prepared table.
+				ddl, err := shadowSQL(functionSQL(d), shadow)
+				if err != nil {
+					return err
+				}
+				if err := scratchDDL(ctx, tx, ddl); err != nil {
+					return fmt.Errorf("prepare function %s: %w", functionSignature(d), err)
+				}
+			}
+		}
+		if len(declared) == 0 {
+			return nil
+		}
 		visiting := map[migrate.Name]bool{}
 		var bind func(migrate.Name) error
 		bind = func(n migrate.Name) error {
@@ -168,14 +185,6 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 				shadow[n] = true
 				return nil
 			}
-			if !prepared {
-				var err error
-				roots, err = prepareTables(ctx, tx, current, desired, tables, shadow)
-				if err != nil {
-					return err
-				}
-				prepared = true
-			}
 			want, err := bindQuery(ctx, tx, d, shadow)
 			if err != nil {
 				return fmt.Errorf("view %s: %w", atlasdriver.NameString(n), err)
@@ -192,12 +201,6 @@ func bindViews(ctx context.Context, q engine.Querier, current, desired migrate.S
 				return err
 			}
 		}
-		if !prepared {
-			for _, f := range tables.Forcing() {
-				roots = append(roots, f.Columns...)
-			}
-		}
-		roots = append(roots, routines...)
 		return withEmptySearchPath(ctx, tx, func(tx engine.Querier) error {
 			var found foundReaders
 			var err error
