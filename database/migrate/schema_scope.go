@@ -57,6 +57,9 @@ func migrationScope(schemaName, bundleName string) string {
 	return bundleName
 }
 
+// remapDesiredSchema moves a bundle's public declarations onto schemaName. A
+// bundle may declare schemaName itself instead: SQL inside functions and views
+// cannot be remapped, so a caller that renders it for the schema names it.
 func remapDesiredSchema(realm *schema.Realm, schemaName string) error {
 	if realm == nil {
 		return fmt.Errorf("desired realm is nil")
@@ -66,8 +69,8 @@ func remapDesiredSchema(realm *schema.Realm, schemaName string) error {
 	}
 	var source *schema.Schema
 	for _, candidate := range realm.Schemas {
-		if candidate.Name != defaultSchema {
-			return fmt.Errorf("desired realm contains schema %q; schema-scoped bundles must declare only %q", candidate.Name, defaultSchema)
+		if candidate.Name != defaultSchema && candidate.Name != schemaName {
+			return fmt.Errorf("desired realm contains schema %q; schema-scoped bundles must declare only %q or %q", candidate.Name, defaultSchema, schemaName)
 		}
 		source = candidate
 	}

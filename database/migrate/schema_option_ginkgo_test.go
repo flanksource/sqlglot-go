@@ -82,4 +82,9 @@ var _ = Describe("schema-scoped migrations", func() {
 		Expect(realm.Schemas[0].Name).To(Equal("agent_namespace_context"))
 		Expect(table.Schema).To(BeIdenticalTo(realm.Schemas[0]))
 	})
+
+	It("accepts a bundle that already declares the selected schema and no other", func() {
+		Expect(remapDesiredSchema(schema.NewRealm(schema.New("tenant")), "tenant")).To(Succeed())
+		Expect(remapDesiredSchema(schema.NewRealm(schema.New("other")), "tenant")).To(MatchError(ContainSubstring(`"other"`)))
+	})
 })

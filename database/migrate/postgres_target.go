@@ -87,7 +87,7 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	}
 	for _, d := range declarations.Definitions {
 		if d.Name.Schema != cfg.schema {
-			return schemaStep{}, fmt.Errorf("%s %s: schema-scoped bundles cannot remap %s SQL from %s to %s", d.Kind, d.Name.Name, d.Kind, d.Name.Schema, cfg.schema)
+			return schemaStep{}, fmt.Errorf("%s %s: schema-scoped bundles cannot remap %s SQL from %s to %s; declare schema %q in the HCL and qualify the SQL with it", d.Kind, d.Name.Name, d.Kind, d.Name.Schema, cfg.schema, cfg.schema)
 		}
 		desired.Definitions = append(desired.Definitions, d)
 	}

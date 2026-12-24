@@ -129,6 +129,17 @@ table "person" {
 		Expect(scalarOf(ctx, db, "SELECT greet()")).To(Equal("Ada"))
 		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
 	})
+	It("creates functions and views in a selected schema the bundle declares itself", func(ctx SpecContext) {
+		hcl := strings.NewReplacer(`schema "public"`, `schema "tenant"`, "schema.public", "schema.tenant", "public.", "tenant.").Replace(people + fn + view)
+		opts := []Option{WithDir("db"), WithSchema("tenant")}
+		for range 2 {
+			Expect(Apply(ctx, dsn, hclBundle(hcl, nil), opts...)).To(Succeed())
+		}
+		mustExecAll(ctx, db, "INSERT INTO tenant.person VALUES (1, 'Ada')")
+		Expect(scalarOf(ctx, db, "SELECT label FROM tenant.names")).To(Equal("Ada"))
+		Expect(scalarOf(ctx, db, "SELECT (to_regclass('public.person') IS NULL)::text")).To(Equal("true"))
+		Expect(Apply(ctx, dsn, hclBundle(people+fn+view, nil), opts...)).To(MatchError(ContainSubstring(`declare schema "tenant"`)))
+	})
 	It("refuses the target as a shadow even with a different connection string", func(ctx SpecContext) {
 		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(people+fn+view, nil), WithDir("db"), WithShadowDatabaseURL(dsn+"&application_name=shadow"))
 		Expect(err).To(MatchError(ContainSubstring("distinct from target")))
