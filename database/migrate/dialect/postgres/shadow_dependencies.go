@@ -23,6 +23,8 @@ edges(cls,obj,ref,id) AS (
  SELECT coalesce(CASE WHEN r.oid IS NOT NULL THEN 'pg_class'::regclass END,d.classid),coalesce(r.ev_class,d.objid),d.refclassid,d.refobjid
  FROM pg_depend d LEFT JOIN pg_rewrite r ON d.classid='pg_rewrite'::regclass AND d.objid=r.oid AND r.rulename='_RETURN'
  WHERE d.deptype IN ('n','e') AND d.refobjid>=16384
+ -- The shadow uses ordinary tables, so it needs the columns but not the foreign server.
+ AND NOT (d.classid='pg_class'::regclass AND d.refclassid='pg_foreign_server'::regclass)
  UNION ALL SELECT 'pg_type'::regclass,oid,'pg_class'::regclass,typrelid FROM pg_type WHERE typrelid>=16384
  UNION ALL SELECT 'pg_type'::regclass,oid,'pg_type'::regclass,typelem FROM pg_type WHERE typelem>=16384
  UNION ALL SELECT 'pg_type'::regclass,rngmultitypid,'pg_type'::regclass,rngtypid FROM pg_range WHERE rngtypid>=16384

@@ -56,6 +56,12 @@ table "person" {
 	},
 		Entry("primary keys", `CREATE TABLE source (id int, tenant int, label text, PRIMARY KEY (tenant,id))`, `SELECT id, label FROM source GROUP BY tenant,id`),
 		Entry("column collations", `CREATE TABLE source (label text COLLATE "C")`, `SELECT label FROM source`),
+		Entry("foreign tables without their server or wrapper", `
+			CREATE FOREIGN DATA WRAPPER test_fdw NO HANDLER;
+			CREATE SERVER remote FOREIGN DATA WRAPPER test_fdw;
+			CREATE TYPE ticket_state AS ENUM ('open', 'closed');
+			CREATE FOREIGN TABLE source (state ticket_state, label text COLLATE "C") SERVER remote`,
+			`SELECT state, label FROM source`),
 		Entry("aggregates", `CREATE FUNCTION accumulate(int,int) RETURNS int LANGUAGE SQL RETURN $1+$2; CREATE AGGREGATE total(int) (SFUNC=accumulate, STYPE=int, INITCOND='0')`, `SELECT total(id) AS n FROM person`),
 		Entry("range types", `CREATE TYPE price AS RANGE (subtype=numeric); CREATE TABLE source (cost price)`, `SELECT cost FROM source`),
 		Entry("composite types containing ranges", `CREATE TYPE price AS RANGE (subtype=numeric); CREATE TYPE offer AS (cost price); CREATE TABLE source (item offer)`, `SELECT (item).cost FROM source`),

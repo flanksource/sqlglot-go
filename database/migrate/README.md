@@ -93,7 +93,7 @@ for _, d := range s.Definitions {
 
 On PostgreSQL 17, planning reads the target catalogs without creating anything on the target. It builds the desired schema under its real names in a separate **shadow database**, copying the structure of external dependencies without their rows. PostgreSQL prints both sides of the comparison for functions, views, checks, defaults and index expressions. The planner compares definitions without evaluating defaults, so `1 + 1` and `2` are different defaults.
 
-Table-only bundles skip the shadow database when there are no differing expressions to compare. They can run offline or as root without extra configuration in that case. Functions and views always need PostgreSQL to resolve their dependencies.
+Table-only bundles skip the shadow database when there are no differing expressions to compare. PostgreSQL often stores `CHECK` constraints and some column defaults with different text from the HCL. When the text differs, the planner starts the shadow **on every run**, even when the plan is empty. Containers running as root need `--shadow-database-url` for those tables. Functions and views always need the shadow to resolve their dependencies.
 
 By default, `embedded-postgres` downloads PostgreSQL 17 on first use and caches the binary archive. Each operation that needs a shadow uses a fresh cluster and removes it afterward. For offline use, root processes or extra extensions, pass `WithShadowDatabaseURL(url)` to `PreviewBundle` and `Apply`, set `SQLGLOT_SHADOW_DATABASE_URL`, or use `--shadow-database-url` on the CLI. Use a dedicated, empty PostgreSQL 17 database with the required extensions available. The planner rejects the target itself and rolls back the shadow transaction on success, error and cancellation.
 
