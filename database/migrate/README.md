@@ -64,7 +64,7 @@ Use a literal SELECT. Unqualified relations resolve in the declared schema. `dep
 
 Omit columns to infer outputs, using `AS` aliases for expressions. Otherwise declare the full ordered output list, using simple types or `sql("numeric(12,2)")`. These types describe the catalog and do not cast the SELECT. Stars expand against complete declared sources in column order. Use explicit projections to keep the output stable as a source grows. Materialized views and top-level set operations are unsupported.
 
-## Offline PostgreSQL 17 DDL
+## Offline PostgreSQL DDL
 
 Use `database/migrate/dialect/postgres` to render an ordinary view or function without a connection. `CreateStatements` returns the `CREATE` statement followed by a separate `COMMENT ON` statement when applicable. It does not sort dependencies or execute SQL.
 
@@ -91,11 +91,11 @@ for _, d := range s.Definitions {
 }
 ```
 
-On PostgreSQL 17, planning reads the target catalogs without creating anything on the target. It builds the desired schema under its real names in a separate **shadow database**, copying the structure of external dependencies without their rows. PostgreSQL prints both sides of the comparison for functions, views, checks, defaults and index expressions. The planner compares definitions without evaluating defaults, so `1 + 1` and `2` are different defaults.
+On PostgreSQL 16, 17 and 18, planning reads the target catalogs without creating anything on the target. It builds the desired schema under its real names in a separate **shadow database**, copying the structure of external dependencies without their rows. PostgreSQL prints both sides of the comparison for functions, views, checks, defaults and index expressions. The planner compares definitions without evaluating defaults, so `1 + 1` and `2` are different defaults.
 
 Table-only bundles skip the shadow database when there are no differing expressions to compare. PostgreSQL often stores `CHECK` constraints and some column defaults with different text from the HCL. When the text differs, the planner starts the shadow **on every run**, even when the plan is empty. Containers running as root need `--shadow-database-url` for those tables. Functions and views always need the shadow to resolve their dependencies.
 
-By default, `embedded-postgres` downloads PostgreSQL 17 on first use and caches the binary archive. Each operation that needs a shadow uses a fresh cluster and removes it afterward. For offline use, root processes or extra extensions, pass `WithShadowDatabaseURL(url)` to `PreviewBundle` and `Apply`, set `SQLGLOT_SHADOW_DATABASE_URL`, or use `--shadow-database-url` on the CLI. Use a dedicated, empty PostgreSQL 17 database with the required extensions available. The planner rejects the target itself and rolls back the shadow transaction on success, error and cancellation.
+By default, the planner detects the target's major version. `embedded-postgres` downloads that version on first use and caches the binary archive. Each operation that needs a shadow uses a fresh cluster and removes it afterward. For offline use, root processes or extra extensions, pass `WithShadowDatabaseURL(url)` to `PreviewBundle` and `Apply`, set `SQLGLOT_SHADOW_DATABASE_URL`, or use `--shadow-database-url` on the CLI. Use a dedicated, empty database with the target's major version and the required extensions available. The planner rejects the target itself and rolls back the shadow transaction on success, error and cancellation.
 
 The planner matches [functions](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and preserves omitted overloads. Preview validates views against the desired signatures, including return type changes and argument defaults. Removing a default requires a guarded rebuild. When a bundle declares functions, `Apply` runs tables, functions and views in one transaction. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
 

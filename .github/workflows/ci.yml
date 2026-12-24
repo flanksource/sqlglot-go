@@ -43,6 +43,11 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,15 +60,24 @@ jobs:
         if: matrix.database == 'postgres'
         with:
           path: ~/.embedded-postgres-go/*.txz
-          key: embedded-postgres-17-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod') }}
+          key: embedded-postgres-16-17-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod') }}
       - name: Check embedded and supplied PostgreSQL shadows
         if: matrix.database == 'postgres'
         env:
           SQLGLOT_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
           SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL: postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable
         run: |
-          psql "$SQLGLOT_TEST_POSTGRES_URL" -c 'CREATE DATABASE sqlglot_shadow'
-          go test -tags integration ./database/migrate -ginkgo.focus='cleans up shadow objects without executing defaults'
+          for url in "$SQLGLOT_TEST_POSTGRES_URL" "$SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL"; do
+            psql "$url" -c 'CREATE DATABASE sqlglot_shadow'
+            SQLGLOT_TEST_POSTGRES_URL=$url go test -count=1 -tags integration ./database/migrate -ginkgo.focus='cleans up shadow objects without executing defaults'
+          done
+          (
+            export SQLGLOT_TEST_POSTGRES_URL=$SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL
+            export SQLGLOT_SHADOW_DATABASE_URL=postgres://postgres@127.0.0.1:5433/sqlglot_shadow?sslmode=disable
+            unset SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL
+            go test -tags integration ./database/migrate -ginkgo.focus='PostgreSQL function'
+            go test -tags integration ./database/migrate/dialect/postgres
+          )
           export SQLGLOT_SHADOW_DATABASE_URL=postgres://postgres@127.0.0.1:5432/sqlglot_shadow?sslmode=disable
           go test -p 1 -tags integration ./database/migrate ./database/migrate/workflow -ginkgo.focus='PostgreSQL function'
           echo "SQLGLOT_SHADOW_DATABASE_URL=$SQLGLOT_SHADOW_DATABASE_URL" >> "$GITHUB_ENV"

@@ -139,7 +139,7 @@ table "person" {
 			Skip("requires a second PostgreSQL major version")
 		}
 		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(people+fn+view, nil), WithDir("db"), WithShadowDatabaseURL(url))
-		Expect(err).To(MatchError(ContainSubstring("target major version 17, shadow major version")))
+		Expect(err).To(MatchError(And(ContainSubstring("shadow database is PostgreSQL"), ContainSubstring("but the target is PostgreSQL"))))
 	})
 	It("names the required extension when the shadow cannot install it", func(ctx SpecContext) {
 		url, shadow := newPostgresDatabase(ctx)
