@@ -66,7 +66,7 @@ func sqliteSchemaStep(schemaFS fs.FS, config options) (schemaStep, error) {
 	if len(scripts) > 0 {
 		return schemaStep{}, errors.New("SQLite migrations do not support SQL migration files")
 	}
-	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: config.dir, Input: config.input})
+	loaded, err := loadHCL(hclSource{Dialect: sqlitedialect.Name, FS: schemaFS, Dir: config.dir, Input: config.input})
 	if err != nil {
 		return schemaStep{}, err
 	}

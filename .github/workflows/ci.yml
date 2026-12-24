@@ -59,6 +59,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      postgres18:
+        image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:18' || '' }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,6 +83,13 @@ jobs:
         with:
           path: ~/.embedded-postgres-go/*.txz
           key: embedded-postgres-16-17-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod') }}
+      - name: Check PostgreSQL table properties on 16, 17 and 18
+        if: matrix.database == 'postgres'
+        run: |
+          for port in 5433 5432 5434; do
+            export SQLGLOT_TEST_POSTGRES_URL="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
+            go test -count=1 -tags integration ./database/migrate ./database/migrate/dialect/postgres ./database/migrate/workflow -ginkgo.focus='PostgreSQL table properties'
+          done
       - name: Check embedded and supplied PostgreSQL shadows
         if: matrix.database == 'postgres'
         env:

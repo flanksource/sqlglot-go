@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/migrate"
@@ -30,14 +31,85 @@ UNION ALL SELECT c.relname, 'row level security' FROM pg_class c JOIN pg_namespa
 UNION ALL SELECT c.relname, 'table inheritance' FROM pg_inherits i JOIN pg_class c ON c.oid IN (i.inhrelid, i.inhparent)
  JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1`
 
-// constraintFeatures lists the constraints whose kind or property the native
-// snapshot cannot hold. Each is refused as a member of its table: a script can
-// own the property (ALTER CONSTRAINT ... DEFERRABLE), and PostgreSQL keeps it
-// across every ALTER TABLE that leaves the constraint alone, so only a change
-// to the constraint itself is refused.
+// Only validated foreign keys can relinquish their deferrability refusal.
 const constraintFeatures = `
-SELECT c.relname, k.conname FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = $1 AND k.contype <> 't' AND (k.contype = 'x' OR k.condeferrable OR NOT k.convalidated)`
+SELECT c.relname, k.conname, k.contype = 'f', k.condeferrable, k.condeferred, k.convalidated
+ FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = $1 AND k.contype <> 't' AND (k.contype IN ('f','x') OR k.condeferrable OR NOT k.convalidated)`
+
+func readTableProperties(ctx context.Context, q engine.Querier, schemaName string, extras *atlasdriver.Extras) (returnErr error) {
+	rows, err := q.QueryContext(ctx, `SELECT c.relname, c.relpersistence = 'u', o.option_name,
+ CASE WHEN o.option_name = 'autovacuum_enabled' THEN o.option_value::boolean::text ELSE o.option_value END
+ FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ LEFT JOIN LATERAL pg_options_to_table(c.reloptions) o
+ ON o.option_name = 'fillfactor' OR starts_with(o.option_name, 'autovacuum_')
+ WHERE n.nspname = $1 AND c.relkind = 'r'`, schemaName)
+	if err != nil {
+		return err
+	}
+	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
+	extras.Tables = make(atlasdriver.TableProperties)
+	for rows.Next() {
+		var name string
+		var unlogged bool
+		var key, val sql.NullString
+		if err := rows.Scan(&name, &unlogged, &key, &val); err != nil {
+			return err
+		}
+		t := extras.Tables[name]
+		t.Unlogged = &unlogged
+		if key.Valid {
+			if t.StorageParams == nil {
+				t.StorageParams = make(map[string]string)
+			}
+			// reloptions retains the spelling supplied by scripts (e.g. 0.050).
+			if n, err := strconv.ParseFloat(val.String, 64); err == nil {
+				val.String = strconv.FormatFloat(n+0, 'f', -1, 64)
+			}
+			t.StorageParams[key.String] = val.String
+		}
+		extras.Tables[name] = t
+	}
+	return rows.Err()
+}
+
+func readConstraints(ctx context.Context, q engine.Querier, schemaName string, extras *atlasdriver.Extras) (returnErr error) {
+	rows, err := q.QueryContext(ctx, constraintFeatures, schemaName)
+	if err != nil {
+		return err
+	}
+	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
+	for rows.Next() {
+		var table, name string
+		var foreign, deferrable, deferred, valid bool
+		if err := rows.Scan(&table, &name, &foreign, &deferrable, &deferred, &valid); err != nil {
+			return err
+		}
+		if foreign {
+			mode := "NOT_DEFERRABLE"
+			if deferred {
+				mode = "INITIALLY_DEFERRED"
+			} else if deferrable {
+				mode = "INITIALLY_IMMEDIATE"
+			}
+			t := extras.Tables[table]
+			if t.Deferrable == nil {
+				t.Deferrable = make(map[string]string)
+			}
+			t.Deferrable[name] = mode
+			extras.Tables[table] = t
+			if valid && !deferrable {
+				continue
+			}
+		}
+		extras.Refusals = append(extras.Refusals, engine.Refusal{
+			Object: migrate.Name{Schema: schemaName, Name: table}, Member: name,
+			DeferrableFK: foreign && valid && deferrable,
+			Reason:       fmt.Sprintf("constraint %s is an exclusion, deferrable or not validated constraint", name),
+		})
+	}
+	return rows.Err()
+}
 
 // otherObjects lists objects of the schema the dialect does not manage; the
 // second column names the kind, which becomes the refusal's member so a
@@ -70,15 +142,11 @@ func (backend) Extras(ctx context.Context, q engine.Querier, schemaName string) 
 	for _, t := range tables {
 		extras.Refusals = append(extras.Refusals, engine.Refusal{Object: migrate.Name{Schema: schemaName, Name: t[0]}, Reason: t[1]})
 	}
-	constraints, err := queryPairs(ctx, q, constraintFeatures, schemaName)
-	if err != nil {
-		return extras, fmt.Errorf("inspect constraint features: %w", err)
+	if err := readTableProperties(ctx, q, schemaName, &extras); err != nil {
+		return extras, fmt.Errorf("inspect table properties: %w", err)
 	}
-	for _, k := range constraints {
-		extras.Refusals = append(extras.Refusals, engine.Refusal{
-			Object: migrate.Name{Schema: schemaName, Name: k[0]}, Member: k[1],
-			Reason: fmt.Sprintf("constraint %s is an exclusion, deferrable or not validated constraint", k[1]),
-		})
+	if err := readConstraints(ctx, q, schemaName, &extras); err != nil {
+		return extras, fmt.Errorf("inspect constraint features: %w", err)
 	}
 	others, err := queryPairs(ctx, q, otherObjects, schemaName)
 	if err != nil {

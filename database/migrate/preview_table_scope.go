@@ -19,7 +19,7 @@ func previewSelectedTables(ctx context.Context, db *sql.DB, dialect string, file
 	if err != nil || !present {
 		return nil, err
 	}
-	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, PartialInSource: dialect == "sqlserver"})
+	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, Dialect: dialect})
 	if err != nil {
 		return nil, err
 	}

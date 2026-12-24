@@ -18,6 +18,10 @@ type definitionDiff struct {
 }
 
 func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff, error) {
+	tables, err := diffProperties(current, desired, tables)
+	if err != nil {
+		return nil, err
+	}
 	p := &definitionDiff{Diff: tables, definitions: map[string]migrate.Definition{}}
 	// Only declarations are managed. Even in complete scope, an absent
 	// declaration says nothing about who owns the live view or overload.

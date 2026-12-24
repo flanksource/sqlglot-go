@@ -43,6 +43,40 @@ Unknown URI schemes written as `scheme://...` fail instead of being passed to Po
 
 `db.NewGorm` uses the same DSN resolver, so migration and application connections cannot disagree about the target.
 
+## PostgreSQL table properties
+
+Declare only the properties you want HCL to manage. Omitting any of them, even from a complete table, leaves its live value alone. SQLite and SQL Server reject these declarations.
+
+```hcl
+schema "public" {}
+table "accounts" {
+  schema = schema.public
+  column "id" { type = integer }
+  primary_key { columns = [column.id] }
+}
+table "staging" {
+  schema   = schema.public
+  unlogged = true
+  storage_params {
+    fillfactor                     = 80
+    autovacuum_enabled             = true
+    autovacuum_vacuum_scale_factor = 0.05
+  }
+  column "account_id" { type = integer }
+  foreign_key "staging_account" {
+    columns     = [column.account_id]
+    ref_columns = [table.accounts.column.id]
+    deferrable  = INITIALLY_DEFERRED
+  }
+}
+```
+
+`INITIALLY_DEFERRED` checks the key at commit by default. `INITIALLY_IMMEDIATE` checks it after each statement by default. Both allow `SET CONSTRAINTS` to change the timing. Use `NOT_DEFERRABLE` to restore PostgreSQL's default. If a script made the key deferrable, declare its timing before making a change that recreates the key.
+
+`storage_params` accepts `fillfactor` (10–100) and PostgreSQL's per-table `autovacuum_*` parameters (`autovacuum_vacuum_max_threshold` requires PostgreSQL 18). To reset one parameter to the server default, set it to `null`, for example `fillfactor = null`. After applying, remove that line to stop managing it. Other parameters keep their values.
+
+Use `unlogged = false` to restore logging. **Changing persistence rewrites the entire table under an ACCESS EXCLUSIVE lock**, blocking reads and writes. Unlogged tables lose their contents after a crash and do not replicate to standby servers.
+
 ## PostgreSQL SQL definitions
 
 Use `migrate.Apply(ctx, dsn, schemaFS, migrate.WithDefinitions("definitions"))` or `sqlglot migrate plan --bundle . --definitions definitions --dsn ...` to manage ordinary views, functions, triggers and function permissions alongside HCL tables. The directory is relative to the bundle filesystem root, independent of `WithDir`. Its `.sql` files describe desired state and never run as scripts.

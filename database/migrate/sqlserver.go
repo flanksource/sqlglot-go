@@ -138,7 +138,7 @@ func sqlServerTables(schemaFS fs.FS, cfg options) (*schema.Realm, security.PlanR
 	if !found {
 		return schema.NewRealm(schema.New(sqlServerSchema)), none, nil
 	}
-	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: cfg.dir, Input: cfg.input, PartialInSource: true})
+	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: cfg.dir, Input: cfg.input, Dialect: "sqlserver"})
 	if err != nil {
 		return nil, none, err
 	}

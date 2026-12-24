@@ -28,10 +28,7 @@ type hclSource struct {
 	Dir        string
 	Input      map[string]cty.Value
 	AllowEmpty bool
-	// PartialInSource keeps the `partial` table attribute in the evaluated source
-	// for a target whose own evaluator reads it (SQL Server). The Atlas
-	// evaluators of PostgreSQL and SQLite ignore it, so it is read here and left out.
-	PartialInSource bool
+	Dialect    string
 }
 
 // loadedHCL is a bundle's HCL, read and checked before the database is touched.
@@ -43,7 +40,8 @@ type loadedHCL struct {
 	// Declared are the tables and sequences the bundle declares.
 	Declared security.Objects
 	// Partial names the tables declared `partial = true`.
-	Partial map[string]bool
+	Partial    map[string]bool
+	Properties atlasdriver.TableProperties
 }
 
 func loadHCL(src hclSource) (loadedHCL, error) {
@@ -63,7 +61,7 @@ func loadHCL(src hclSource) (loadedHCL, error) {
 	if err != nil {
 		return loadedHCL{}, err
 	}
-	out := loadedHCL{FS: src.FS, Parser: hclparse.NewParser(), Security: spec, Partial: map[string]bool{}}
+	out := loadedHCL{FS: src.FS, Parser: hclparse.NewParser(), Security: spec, Partial: map[string]bool{}, Properties: atlasdriver.TableProperties{}}
 	for _, file := range files {
 		for _, block := range file.body.Blocks {
 			if n := len(block.Labels); n > 0 && block.Type == "table" {
@@ -80,8 +78,11 @@ func loadHCL(src hclSource) (loadedHCL, error) {
 			out.Partial[name] = true
 		}
 		source := evaluableSource(file, repeated)
-		if !src.PartialInSource {
+		if src.Dialect != "sqlserver" { // The SQL Server evaluator reads partial itself.
 			source = atlasdriver.BlankPartial(source, partial)
+		}
+		if err := out.Properties.Read(src.Dialect, file.body, ctx, source); err != nil {
+			return loadedHCL{}, err
 		}
 		if _, diagnostics := out.Parser.ParseHCL(source, file.name); diagnostics.HasErrors() {
 			return loadedHCL{}, diagnostics

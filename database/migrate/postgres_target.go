@@ -55,7 +55,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 	if err != nil {
 		return postgresBundle{}, err
 	}
-	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != ""})
+	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != ""})
 	if err != nil {
 		return postgresBundle{}, err
 	}
@@ -91,6 +91,7 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	if err != nil {
 		return schemaStep{}, err
 	}
+	loaded.Properties.Attach(&desired)
 	for _, d := range declarations.Definitions {
 		if d.Name.Schema != cfg.schema {
 			return schemaStep{}, fmt.Errorf("%s %s: schema-scoped bundles cannot remap %s SQL from %s to %s; declare schema %q in the HCL and qualify the SQL with it", d.Kind, d.Name.Name, d.Kind, d.Name.Schema, cfg.schema, cfg.schema)
@@ -123,15 +124,12 @@ func applyPostgres(ctx context.Context, connection string, schemaFS fs.FS, cfg o
 	if err != nil {
 		return err
 	}
-	// With definitions, defer schema creation until we know which scripts run.
-	var scopedConnection string
-	if cfg.schema != defaultSchema && cfg.definitions != "" {
+	scopedConnection := connection
+	if cfg.schema != defaultSchema {
 		scopedConnection, err = ConnectionForSchema(connection, cfg.schema)
-	} else {
-		scopedConnection, err = prepareSchemaConnection(ctx, schemaConnectionOptions{Connection: connection, Schema: cfg.schema})
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 	db, err := sql.Open("postgres", scopedConnection)
 	if err != nil {
@@ -189,6 +187,15 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	defer func() { returnErr = errors.Join(returnErr, closeShadow()) }()
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("connect SQL migration database: %w", err)
+	}
+	if err := pgdialect.CheckStorageVersion(ctx, db, b.step.Desired); err != nil {
+		return err
+	}
+	// With definitions, defer schema creation until we know which scripts run.
+	if cfg.schema != defaultSchema && cfg.definitions == "" {
+		if _, err := db.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+pq.QuoteIdentifier(cfg.schema)); err != nil {
+			return fmt.Errorf("create schema %q: %w", cfg.schema, err)
+		}
 	}
 	scope := migrationScope(cfg.schema, cfg.name)
 	selected, err := selectScripts(ctx, db, scope, b.scripts)

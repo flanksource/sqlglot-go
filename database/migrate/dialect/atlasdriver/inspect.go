@@ -150,6 +150,7 @@ func (d *Dialect) assemble(s *schema.Schema, extras Extras, sc scoped) (engine.I
 		return engine.Inspection{}, err
 	}
 	proj.Native = native
+	extras.Tables.Attach(&proj)
 	for _, def := range extras.Definitions {
 		if sc.has(def.Name) {
 			proj.Definitions = append(proj.Definitions, def)

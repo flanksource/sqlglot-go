@@ -61,6 +61,36 @@ var _ = Describe("PostgreSQL bundle planned through the engine", Label("integrat
 		return preview.Artifact.Units
 	}
 
+	It("tracks PostgreSQL table properties in preview, the ledger and template fingerprints", func(ctx SpecContext) {
+		bundle := hclBundle(jobsHCL(`"new"`, `storage_params { fillfactor = 70 }`), nil)
+		provisioner := NewProvisioner(bundle, WithDir("db"))
+		before, err := provisioner.Fingerprint(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apply(ctx, bundle, WithDetectDrift(false))).To(Succeed())
+		bundle["db/schema.hcl"] = bundleFile(jobsHCL(`"new"`, `storage_params { fillfactor = 85 }`))
+		after, err := provisioner.Fingerprint(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after).NotTo(Equal(before))
+		Expect(pending(ctx, bundle)).To(HaveLen(1))
+		Expect(apply(ctx, bundle, WithDetectDrift(false))).To(Succeed())
+		Expect(pending(ctx, bundle)).To(BeEmpty())
+		mustExecAll(ctx, db, "ALTER TABLE jobs RESET (fillfactor)")
+		Expect(apply(ctx, bundle, WithDetectDrift(true))).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT reloptions::text FROM pg_class WHERE oid = 'jobs'::regclass`)).To(Equal("{fillfactor=85}"))
+	})
+
+	It("validates PostgreSQL table properties before creating a schema or ledger", func(ctx SpecContext) {
+		bundle := hclBundle(jobsHCL(`"new"`, `storage_params { autovacuum_vacuum_max_threshold = 100 }`), nil)
+		err := apply(ctx, bundle, WithSchema("tenant_a"))
+		if scalarOf(ctx, db, `SELECT current_setting('server_version_num')::int / 10000`) == "18" {
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pending(ctx, bundle, WithSchema("tenant_a"))).To(BeEmpty())
+		} else {
+			Expect(err).To(MatchError(ContainSubstring("requires PostgreSQL 18")))
+			Expect(scalarOf(ctx, db, `SELECT count(*) FROM pg_namespace WHERE nspname = 'tenant_a'`)).To(Equal("0"))
+		}
+	})
+
 	It("previews and applies a declared view over a table owned by another bundle", func(ctx SpecContext) {
 		mustExecAll(ctx, db, "CREATE TABLE external_items(id int)", "INSERT INTO external_items VALUES (7)")
 		bundle := hclBundle(`schema "public" {}

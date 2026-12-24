@@ -51,13 +51,17 @@ func ReadPartial(file string, body *hclsyntax.Body, ctx *hcl.EvalContext) ([]Par
 func BlankPartial(data []byte, tables []PartialTable) []byte {
 	out := slices.Clone(data)
 	for _, t := range tables {
-		for i := t.Range.Start.Byte; i < t.Range.End.Byte && i < len(out); i++ {
-			if out[i] != '\n' && out[i] != '\r' {
-				out[i] = ' '
-			}
-		}
+		blankRange(out, t.Range)
 	}
 	return out
+}
+
+func blankRange(out []byte, r hcl.Range) {
+	for i := r.Start.Byte; i < r.End.Byte && i < len(out); i++ {
+		if out[i] != '\n' && out[i] != '\r' {
+			out[i] = ' '
+		}
+	}
 }
 
 // PartialNames lists the tables declared `partial = true`.
@@ -85,13 +89,25 @@ func WithPartial(s migrate.Schema, names map[string]bool) migrate.Schema {
 // names the file, line and table of a value that is not a boolean) and returns
 // the document without them, and the names of the tables declared partial.
 func SplitPartial(file, source string) (string, map[string]bool, error) {
+	return TableProperties(nil).Split("", file, source)
+}
+
+// Split reads a standalone document, returning Atlas input and partial names.
+func (props TableProperties) Split(dialect, file, source string) (string, map[string]bool, error) {
 	parsed, diagnostics := hclsyntax.ParseConfig([]byte(source), file, hcl.Pos{Line: 1, Column: 1})
 	if diagnostics.HasErrors() {
 		return "", nil, fmt.Errorf("parse %s: %s", file, diagnostics.Error())
 	}
-	tables, err := ReadPartial(file, parsed.Body.(*hclsyntax.Body), nil)
+	body := parsed.Body.(*hclsyntax.Body)
+	tables, err := ReadPartial(file, body, nil)
 	if err != nil {
 		return "", nil, err
 	}
-	return string(BlankPartial([]byte(source), tables)), PartialNames(tables), nil
+	data := BlankPartial([]byte(source), tables)
+	if props != nil {
+		if err := props.Read(dialect, body, nil, data); err != nil {
+			return "", nil, err
+		}
+	}
+	return string(data), PartialNames(tables), nil
 }
