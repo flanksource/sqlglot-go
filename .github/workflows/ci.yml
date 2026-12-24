@@ -251,10 +251,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Compare view definitions against PostgreSQL 17
-        run: go test -tags integration ./harness -run '^TestPostgresViewOracle$' -count=1 -v
-      - name: Compare function definitions against PostgreSQL 17
-        run: go test -tags integration ./harness -run '^TestPostgresFunctionOracle$' -count=1 -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

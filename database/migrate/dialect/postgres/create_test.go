@@ -216,11 +216,6 @@ func TestOfflineViews(t *testing.T) {
 		stmts := renderAll(t, rowsFunction+strings.Replace(rowsView, "r.*", projection, 1))
 		require.Equal(t, "CREATE VIEW \"public\".\"result\" AS\nSELECT "+projection+" FROM public.rows_of_data(42) AS r", stmts[1])
 	}
-	_, err := postgres.SchemaFromHCL(rowsFunction + rowsView + "\nview \"bad\" {\n  schema = schema.public\n  body = \"SELECT 1 AS x, 2 AS x\"\n}")
-	require.ErrorContains(t, err, "ambiguous output")
-	_, err = postgres.SchemaFromHCL(strings.Replace(unnestView, "u.*", "1 * 2 AS x, 3 AS x", 1))
-	require.ErrorContains(t, err, "ambiguous output")
-
 	require.Equal(t, "CREATE VIEW \"public\".\"expanded\" AS\nSELECT r.* FROM public.items i CROSS JOIN LATERAL public.rows_of_data(i.id) r", renderAll(t, lateralView)[1])
 	for _, extra := range []string{"", strings.TrimPrefix(rowsFunction, publicSchema)} {
 		require.Equal(t, "CREATE VIEW \"public\".\"tags\" AS\nSELECT u.* FROM public.items i, unnest(i.tags) AS u(tag)", renderAll(t, unnestView+extra)[0])

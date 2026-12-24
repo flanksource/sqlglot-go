@@ -1,14 +1,48 @@
+// Package pgview extracts PostgreSQL migration dependencies from SQL.
 package pgview
 
 import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/sqlglot"
 )
+
+type expr = sqlglot.Expression
+
+func child(e *expr, key string) *expr {
+	if e == nil {
+		return nil
+	}
+	v, _ := e.Args[key].(*expr)
+	return v
+}
+
+func expressions(e *expr) []*expr {
+	if e == nil {
+		return nil
+	}
+	list, _ := e.Args["expressions"].([]*expr)
+	return list
+}
+
+// PostgreSQL folds unquoted ASCII letters only.
+func foldIdentifiers(root *expr) {
+	for _, id := range root.FindAll("Identifier") {
+		if id.Args["quoted"] != true {
+			id.Set("this", strings.Map(func(r rune) rune {
+				if r >= 'A' && r <= 'Z' {
+					return r + ('a' - 'A')
+				}
+				return r
+			}, id.Name()))
+		}
+	}
+}
 
 // A non-recursive WITH item sees preceding items, but not itself or later
 // items. In particular WITH t AS (SELECT * FROM t) reads a real relation.
@@ -74,11 +108,11 @@ func SQLReferences(schema, body string, tables []migrate.Table, relation func(mi
 	script, _ := sqlglot.ParseMigrationScript(body, "postgres")
 	for _, root := range script.Statements {
 		foldIdentifiers(root)
-		norm := normalizer{local: scope{}}
+		sources := map[string][]migrate.Column{}
 		for _, t := range root.FindAll("Table") {
 			for _, table := range tables {
 				if table.Name.Name == t.Name() && table.Name.Schema == cmp.Or(child(t, "db").Name(), schema) {
-					norm.local[cmp.Or(child(t, "alias").Name(), t.Name())] = table.Columns
+					sources[cmp.Or(child(t, "alias").Name(), t.Name())] = table.Columns
 				}
 			}
 		}
@@ -114,7 +148,7 @@ func SQLReferences(schema, body string, tables []migrate.Table, relation func(mi
 			if e.Class == "Anonymous" {
 				types = make([]string, len(expressions(e)))
 				for i, arg := range expressions(e) {
-					types[i] = norm.typ(arg)
+					types[i] = argumentType(arg, sources)
 				}
 			}
 			call(n, types)
@@ -123,75 +157,36 @@ func SQLReferences(schema, body string, tables []migrate.Table, relation func(mi
 	}
 }
 
-// FromSchema resolves view outputs in dependency order. Functions are supplied
-// separately until they have declarations. Unknown expression types stay unknown.
-func FromSchema(schema string, s migrate.Schema, functions map[migrate.Name]string) (Catalog, error) {
-	c := Catalog{DefaultSchema: schema, Relations: make(map[migrate.Name][]migrate.Column), Functions: functions}
-	for _, t := range s.Tables {
-		if !t.Partial {
-			c.Relations[t.Name] = t.Columns
-		}
-	}
-	views := make(map[migrate.Name]migrate.Definition)
-	for _, d := range s.Definitions {
-		if d.View != nil {
-			views[d.Name] = d
-		}
-	}
-	visiting := map[migrate.Name]bool{}
-	var resolve func(migrate.Name) error
-	resolve = func(name migrate.Name) error {
-		d, ok := views[name]
-		if !ok {
-			return nil
-		}
-		if visiting[name] {
-			return fmt.Errorf("cyclic view dependency at %s.%s", name.Schema, name.Name)
-		}
-		visiting[name] = true
-		for _, dep := range d.Dependencies {
-			if err := resolve(dep); err != nil {
-				return err
+// Only narrow overload dependencies for simple, known arguments. Otherwise
+// keep all candidates and let PostgreSQL bind the call.
+func argumentType(arg *expr, sources map[string][]migrate.Column) string {
+	switch arg.Class {
+	case "Cast":
+		typ, _ := sqlglot.Generate(child(arg, "to"), "postgres")
+		return typ
+	case "Literal":
+		if arg.Args["is_string"] == false {
+			if _, err := strconv.ParseInt(arg.Name(), 10, 32); err == nil {
+				return "integer"
 			}
 		}
-		cols, err := c.viewColumns(d)
-		if err != nil {
-			return fmt.Errorf("view %s.%s: %w", name.Schema, name.Name, err)
+	case "Column":
+		qualifier := child(arg, "table").Name()
+		var typ string
+		for name, cols := range sources {
+			if qualifier != "" && qualifier != name {
+				continue
+			}
+			for _, col := range cols {
+				if col.Name == arg.Name() {
+					if typ != "" {
+						return ""
+					}
+					typ = col.Type
+				}
+			}
 		}
-		c.Relations[name] = cols
-		delete(views, name)
-		return nil
+		return typ
 	}
-	for _, d := range s.Definitions {
-		if err := resolve(d.Name); err != nil {
-			return Catalog{}, err
-		}
-	}
-	return c, nil
-}
-
-func (c Catalog) viewColumns(d migrate.Definition) ([]migrate.Column, error) {
-	root, err := sqlglot.ParseOne(d.SQL, "postgres")
-	if err != nil {
-		return nil, err
-	}
-	foldIdentifiers(root)
-	cols, err := c.outputs(root)
-	if err != nil {
-		return nil, err
-	}
-	if declared := d.View.Columns; len(declared) > 0 {
-		if len(declared) != len(cols) {
-			return nil, fmt.Errorf("declared %d columns but SELECT returns %d", len(declared), len(cols))
-		}
-		return declared, nil
-	}
-	seen := map[string]bool{}
-	for _, col := range cols {
-		if col.Name == "" || seen[col.Name] {
-			return nil, fmt.Errorf("ambiguous output %q: use distinct AS aliases or declare columns", col.Name)
-		}
-		seen[col.Name] = true
-	}
-	return cols, nil
+	return ""
 }

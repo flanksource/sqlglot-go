@@ -11,7 +11,6 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/internal/pgview"
 	"github.com/flanksource/sqlglot-go/migrate"
-	"github.com/flanksource/sqlglot-go/sqlglot"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclparse"
@@ -37,52 +36,7 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 	}
 	s = atlasdriver.WithPartial(s, partial)
 	s.Definitions = append(s.Definitions, declarations.Definitions...)
-	var views []migrate.Definition
-	for _, def := range declarations.Definitions {
-		if def.View != nil && !hasTableFunctionStar(def.SQL) {
-			views = append(views, def)
-		}
-	}
-	if len(views) != 0 {
-		// Keep early validation for self-contained schemas. A star over an
-		// external or partial relation needs the live catalog to expand it.
-		known := map[migrate.Name]bool{}
-		for _, t := range s.Tables {
-			known[t.Name] = !t.Partial
-		}
-		for _, v := range views {
-			known[v.Name] = true
-		}
-		for _, v := range views {
-			for _, n := range v.Dependencies {
-				if !known[n] {
-					return s, nil
-				}
-			}
-		}
-		if _, err := pgview.FromSchema(realm.Schemas[0].Name, migrate.Schema{Tables: s.Tables, Definitions: views}, nil); err != nil {
-			return migrate.Schema{}, err
-		}
-	}
 	return s, nil
-}
-
-// A star over a table function needs PostgreSQL's overload resolution. Omit
-// that view only from early output validation, never from the rendered schema.
-func hasTableFunctionStar(querySQL string) bool {
-	if !strings.Contains(querySQL, "*") {
-		return false
-	}
-	query, err := sqlglot.ParseOne(querySQL, "postgres")
-	if err != nil || len(query.FindAll("Star")) == 0 {
-		return false
-	}
-	for _, src := range query.FindAll("Table", "Lateral", "Unnest") {
-		if src.Class == "Unnest" || (src.This() != nil && src.This().Class != "Identifier" && src.This().Class != "Subquery") {
-			return true
-		}
-	}
-	return false
 }
 
 // EvalHCL consumes a bundle's parser. Keep views and functions out of Atlas's table
