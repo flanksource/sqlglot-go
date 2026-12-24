@@ -21,6 +21,8 @@ import (
 )
 
 type options struct {
+	shadowDatabaseURL string
+
 	dir           string
 	name          string
 	schema        string
@@ -39,6 +41,9 @@ type options struct {
 
 // Option configures an HCL migration.
 type Option func(*options)
+
+// WithShadowDatabaseURL uses a dedicated PostgreSQL database instead of starting an embedded server.
+func WithShadowDatabaseURL(url string) Option { return func(o *options) { o.shadowDatabaseURL = url } }
 
 // WithDir selects the root containing colocated HCL and SQL migrations.
 func WithDir(dir string) Option {

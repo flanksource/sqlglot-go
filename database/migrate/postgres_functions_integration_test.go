@@ -5,6 +5,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"os"
 	"strings"
 	"time"
 
@@ -83,7 +84,75 @@ table "person" {
 		Expect(scalarOf(ctx, db, "SELECT greet()")).To(Equal("Ada"))
 		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
 	})
-	It("rolls back scratch objects without executing defaults or bodies, even on a view error", func(ctx SpecContext) {
+	It("refuses the target as a shadow even with a different connection string", func(ctx SpecContext) {
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(people+fn+view, nil), WithDir("db"), WithShadowDatabaseURL(dsn+"&application_name=shadow"))
+		Expect(err).To(MatchError(ContainSubstring("distinct from target")))
+	})
+	It("refuses a different shadow major version before creating objects", func(ctx SpecContext) {
+		url := os.Getenv("SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL")
+		if url == "" {
+			Skip("requires a second PostgreSQL major version")
+		}
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(people+fn+view, nil), WithDir("db"), WithShadowDatabaseURL(url))
+		Expect(err).To(MatchError(ContainSubstring("target major version 17, shadow major version")))
+	})
+	It("names the required extension when the shadow cannot install it", func(ctx SpecContext) {
+		url, shadow := newPostgresDatabase(ctx)
+		mustExecAll(ctx, db, "CREATE EXTENSION hstore")
+		mustExecAll(ctx, shadow, `CREATE FUNCTION unavailable() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'unavailable'; END$$`, `CREATE EVENT TRIGGER unavailable ON ddl_command_start WHEN TAG IN ('CREATE EXTENSION') EXECUTE FUNCTION unavailable()`)
+		hcl := people + `view "attributes" {
+ schema = schema.public
+ body = "SELECT hstore('name','Ada') AS labels"
+}`
+		plan := func() error {
+			_, err := PreviewBundle(ctx, db, "postgres", hclBundle(hcl, nil), WithDir("db"), WithShadowDatabaseURL(url))
+			return err
+		}
+		Expect(plan()).To(MatchError(And(ContainSubstring("hstore"), ContainSubstring("--shadow-database-url"))))
+		mustExecAll(ctx, shadow, "DROP EVENT TRIGGER unavailable")
+		Expect(plan()).To(Succeed())
+		Expect(scalarOf(ctx, shadow, `SELECT count(*) FROM pg_extension WHERE extname='hstore'`)).To(Equal("0"))
+	})
+	It("plans on a read-only target with transitive external dependencies and cleans up on success and error", func(ctx SpecContext) {
+		shadowURL, shadow := newPostgresDatabase(ctx)
+		db.SetMaxOpenConns(1)
+		mustExecAll(ctx, db, "CREATE SCHEMA external",
+			"CREATE TYPE external.state AS ENUM ('ready')", "CREATE DOMAIN external.label AS text",
+			"CREATE TABLE external.items(name external.label, state external.state)", "INSERT INTO external.items VALUES ('Ada','ready')",
+			"CREATE VIEW external.labels AS SELECT name FROM external.items WHERE state='ready'",
+			"CREATE FUNCTION external.decorate(external.label) RETURNS text LANGUAGE SQL RETURN upper($1)",
+			"SET ROLE pg_read_all_data", "SET default_transaction_read_only=on")
+		hcl := people + fn + view + `view "summary" {
+ schema = schema.public
+ body = "SELECT external.decorate(name) AS decorated FROM external.labels"
+}`
+		for _, source := range []string{hcl, strings.Replace(hcl, "decorate(name)", "decorate(missing)", 1)} {
+			_, err := PreviewBundle(ctx, db, "postgres", hclBundle(source, nil), WithDir("db"), WithShadowDatabaseURL(shadowURL))
+			if source == hcl {
+				Expect(err).NotTo(HaveOccurred())
+			} else {
+				Expect(err).To(MatchError(ContainSubstring("missing")))
+			}
+			Expect(scalarOf(ctx, shadow, `SELECT (to_regnamespace('external') IS NULL AND to_regclass('person') IS NULL AND to_regprocedure('person_name(integer)') IS NULL)::text`)).To(Equal("true"))
+		}
+		Expect(scalarOf(ctx, db, `SELECT (to_regclass('person') IS NULL AND to_regprocedure('person_name(integer)') IS NULL)::text`)).To(Equal("true"))
+		mustExecAll(ctx, db, "RESET default_transaction_read_only", "RESET ROLE")
+		Expect(Apply(ctx, dsn, hclBundle(hcl, nil), WithDir("db"), WithShadowDatabaseURL(shadowURL))).To(Succeed())
+		Expect(scalarOf(ctx, db, "SELECT decorated FROM summary")).To(Equal("ADA"))
+	})
+	It("validates calls using a newly added default and rejects incompatible rebuilt results at preview", func(ctx SpecContext) {
+		Expect(apply(ctx, people+strings.Replace(defaults, `default = "Ada"`, "", 1))).To(Succeed())
+		hcl := people + defaults + `view "welcome" {
+ schema = schema.public
+ body = "SELECT upper(greet()) AS label"
+}`
+		Expect(preview(ctx, hcl).Warnings).To(BeEmpty())
+		Expect(apply(ctx, hcl)).To(Succeed())
+		bad := strings.NewReplacer("return = text", "return = integer", "SELECT who", "SELECT 1").Replace(hcl)
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(bad, nil), WithDir("db"))
+		Expect(err).To(MatchError(ContainSubstring("upper(integer)")))
+	})
+	It("cleans up shadow objects without executing defaults or bodies, even on a view error", func(ctx SpecContext) {
 		db.SetMaxOpenConns(1)
 		mustExecAll(ctx, db, "CREATE SEQUENCE probe")
 		hcl := people + strings.NewReplacer(`"Ada"`, `sql("nextval('probe')::text")`, "SELECT who", "SELECT nextval('probe')::text").Replace(defaults) + `view "welcome" {
@@ -100,27 +169,28 @@ table "person" {
 		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
 		Expect(scalarOf(ctx, db, "SELECT is_called::text FROM probe")).To(Equal("false"))
 	})
-	It("rolls back a new function when view binding is cancelled", func(ctx SpecContext) {
-		mustExecAll(ctx, db, "CREATE TABLE busy (id int)")
-		holder, err := db.BeginTx(ctx, nil)
+	It("cleans up the shadow when binding is cancelled", func(ctx SpecContext) {
+		shadowURL, shadow := newPostgresDatabase(ctx)
+		holder, err := shadow.BeginTx(ctx, nil)
 		Expect(err).NotTo(HaveOccurred())
 		defer holder.Rollback()
-		_, err = holder.ExecContext(ctx, "LOCK TABLE busy IN ACCESS EXCLUSIVE MODE")
+		_, err = holder.ExecContext(ctx, "CREATE TABLE person (id int)")
 		Expect(err).NotTo(HaveOccurred())
 		planning, cancel := context.WithCancel(ctx)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			hcl := people + fn + strings.Replace(view, "FROM public.person", "FROM public.busy", 1)
-			_, err := PreviewBundle(planning, db, "postgres", hclBundle(hcl, nil), WithDir("db"))
+			hcl := people + fn + view
+			_, err := PreviewBundle(planning, db, "postgres", hclBundle(hcl, nil), WithDir("db"), WithShadowDatabaseURL(shadowURL))
 			done <- err
 		}()
 		Eventually(func() string {
-			return scalarOf(ctx, db, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'CREATE TEMP VIEW%')::text`)
+			return scalarOf(ctx, shadow, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')::text`)
 		}).WithTimeout(3 * time.Second).Should(Equal("true"))
 		cancel()
 		Expect(<-done).To(HaveOccurred())
 		Expect(holder.Rollback()).To(Succeed())
+		Expect(scalarOf(ctx, shadow, `SELECT (to_regclass('person') IS NULL AND to_regprocedure('person_name(integer)') IS NULL)::text`)).To(Equal("true"))
 		Expect(scalarOf(ctx, db, `SELECT (to_regprocedure('person_name(integer)') IS NULL)::text`)).To(Equal("true"))
 		Expect(apply(ctx, people+fn+view)).To(Succeed())
 	})
@@ -209,7 +279,7 @@ function "first_label" {
 		mustExecAll(ctx, db, "INSERT INTO person VALUES(7,'Ada')", "REVOKE EXECUTE ON FUNCTION person_name(integer) FROM PUBLIC", "GRANT EXECUTE ON FUNCTION person_name(integer) TO pg_monitor", "ALTER FUNCTION person_name(integer) OWNER TO pg_database_owner")
 		hcl := people + view + strings.NewReplacer("return = text", "return = integer", "SELECT name", "SELECT length(name)").Replace(fn)
 		for _, desired := range []string{hcl, strings.ReplaceAll(hcl, "person_id", "pid")} {
-			Expect(preview(ctx, desired).Warnings).To(ContainElement(ContainSubstring("pending validation")))
+			Expect(preview(ctx, desired).Warnings).To(BeEmpty())
 			Expect(apply(ctx, desired)).To(Succeed())
 			Expect(scalarOf(ctx, db, "SELECT label FROM names")).To(Equal("3"))
 			Expect(scalarOf(ctx, db, `SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='person_name(integer)'::regprocedure AND has_function_privilege('pg_monitor',oid,'EXECUTE') AND NOT has_function_privilege('pg_signal_backend',oid,'EXECUTE')`)).To(Equal("pg_database_owner"))

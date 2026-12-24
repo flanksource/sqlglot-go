@@ -30,7 +30,7 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
-	// A failed function or deferred view must roll back the tables too.
+	// A failed function or view must roll back the tables too.
 	functions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil })
 	if functions {
 		req.Atomic = true

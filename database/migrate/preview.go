@@ -3,10 +3,12 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
 
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	scriptserver "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
@@ -46,6 +48,8 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		return result, fmt.Errorf("schema filesystem is nil")
 	}
 	cfg := resolveOptions(opts)
+	ctx, closeShadow := postgres.ShadowSession(ctx, cfg.shadowDatabaseURL)
+	defer func() { returnErr = errors.Join(returnErr, closeShadow()) }()
 	if cfg.stage != nil && dialect != "sqlserver" {
 		return result, fmt.Errorf("deployment stages require a SQL Server bundle")
 	}

@@ -197,11 +197,8 @@ type View struct {
 // ViewBinding records what PostgreSQL resolved at preview time so replaying a
 // reviewed artifact needs neither a connection nor type inference.
 type ViewBinding struct {
-	Changed  bool     `json:"changed"`
-	Baseline string   `json:"baseline,omitempty"`
-	Pending  []string `json:"pending,omitempty"`
-	// Fallback holds attachments for an incompatible deferred replacement.
-	Fallback []string `json:"fallback,omitempty"`
+	Changed  bool   `json:"changed"`
+	Baseline string `json:"baseline,omitempty"`
 	// Restore is nonempty only when replacement in place is impossible.
 	Restore []string `json:"restore,omitempty"`
 	// Before names the live objects that must wait for this view's drop.

@@ -160,7 +160,9 @@ func requireCurrentSchema(ctx context.Context, db *sql.DB, schemaName string) er
 
 // apply runs the pre scripts, the schema step, the post scripts and the
 // security reconciliation, in that order.
-func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) error {
+func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (returnErr error) {
+	ctx, closeShadow := pgdialect.ShadowSession(ctx, cfg.shadowDatabaseURL)
+	defer func() { returnErr = errors.Join(returnErr, closeShadow()) }()
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("connect SQL migration database: %w", err)
 	}

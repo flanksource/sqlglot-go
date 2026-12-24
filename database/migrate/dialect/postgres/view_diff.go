@@ -87,16 +87,6 @@ func needs(d, other migrate.Definition, n migrate.Name) bool {
 	return slices.Contains(d.Dependencies, n)
 }
 
-func (p *definitionDiff) Warnings() []string {
-	out := p.Diff.Warnings()
-	for _, d := range p.definitions {
-		if d.View != nil && len(d.View.Binding.Pending) > 0 {
-			out = append(out, fmt.Sprintf("View %s pending validation after function %s; it may be replaced or rebuilt during apply", atlasdriver.NameString(d.Name), strings.Join(d.View.Binding.Pending, ", ")))
-		}
-	}
-	return out
-}
-
 func (p *definitionDiff) Forcing() []engine.Forcing {
 	out := p.Diff.Forcing()
 	for _, c := range p.changes {
@@ -162,9 +152,6 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 			verb = "CREATE OR REPLACE VIEW "
 		}
 		create.Statements = []engine.Statement{{SQL: viewSQL(d, verb)}}
-		if len(d.View.Binding.Pending) > 0 {
-			create.Statements[0].PendingView = &d
-		}
 		for _, sql := range d.View.Binding.Restore {
 			create.Statements = append(create.Statements, engine.Statement{SQL: sql})
 		}

@@ -115,10 +115,9 @@ const (
 )
 
 type Statement struct {
-	SQL              string              `json:"sql"`
-	PendingView      *migrate.Definition `json:"pendingView,omitempty"`
-	NonTransactional bool                `json:"nonTransactional,omitempty"`
-	SizeOfData       bool                `json:"sizeOfData,omitempty"`
+	SQL              string `json:"sql"`
+	NonTransactional bool   `json:"nonTransactional,omitempty"`
+	SizeOfData       bool   `json:"sizeOfData,omitempty"`
 }
 
 // Op is the unit of ordering: the statements one change contributes in one phase.

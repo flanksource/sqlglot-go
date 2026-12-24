@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -19,7 +18,7 @@ import (
 
 // PostgreSQL discards typmods in pg_proc. Let its type parser resolve both
 // aliases and modifiers before matching overloads.
-func bindFunctions(ctx context.Context, q engine.Querier, desired migrate.Schema) error {
+func bindFunctions(ctx context.Context, q, shadow engine.Querier, desired migrate.Schema) error {
 	types := map[string]string{}
 	functions := map[migrate.Name][]migrate.Definition{}
 	seen := map[string]bool{}
@@ -64,7 +63,7 @@ func bindFunctions(ctx context.Context, q engine.Querier, desired migrate.Schema
 			}
 			return atlasdriver.NameString(n), nil
 		}
-		if err := bindFunction(ctx, q, d, resolve, seen); err != nil {
+		if err := bindFunction(ctx, q, shadow, d, resolve, seen); err != nil {
 			return fmt.Errorf("function %s: %w", functionSignature(*d), err)
 		}
 		functions[d.Name] = append(functions[d.Name], *d)
@@ -134,14 +133,14 @@ func defaultCount(f *migrate.Function) int {
 }
 
 const liveFunction = `SELECT p.oid, pg_get_userbyid(p.proowner), md5(p::text || coalesce(obj_description(p.oid,'pg_proc'),'')),
- p.prosrc, l.lanname, p.provolatile, p.proisstrict, p.prosecdef, p.proparallel, p.proconfig,
+ pg_get_functiondef(p.oid),
  p.prorettype::text, p.proretset, p.proargnames, p.proargmodes::text[], p.proallargtypes::text[],
- coalesce(obj_description(p.oid,'pg_proc'),''), p.pronargdefaults, coalesce(pg_get_expr(p.proargdefaults,0),''),
+ coalesce(obj_description(p.oid,'pg_proc'),''), p.pronargdefaults,
  EXISTS(SELECT FROM pg_depend WHERE classid='pg_proc'::regclass AND objid=p.oid AND deptype='e')
- FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE n.nspname=$1 AND p.proname=$2 AND p.proargtypes::text=$3 AND p.prokind='f'`
 
-func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, resolve func(string) (string, error), seen map[string]bool) error {
+func bindFunction(ctx context.Context, q, shadow engine.Querier, d *migrate.Definition, resolve func(string) (string, error), seen map[string]bool) error {
 	f := d.Function
 	prior := f.Binding
 	b := &migrate.FunctionBinding{Changed: true, SignatureChanged: true}
@@ -188,13 +187,13 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 	}
 	seen[identity] = true
 	var oid int64
-	var owner, body, lang, vol, parallel, ret, comment, oldDefaults string
-	var strict, security, set, extension bool
-	var config, oldNames, oldModes, oldTypes pq.StringArray
+	var owner, definition, ret, comment string
+	var set, extension bool
+	var oldNames, oldModes, oldTypes pq.StringArray
 	var oldCount int
 	err := q.QueryRowContext(ctx, liveFunction, d.Name.Schema, d.Name.Name, key).Scan(
-		&oid, &owner, &b.Baseline, &body, &lang, &vol, &strict, &security, &parallel, &config,
-		&ret, &set, &oldNames, &oldModes, &oldTypes, &comment, &oldCount, &oldDefaults, &extension)
+		&oid, &owner, &b.Baseline, &definition,
+		&ret, &set, &oldNames, &oldModes, &oldTypes, &comment, &oldCount, &extension)
 	if errors.Is(err, sql.ErrNoRows) {
 		if prior != nil && prior.Baseline != "" {
 			return errors.New("removed since preview; plan again")
@@ -207,19 +206,11 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 	if extension {
 		return errors.New("owned by an extension; cannot manage this overload")
 	}
-	var defaults string
-	count := defaultCount(f)
-	if count > 0 {
-		tmp := *d
-		tmp.Name = migrate.Name{Schema: "pg_temp", Name: fmt.Sprintf("sqlglot_defaults_%d", oid)}
-		if err := scratchDDL(ctx, q, functionSQL(tmp)); err != nil {
-			return fmt.Errorf("normalize defaults: %w", err)
-		}
-		if err := q.QueryRowContext(ctx, `SELECT pg_get_expr(proargdefaults,0) FROM pg_proc
- WHERE pronamespace=pg_my_temp_schema() AND proname=$1 AND proargtypes::text=$2`, tmp.Name.Name, key).Scan(&defaults); err != nil {
-			return err
-		}
+	var normalized string
+	if err := shadow.QueryRowContext(ctx, `SELECT pg_get_functiondef($1::regprocedure)`, functionSignature(*d)).Scan(&normalized); err != nil {
+		return err
 	}
+	count := defaultCount(f)
 	if oldModes == nil {
 		for range inputs {
 			oldModes = append(oldModes, "i")
@@ -245,19 +236,7 @@ func bindFunction(ctx context.Context, q engine.Querier, d *migrate.Definition, 
 			rebuild = true
 		}
 	}
-	settings := map[string]string{}
-	for _, item := range config {
-		k, v, _ := strings.Cut(item, "=")
-		settings[strings.ToLower(k)] = v
-	}
-	want := map[string]string{}
-	for k, vs := range f.Config {
-		want[strings.ToLower(k)] = strings.Join(vs, ", ")
-	}
-	b.Changed = b.SignatureChanged || defaults != oldDefaults || body != d.SQL || !strings.EqualFold(lang, f.Language) ||
-		vol != strings.ToLower(cmp.Or(f.Volatility, "VOLATILE")[:1]) || strict != (f.Strict != nil && *f.Strict) ||
-		security != (f.Security == "DEFINER") || parallel != strings.ToLower(cmp.Or(f.Parallel, "UNSAFE")[:1]) ||
-		!maps.Equal(settings, want) || f.Comment != nil && *f.Comment != comment
+	b.Changed = b.SignatureChanged || definition != normalized || f.Comment != nil && *f.Comment != comment
 	if b.Changed && prior != nil && prior.Baseline != b.Baseline {
 		return errors.New("changed since preview; plan again")
 	}

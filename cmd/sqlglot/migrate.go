@@ -21,6 +21,7 @@ import (
 	"github.com/flanksource/sqlglot-go/cmd/sqlglot/internal/csvsource"
 	"github.com/flanksource/sqlglot-go/database/history"
 	"github.com/flanksource/sqlglot-go/database/migrate/csvdata"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
 	"github.com/flanksource/sqlglot-go/database/migrate/workflow"
 	"github.com/flanksource/sqlglot-go/database/operation"
@@ -73,6 +74,8 @@ type MigrationOptions struct {
 	progress        func(string)
 	resolve         dbtarget.ResolveConnection
 	sourceMessages  io.Writer
+
+	ShadowDatabaseURL string `json:"-" flag:"shadow-database-url" help:"Dedicated PostgreSQL 17 shadow database URL (default: embedded)"`
 }
 
 // defaultPlanPath is where migrate plan writes its plan file without --out.
@@ -353,7 +356,9 @@ func stageParams(args []string) (map[string]string, error) {
 	return params, nil
 }
 
-func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (workflow.RunResult, error) {
+func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (_ workflow.RunResult, returnErr error) {
+	ctx, closeShadow := postgres.ShadowSession(ctx, opts.ShadowDatabaseURL)
+	defer func() { returnErr = errors.Join(returnErr, closeShadow()) }()
 	return withHistory(func(store *history.Store) (workflow.RunResult, error) {
 		return operation.Run(ctx, operation.Options{Run: opts.Run, Parent: opts.Parent, Kind: history.KindMigration, Target: opts.DSN, Name: "Migration " + mode, Store: store, NoRender: opts.progress != nil}, func(ctx context.Context, record *history.Record, t *task.Task) (result workflow.RunResult, returnErr error) {
 			params, err := stageParams(opts.Params)

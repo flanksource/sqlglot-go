@@ -91,11 +91,11 @@ for _, d := range s.Definitions {
 }
 ```
 
-On PostgreSQL 17, plan, preview and apply match [function declarations](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and leave omitted overloads alone. PostgreSQL normalizes literal and `sql("now()")` defaults on a copy in `pg_temp`. Removing a default requires a guarded drop and rebuild.
+On PostgreSQL 17, planning reads the target catalogs without creating anything on the target. It builds the desired schema under its real names in a separate **shadow database**, copying the structure of external dependencies without their rows. PostgreSQL prints both sides of the comparison for functions, views, checks, defaults and index expressions. The planner compares definitions without evaluating defaults, so `1 + 1` and `2` are different defaults.
 
-Planning needs a writable connection. To validate views, the planner creates new overloads under their real names so PostgreSQL sees existing overloads too. It never calls the functions or evaluates their defaults. Scratch transactions always roll back and use a 500 ms lock timeout and a 10 s statement timeout. Ordinary reads and writes can continue.
+By default, `embedded-postgres` downloads PostgreSQL 17 on first use and caches the binary archive. Each operation uses a fresh cluster and removes it afterward. For offline use, root processes or extra extensions, pass `WithShadowDatabaseURL(url)` to `PreviewBundle` and `Apply`, set `SQLGLOT_SHADOW_DATABASE_URL`, or use `--shadow-database-url` on the CLI. Use a dedicated, empty PostgreSQL 17 database with the required extensions available. The planner rejects the target itself and rolls back the shadow transaction on success, error and cancellation.
 
-Preview defers only views that depend on a function requiring a drop. When a bundle declares functions, `Apply` runs tables, functions and views in one transaction. Failed validation or an unplanned dependent drop rolls back that step. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
+The planner matches [functions](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and preserves omitted overloads. Preview validates views against the desired signatures, including return type changes and argument defaults. Removing a default requires a guarded rebuild. When a bundle declares functions, `Apply` runs tables, functions and views in one transaction. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
 
 ## Portable canonical HCL
 
