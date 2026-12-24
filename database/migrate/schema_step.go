@@ -18,8 +18,9 @@ import (
 type schemaStep struct {
 	Dialect string
 	// Schema is the one schema the step manages in the database.
-	Schema  string
-	Desired native.Schema
+	Schema         string
+	Desired        native.Schema
+	DefinitionHash string
 	// AllowDrops widens the scope from the declared objects to the whole schema.
 	AllowDrops bool
 	// Exclude hides objects from inspection (Atlas glob patterns); the desired
@@ -38,7 +39,7 @@ func (s schemaStep) scope() engine.Scope {
 
 // plan reads the live schema and the dependents the planned changes force, and
 // plans the changes the scope allows, limited to the selection.
-func (s schemaStep) plan(ctx context.Context, db *sql.DB, selection changeSelection) (engine.Artifact, error) {
+func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection changeSelection) (engine.Artifact, error) {
 	artifact, err := engine.PlanLive(atlasdriver.WithExclude(ctx, s.Exclude), db, engine.PlanLiveRequest{
 		Dialect: s.Dialect, Scope: s.scope(), Desired: s.Desired, Selection: selection.IDs, SelectNone: selection.None,
 	})
@@ -50,7 +51,7 @@ func (s schemaStep) plan(ctx context.Context, db *sql.DB, selection changeSelect
 
 // planUnreviewed is the plan an unreviewed apply runs: every planned change, but
 // for the column drops of declared tables, which WithDrops alone allows.
-func (s schemaStep) planUnreviewed(ctx context.Context, db *sql.DB) (unreviewedSelection, error) {
+func (s schemaStep) planUnreviewed(ctx context.Context, db engine.Querier) (unreviewedSelection, error) {
 	full, err := s.plan(ctx, db, changeSelection{})
 	if err != nil || s.AllowDrops {
 		return unreviewedSelection{Artifact: &full}, err
@@ -68,6 +69,10 @@ func (s schemaStep) run(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	return s.applySelection(ctx, db, selected)
+}
+
+func (s schemaStep) applySelection(ctx context.Context, db *sql.DB, selected unreviewedSelection) error {
 	log := logger.GetLogger("migrate")
 	for _, warning := range selected.Warnings {
 		log.Warnf("%s", warning)
@@ -83,7 +88,7 @@ func (s schemaStep) run(ctx context.Context, db *sql.DB) error {
 	if s.Dialect == "postgres" {
 		request.LockTimeout = postgresSchemaLockTimeout
 	}
-	err = retryOnLockContention(ctx, "apply schema changes", func() error {
+	err := retryOnLockContention(ctx, "apply schema changes", func() error {
 		_, err := engine.Apply(atlasdriver.WithExclude(ctx, s.Exclude), db, request)
 		return err
 	})

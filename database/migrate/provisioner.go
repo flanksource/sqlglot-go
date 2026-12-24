@@ -54,7 +54,7 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 	if _, err := loadScripts(p.schemaFS, p.config); err != nil {
 		return "", err
 	}
-	if _, err := loadHCL(hclSource{FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input}); err != nil {
+	if _, err := loadHCL(hclSource{FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != ""}); err != nil {
 		return "", err
 	}
 
@@ -63,6 +63,13 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 	writeFingerprintField(digest, p.config.dir)
 	writeFingerprintField(digest, p.config.name)
 	writeFingerprintField(digest, "schema="+p.config.schema)
+	if p.config.definitions != "" {
+		_, definitions, err := readDefinitions(p.schemaFS, p.config.definitions)
+		if err != nil {
+			return "", err
+		}
+		writeFingerprintField(digest, "definitions="+definitions)
+	}
 	writeFingerprintField(digest, fmt.Sprintf("allow-drops=%t", p.config.allowDrops))
 	for _, pattern := range sortedCopy(p.config.exclude) {
 		writeFingerprintField(digest, "exclude="+pattern)
@@ -86,6 +93,12 @@ func (p *SchemaProvisioner) PrepareTemplate(ctx context.Context, connection stri
 func (p *SchemaProvisioner) PrepareInstance(ctx context.Context, connection string) error {
 	if p == nil {
 		return errors.New("migration provisioner is nil")
+	}
+	if p.config.definitions != "" {
+		// A cloned template already records its desired schema in the ledger.
+		cfg := p.config
+		cfg.detectDrift = false
+		return applyPostgres(ctx, connection, p.schemaFS, cfg)
 	}
 	if strings.TrimSpace(connection) == "" {
 		return errors.New("connection string is empty")
@@ -148,6 +161,37 @@ func (p *SchemaProvisioner) prepare(ctx context.Context, connection string) erro
 		return errors.New("migration provisioner is nil")
 	}
 	return applyPostgres(ctx, connection, p.schemaFS, p.config)
+}
+
+// readDefinitions hashes the original files, including whitespace and comments
+// not retained in the model, even when the directory is outside WithDir.
+func readDefinitions(files fs.FS, dir string) (map[string]string, string, error) {
+	definitions := make(map[string]string)
+	digest := sha256.New()
+	writeFingerprintField(digest, dir)
+	err := fs.WalkDir(files, dir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name == dir && !entry.IsDir() {
+			return fmt.Errorf("WithDefinitions: %q is not a directory", dir)
+		}
+		if entry.IsDir() || !strings.EqualFold(path.Ext(name), ".sql") {
+			return nil
+		}
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			return err
+		}
+		definitions[name] = string(data)
+		writeFingerprintField(digest, name)
+		writeFingerprintBytes(digest, data)
+		return nil
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("load definitions from %q: %w", dir, err)
+	}
+	return definitions, hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 func (p *SchemaProvisioner) writeMigrationFiles(ctx context.Context, digest hash.Hash) error {

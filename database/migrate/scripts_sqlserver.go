@@ -33,6 +33,8 @@ func loadSQLServerBundle(schemaFS fs.FS, cfg options) (sqlServerBundle, error) {
 		if err != nil {
 			return sqlServerBundle{}, err
 		}
+	} else if err := refuseDefinitions(cfg, "SQL Server"); err != nil {
+		return sqlServerBundle{}, err
 	}
 	items, err := scripts.Load(scripts.LoadOptions{
 		FS: schemaFS, Dir: cfg.dir, Skip: []string{cfg.routines}, Sources: cfg.scriptSources, AllowEmpty: true,

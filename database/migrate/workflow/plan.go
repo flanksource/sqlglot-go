@@ -41,8 +41,8 @@ func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
 	if opts.Source.Kind != "bundle" && len(opts.Source.Files) > 0 {
 		return PlanResult{}, fmt.Errorf("files require a bundle source")
 	}
-	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.AllowDrops) {
-		return PlanResult{}, fmt.Errorf("variables, routines and allow-drops require a bundle")
+	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops) {
+		return PlanResult{}, fmt.Errorf("variables, routines, definitions and allow-drops require a bundle")
 	}
 	if opts.Source.Kind == "artifact" {
 		return Review([]byte(opts.Source.Content), opts.Dialect, opts.Schema)
@@ -199,6 +199,9 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	}
 	if opts.Routines != "" {
 		options = append(options, bundle.WithRoutines(opts.Routines))
+	}
+	if opts.Definitions != "" {
+		options = append(options, bundle.WithDefinitions(opts.Definitions))
 	}
 	preview, err := migrationprogress.Run(ctx, "Plan migration bundle", func(ctx context.Context) (bundle.Preview, error) {
 		return bundle.PreviewBundle(ctx, db, opts.Dialect, files, options...)

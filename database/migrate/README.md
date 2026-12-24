@@ -43,6 +43,27 @@ Unknown URI schemes written as `scheme://...` fail instead of being passed to Po
 
 `db.NewGorm` uses the same DSN resolver, so migration and application connections cannot disagree about the target.
 
+## PostgreSQL SQL definitions
+
+Use `migrate.Apply(ctx, dsn, schemaFS, migrate.WithDefinitions("definitions"))` or `sqlglot migrate plan --bundle . --definitions definitions --dsn ...` to manage ordinary views and functions alongside HCL tables. The directory is relative to the bundle filesystem root, independent of `WithDir`. Its `.sql` files describe desired state and never run as scripts.
+
+```sql
+-- definitions/person_name.sql
+CREATE OR REPLACE FUNCTION public.person_name(person_id integer)
+RETURNS text LANGUAGE sql STABLE
+AS $$ SELECT name FROM public.person WHERE id = person_id $$;
+
+COMMENT ON FUNCTION public.person_name(integer) IS 'Name of a person';
+```
+
+Files can contain multiple `CREATE [OR REPLACE] FUNCTION` or `CREATE [OR REPLACE] VIEW` statements and `COMMENT ON` statements for those declarations, in any order. Qualify each target with the managed schema (`public` by default, or the exact `WithSchema` name). Declare each view or function signature once across SQL and HCL. PostgreSQL resolves dependencies and normalizes definitions in a separate shadow database of the same major version (16, 17 or 18).
+
+Apply rejects unsupported statements, wrong schemas and duplicate views before writing anything. If any `phase: pre` scripts are due, Apply runs them before planning definitions so you can reference objects they create. If PostgreSQL then rejects a definition, completed scripts stay recorded. Correct the reported statement and rerun Apply. With no pre-scripts due, Apply checks definitions in the shadow before writing metadata or running scripts and reuses that plan.
+
+As with HCL, preview and plan never run scripts. They use the current database and can report a missing dependency until its pre-script has run.
+
+Edit the `CREATE` statement to change an object. As with HCL, removing a declaration leaves the live view or function in place **even with `WithDrops()`**. Changing input types declares another overload. Use a separate migration script for intentional removal.
+
 ## PostgreSQL views
 
 Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. Removing a declaration leaves the live view in place.

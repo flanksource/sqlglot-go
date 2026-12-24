@@ -18,7 +18,11 @@ func CreateStatements(d migrate.Definition) ([]string, error) {
 	switch {
 	case d.Function != nil:
 		out := []string{functionSQL(d)}
-		if c := d.Function.Comment; c != nil {
+		if len(d.Comments) > 0 {
+			for _, c := range d.Comments {
+				out = append(out, c.SQL)
+			}
+		} else if c := d.Function.Comment; c != nil {
 			out = append(out, "COMMENT ON FUNCTION "+functionSignature(d)+" IS "+pq.QuoteLiteral(*c))
 		}
 		return out, nil
@@ -50,6 +54,9 @@ func functionSignature(d migrate.Definition) string {
 }
 
 func functionSQL(d migrate.Definition) string {
+	if d.CreateSQL != "" {
+		return d.CreateSQL
+	}
 	f := d.Function
 	args := make([]string, len(f.Args))
 	for i, a := range f.Args {

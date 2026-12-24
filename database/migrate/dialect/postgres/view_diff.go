@@ -133,7 +133,7 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 				create.Requires = []string{drop.ID}
 				stmts = append(stmts, restore...)
 			} else if c.Action == "modify" {
-				stmts[0] = strings.Replace(stmts[0], "CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+				stmts[0] = createVerb(stmts[0], false, true)
 			}
 			create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = on"})
 			for _, sql := range stmts {
@@ -155,7 +155,11 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 		for _, sql := range d.View.Binding.Restore {
 			create.Statements = append(create.Statements, engine.Statement{SQL: sql})
 		}
-		if d.View.Comment != "" {
+		if len(d.Comments) > 0 {
+			for _, c := range d.Comments {
+				create.Statements = append(create.Statements, engine.Statement{SQL: c.SQL})
+			}
+		} else if d.View.Comment != "" {
 			create.Statements = append(create.Statements, engine.Statement{SQL: viewComment(d)})
 		}
 		ops = append(ops, create)
@@ -184,6 +188,9 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 }
 
 func viewSQL(d migrate.Definition, verb string) string {
+	if d.CreateSQL != "" {
+		return createVerb(d.CreateSQL, false, verb == "CREATE OR REPLACE VIEW ")
+	}
 	return verb + atlasdriver.NameString(d.Name) + viewHeader(d.View) + bodyMarker + strings.TrimSuffix(d.SQL, ";")
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/flanksource/commons/logger"
@@ -55,8 +56,11 @@ func WithScriptSources(sources map[string]sharedscripts.Source) Option {
 }
 
 func loadScripts(schemaFS fs.FS, cfg options) (map[string]*script, error) {
+	if cfg.definitions == "." || strings.HasPrefix(cfg.dir, cfg.definitions+"/") {
+		return map[string]*script{}, nil
+	}
 	loaded, err := sharedscripts.Load(sharedscripts.LoadOptions{
-		FS: schemaFS, Dir: cfg.dir, Skip: []string{cfg.routines}, Sources: cfg.scriptSources,
+		FS: schemaFS, Dir: cfg.dir, Skip: []string{cfg.routines, cfg.definitions}, Sources: cfg.scriptSources,
 	})
 	if err != nil {
 		return nil, err
@@ -115,6 +119,11 @@ CREATE TABLE IF NOT EXISTS schema_migration_scripts (
 func selectScripts(ctx context.Context, db *sql.DB, scope string, scripts map[string]*script) (_ map[string]bool, returnErr error) {
 	rows, err := db.QueryContext(ctx, `SELECT path, hash FROM schema_migration_scripts WHERE scope = $1`, scope)
 	if err != nil {
+		// On first apply, selection must not create the script ledger.
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return selectFromRecordedHashes(scripts, nil), nil
+		}
 		return nil, fmt.Errorf("read SQL migration hashes: %w", err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()

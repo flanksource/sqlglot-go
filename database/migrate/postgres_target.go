@@ -13,6 +13,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
+	"github.com/lib/pq"
 )
 
 // metadataTables are the tables the bundle itself keeps in the migration
@@ -54,7 +55,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 	if err != nil {
 		return postgresBundle{}, err
 	}
-	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: cfg.dir, Input: cfg.input})
+	loaded, err := loadHCL(hclSource{FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != ""})
 	if err != nil {
 		return postgresBundle{}, err
 	}
@@ -68,6 +69,11 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 // postgresStep evaluates the HCL (variables included), moves its public schema
 // to the target one and plans toward the result.
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
+	if cfg.definitions != "" && len(loaded.Parser.Files()) == 0 {
+		if _, diagnostics := loaded.Parser.ParseHCL([]byte(`schema "public" {}`), "schema.hcl"); diagnostics.HasErrors() {
+			return schemaStep{}, diagnostics
+		}
+	}
 	realm, declarations, err := pgdialect.EvalHCL(loaded.Parser, cfg.input)
 	if err != nil {
 		return schemaStep{}, err
@@ -91,8 +97,20 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 		}
 		desired.Definitions = append(desired.Definitions, d)
 	}
+	var definitionHash string
+	if cfg.definitions != "" {
+		var files map[string]string
+		files, definitionHash, err = readDefinitions(loaded.FS, cfg.definitions)
+		if err != nil {
+			return schemaStep{}, err
+		}
+		if err := pgdialect.AddDefinitions(files, cfg.schema, &desired); err != nil {
+			return schemaStep{}, err
+		}
+	}
 	return schemaStep{
-		Dialect: pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
+		DefinitionHash: definitionHash,
+		Dialect:        pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
 		AllowDrops: cfg.allowDrops, Exclude: append(append([]string(nil), cfg.exclude...), metadataTables...),
 	}, nil
 }
@@ -105,7 +123,13 @@ func applyPostgres(ctx context.Context, connection string, schemaFS fs.FS, cfg o
 	if err != nil {
 		return err
 	}
-	scopedConnection, err := prepareSchemaConnection(ctx, schemaConnectionOptions{Connection: connection, Schema: cfg.schema})
+	// With definitions, defer schema creation until we know which scripts run.
+	var scopedConnection string
+	if cfg.schema != defaultSchema && cfg.definitions != "" {
+		scopedConnection, err = ConnectionForSchema(connection, cfg.schema)
+	} else {
+		scopedConnection, err = prepareSchemaConnection(ctx, schemaConnectionOptions{Connection: connection, Schema: cfg.schema})
+	}
 	if err != nil {
 		return err
 	}
@@ -166,9 +190,6 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("connect SQL migration database: %w", err)
 	}
-	if err := ensureMetadataTables(ctx, db); err != nil {
-		return err
-	}
 	scope := migrationScope(cfg.schema, cfg.name)
 	selected, err := selectScripts(ctx, db, scope, b.scripts)
 	if err != nil {
@@ -178,11 +199,23 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	if err != nil {
 		return err
 	}
+	ledger := b.ledger(scope, ordered)
+	ledger.Replan = ledger.Replan || cfg.detectDrift
+	if cfg.definitions != "" {
+		// Pre-scripts can supply objects the definitions need, even on runs: always.
+		hasPre := slices.ContainsFunc(ordered, func(s *script) bool { return s.phase == phasePre })
+		ledger.Replan = ledger.Replan || hasPre
+		ledger.Planned, err = b.preflight(ctx, db, ledger, hasPre)
+		if err != nil {
+			return err
+		}
+	}
+	if err := ensureMetadataTables(ctx, db); err != nil {
+		return err
+	}
 	if err := runScriptPhase(ctx, db, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePre}); err != nil {
 		return err
 	}
-	ledger := b.ledger(scope, ordered)
-	ledger.Replan = ledger.Replan || cfg.detectDrift
 	if err := b.step.runRecorded(ctx, db, ledger); err != nil {
 		return err
 	}
@@ -192,10 +225,54 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	return applySecurity(ctx, db, b.security)
 }
 
+// Prepare the schema for scripts, but only bind before writes if no pre-script runs.
+func (b postgresBundle) preflight(ctx context.Context, db *sql.DB, ledger schemaLedger, hasPre bool) (*unreviewedSelection, error) {
+	if !ledger.Replan {
+		hash, err := b.step.desiredHash(ledger.Scripts)
+		if err != nil {
+			return nil, err
+		}
+		recorded, err := recordedSchemaHash(ctx, db, ledger.Scope)
+		var pgErr *pq.Error
+		if err != nil && (!errors.As(err, &pgErr) || pgErr.Code != "42P01") {
+			return nil, err
+		}
+		if recorded == hash {
+			return nil, nil
+		}
+	}
+	if b.step.Schema == defaultSchema {
+		if hasPre {
+			return nil, nil
+		}
+		planned, err := b.step.planUnreviewed(ctx, db)
+		return &planned, err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+pq.QuoteIdentifier(b.step.Schema)); err != nil {
+		return nil, fmt.Errorf("create schema %q: %w", b.step.Schema, err)
+	}
+	if hasPre {
+		return nil, tx.Commit()
+	}
+	planned, err := b.step.planUnreviewed(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return &planned, tx.Commit()
+}
+
 // ledger identifies the bundle's scripts by path and content, and replans when
 // a pre script that is not `runs: always` runs before the schema step.
 func (b postgresBundle) ledger(scope string, ordered []*script) schemaLedger {
 	ledger := schemaLedger{Scope: scope}
+	if b.step.DefinitionHash != "" {
+		ledger.Scripts = append(ledger.Scripts, "definitions:"+b.step.DefinitionHash)
+	}
 	for _, s := range b.scripts {
 		ledger.Scripts = append(ledger.Scripts, s.id+":"+hex.EncodeToString(s.hash))
 	}

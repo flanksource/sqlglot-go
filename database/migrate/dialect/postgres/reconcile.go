@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	atlaspostgres "ariga.io/atlas/sql/postgres"
 	"ariga.io/atlas/sql/schema"
@@ -55,7 +56,16 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 			if tables == nil {
 				return nil
 			}
+			if err := s.validateBodies(ctx, *desired); err != nil {
+				return err
+			}
+			if err := s.bindComments(ctx, *desired); err != nil {
+				return err
+			}
 			if err := bindFunctions(ctx, live, tx, *desired); err != nil {
+				return err
+			}
+			if err := s.bindReferences(ctx, *desired); err != nil {
 				return err
 			}
 			return s.bindViews(ctx, *desired, tables)
@@ -104,14 +114,29 @@ func desiredDDL(ctx context.Context, cur, des *schema.Schema, desired migrate.Sc
 	}
 	var ddl []shadowDDL
 	for _, c := range plan.Changes {
-		ddl = append(ddl, shadowDDL{c.Comment, c.Cmd})
+		ddl = append(ddl, shadowDDL{name: c.Comment, sql: c.Cmd})
 	}
-	for _, d := range desired.Definitions {
+	for i := range desired.Definitions {
+		d := &desired.Definitions[i]
 		switch {
+		case d.CreateSQL != "":
+			name := d.Source + " " + d.Kind + " " + atlasdriver.NameString(d.Name)
+			if d.Function != nil {
+				var sources []string
+				for _, other := range desired.Definitions {
+					if other.Name == d.Name && other.Function != nil && other.Source != d.Source {
+						sources = append(sources, other.Source)
+					}
+				}
+				if len(sources) > 0 {
+					name += " (also declared at " + strings.Join(sources, ", ") + ")"
+				}
+			}
+			ddl = append(ddl, shadowDDL{name: name, sql: createVerb(d.CreateSQL, true, false), definition: d})
 		case d.Function != nil:
-			ddl = append(ddl, shadowDDL{"function " + functionSignature(d), functionSQL(d)})
+			ddl = append(ddl, shadowDDL{name: "function " + functionSignature(*d), sql: functionSQL(*d), definition: d})
 		case d.View != nil:
-			ddl = append(ddl, shadowDDL{"view " + atlasdriver.NameString(d.Name), viewSQL(d, "CREATE VIEW ")})
+			ddl = append(ddl, shadowDDL{name: "view " + atlasdriver.NameString(d.Name), sql: viewSQL(*d, "CREATE VIEW "), definition: d})
 		}
 	}
 	return ddl, nil

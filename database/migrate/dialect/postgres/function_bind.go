@@ -73,6 +73,9 @@ func bindFunctions(ctx context.Context, q, shadow engine.Querier, desired migrat
 	}
 	for i := range desired.Definitions {
 		d := &desired.Definitions[i]
+		if d.View != nil && d.CreateSQL != "" {
+			continue // bindReferences reads exact overloads from the rewrite rule.
+		}
 		if d.View == nil && (d.Function == nil || d.Function.Language != "SQL") {
 			continue
 		}
@@ -123,6 +126,9 @@ SELECT '('||ids||')', EXISTS(SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=
 }
 
 func defaultCount(f *migrate.Function) int {
+	if f.DefaultCount != 0 {
+		return f.DefaultCount
+	}
 	n := 0
 	for _, a := range f.Args {
 		if a.Default != "" {

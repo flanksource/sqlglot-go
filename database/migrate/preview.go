@@ -48,6 +48,9 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		return result, fmt.Errorf("schema filesystem is nil")
 	}
 	cfg := resolveOptions(opts)
+	if err := refuseDefinitions(cfg, dialect); err != nil {
+		return result, err
+	}
 	ctx, closeShadow := postgres.ShadowSession(ctx, cfg.shadowDatabaseURL)
 	defer func() { returnErr = errors.Join(returnErr, closeShadow()) }()
 	if cfg.stage != nil && dialect != "sqlserver" {
@@ -88,7 +91,7 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		result.Warnings = append(result.Warnings, plan.Warnings...)
 		return result, result.addSecurity(ctx, db, plan.Security)
 	}
-	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, PartialInSource: dialect == "sqlserver"})
+	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, PartialInSource: dialect == "sqlserver", AllowEmpty: cfg.definitions != ""})
 	if err != nil {
 		return result, err
 	}

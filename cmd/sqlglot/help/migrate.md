@@ -93,6 +93,8 @@ table "items" {
 
 Pass values for declared HCL variables with repeatable `--var 'NAME=HCL_LITERAL'` flags. For SQL Server, `--routines routines` loads one procedure or function per file from the bundle's `routines` directory. Name each file after its routine. The planner compares parsed definitions with the live definitions. Declared routines can be part of an executable schema artifact.
 
+For PostgreSQL, `--bundle ./db --definitions definitions` treats `.sql` files under `db/definitions` as desired state. Use schema-qualified `CREATE [OR REPLACE] FUNCTION` and `CREATE [OR REPLACE] VIEW` statements, plus `COMMENT ON` for those objects. Removing a declaration leaves the live object in place, even with `--allow-drops`. SQL files elsewhere remain scripts.
+
 ## SQL script headers
 
 Put directives in leading `--` comment lines. PostgreSQL and SQL Server can preview script bundles. SQL Server scripts accept `GO` batch separators and reject SQLCMD commands and variables. A SQL Server script with no executable statements appears as skipped with a planning warning.

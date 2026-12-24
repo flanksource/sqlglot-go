@@ -28,6 +28,7 @@ type options struct {
 	schema        string
 	schemaSet     bool
 	routines      string
+	definitions   string
 	exclude       []string
 	allowDrops    bool
 	input         map[string]cty.Value
@@ -48,6 +49,19 @@ func WithShadowDatabaseURL(url string) Option { return func(o *options) { o.shad
 // WithDir selects the root containing colocated HCL and SQL migrations.
 func WithDir(dir string) Option {
 	return func(o *options) { o.dir = strings.Trim(path.Clean(dir), "/") }
+}
+
+// WithDefinitions declares PostgreSQL functions and views from .sql files under
+// dir, relative to the filesystem root. These files are not run-once scripts.
+func WithDefinitions(dir string) Option {
+	return func(o *options) { o.definitions = path.Clean(strings.Trim(dir, "/")) }
+}
+
+func refuseDefinitions(cfg options, dialect string) error {
+	if cfg.definitions != "" && dialect != "postgres" {
+		return fmt.Errorf("%s migrations do not support WithDefinitions; only PostgreSQL does", dialect)
+	}
+	return nil
 }
 
 // WithName sets the metadata scope used for SQL hashes and managed security.
