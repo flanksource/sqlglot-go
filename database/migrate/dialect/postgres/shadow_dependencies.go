@@ -38,7 +38,7 @@ edges(cls,obj,ref,id) AS (
  UNION SELECT e.ref,e.id FROM deps d JOIN edges e ON (e.cls,e.obj)=(d.cls,d.obj)
  WHERE NOT (d.cls='pg_class'::regclass AND d.obj=ANY($4::oid[]) OR d.cls='pg_proc'::regclass AND d.obj=ANY($5::oid[]) OR d.cls='pg_type'::regclass AND d.obj=ANY($6::oid[]))
 ), objects AS (
- SELECT d.*,c.relkind,t.typtype,t.typbasetype,t.typtypmod,p.prokind,x.extname,
+ SELECT d.*,c.relkind,t.typtype,t.typbasetype,t.typtypmod,p.prokind,p.proname,x.extname,
  o.oprname,o.oprcode,o.oprleft,o.oprright,n.nspname,
  CASE WHEN o.oid IS NOT NULL THEN format('%I.%s',n.nspname,o.oprname)
  WHEN n.oid IS NOT NULL THEN format('%I.%I',n.nspname,coalesce(c.relname,t.typname,p.proname,x.extname))
@@ -57,7 +57,7 @@ edges(cls,obj,ref,id) AS (
  AND NOT EXISTS (SELECT FROM pg_constraint k WHERE d.cls='pg_constraint'::regclass AND k.oid=d.obj AND k.contype='p')
  AND NOT (d.cls='pg_class'::regclass AND d.obj=ANY($4::oid[]) OR d.cls='pg_proc'::regclass AND d.obj=ANY($5::oid[]) OR d.cls='pg_type'::regclass AND d.obj=ANY($6::oid[]))
 )
-SELECT coalesce(nspname,''), name, CASE
+SELECT coalesce(nspname,''), name, coalesce(proname,''), CASE WHEN prokind='f' THEN obj::regprocedure::text END, CASE
  WHEN extname IS NOT NULL THEN format('CREATE EXTENSION IF NOT EXISTS %I WITH SCHEMA %I',extname,nspname)
  WHEN typtype='e' THEN format('CREATE TYPE %s AS ENUM (%s)',name,(SELECT string_agg(quote_literal(enumlabel),',' ORDER BY enumsortorder) FROM pg_enum WHERE enumtypid=obj))
  WHEN typtype='d' THEN format('CREATE DOMAIN %s AS %s',name,format_type(typbasetype,typtypmod))
@@ -83,7 +83,14 @@ SELECT coalesce(nspname,''), name, CASE
  (SELECT ', '||pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=obj AND contype='p')) END
  FROM objects ORDER BY extname NULLS LAST,typtype NULLS LAST,relkind='v',name,obj`
 
-type shadowDDL struct{ name, sql string }
+type shadowDDL struct {
+	name, sql  string
+	definition *migrate.Definition
+	// A live overload may match a SQL declaration whose signature isn't
+	// known until PostgreSQL has successfully created it.
+	candidate migrate.Name
+	signature string
+}
 type shadowSchema struct {
 	tx                                               *sql.Tx
 	live                                             engine.Querier
@@ -108,7 +115,9 @@ func (s *shadowSchema) discover(ctx context.Context, desired migrate.Schema, ddl
 		case d.View != nil:
 			managed = append(managed, atlasdriver.NameString(d.Name))
 		case d.Function != nil:
-			signatures = append(signatures, functionSignature(d))
+			if d.CreateSQL == "" || d.Function.Binding != nil {
+				signatures = append(signatures, functionSignature(d))
+			}
 			calls = append(calls, d.Name.Name)
 			if d.Function.Language == "SQL" {
 				pgview.SQLReferences(d.Name.Schema, d.SQL, desired.Tables, add, func(n migrate.Name, _ []string) { calls = append(calls, n.Name) })
@@ -122,6 +131,19 @@ func (s *shadowSchema) discover(ctx context.Context, desired migrate.Schema, ddl
 		tokens, err := sqlglot.Tokenize(stmt.sql, "postgres")
 		if err != nil {
 			return err
+		}
+		if stmt.definition != nil && stmt.definition.CreateSQL != "" {
+			// A string body has no pg_depend rows, even after creation.
+			// Discover its external inputs before checking it in the shadow.
+			refs := func(body string) {
+				pgview.SQLReferences(stmt.definition.Name.Schema, body, desired.Tables, add, func(n migrate.Name, _ []string) { calls = append(calls, n.Name) })
+			}
+			refs(stmt.sql)
+			for i, t := range tokens {
+				if i > 0 && tokens[i-1].Type == sqlglot.TokALIAS && (t.Type == sqlglot.TokSTRING || t.Type == sqlglot.TokHEREDOC_STRING) {
+					refs(t.Text)
+				}
+			}
 		}
 		for i := 0; i < len(tokens); i++ {
 			t := tokens[i]
@@ -179,9 +201,9 @@ func (s *shadowSchema) copyDependencies(ctx context.Context, q engine.Querier, d
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
 	var pending []shadowDDL
 	for rows.Next() {
-		var ns, name string
-		var definition sql.NullString
-		if err := rows.Scan(&ns, &name, &definition); err != nil {
+		var ns, name, proname string
+		var definition, signature sql.NullString
+		if err := rows.Scan(&ns, &name, &proname, &signature, &definition); err != nil {
 			return err
 		}
 		if !definition.Valid {
@@ -198,7 +220,12 @@ func (s *shadowSchema) copyDependencies(ctx context.Context, q engine.Querier, d
 			s.installed[ns] = true
 		}
 		s.installed[ddl] = true
-		pending = append(pending, shadowDDL{name, ddl})
+		stmt := shadowDDL{name: name, sql: ddl}
+		candidate := migrate.Name{Schema: ns, Name: proname}
+		if signature.Valid && declaresFunction(desired, candidate) {
+			stmt.candidate, stmt.signature = candidate, signature.String
+		}
+		pending = append(pending, stmt)
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -206,17 +233,24 @@ func (s *shadowSchema) copyDependencies(ctx context.Context, q engine.Querier, d
 	// Bind views only after installing overloads. An implicit cast could
 	// otherwise bind a call to an existing overload before an exact match.
 	pending = append(pending, desired...)
-	isView := func(d shadowDDL) bool { return strings.HasPrefix(d.sql, "CREATE VIEW ") }
-	slices.SortStableFunc(pending, func(a, b shadowDDL) int {
-		if isView(a) == isView(b) {
-			return 0
+	priority := func(d shadowDDL) int {
+		if d.definition != nil && d.definition.View != nil || strings.HasPrefix(d.sql, "CREATE VIEW ") {
+			return 2
 		}
-		if isView(a) {
+		if d.signature != "" {
 			return 1
 		}
-		return -1
-	})
+		return 0
+	}
+	slices.SortStableFunc(pending, func(a, b shadowDDL) int { return priority(a) - priority(b) })
 	return s.create(ctx, pending)
+}
+
+func declaresFunction(ddl []shadowDDL, name migrate.Name) bool {
+	return slices.ContainsFunc(ddl, func(stmt shadowDDL) bool {
+		d := stmt.definition
+		return d != nil && d.Function != nil && d.CreateSQL != "" && d.Name == name
+	})
 }
 
 // PostgreSQL resolves forward references, including dependencies introduced
@@ -227,14 +261,23 @@ func (s *shadowSchema) create(ctx context.Context, pending []shadowDDL) error {
 		var first error
 		retry := pending[:0]
 		for _, d := range pending {
+			if d.signature != "" {
+				if declaresFunction(retry, d.candidate) {
+					retry = append(retry, d)
+					continue
+				}
+				var exists bool
+				if err := s.tx.QueryRowContext(ctx, `SELECT to_regprocedure($1) IS NOT NULL`, d.signature).Scan(&exists); err != nil {
+					return err
+				}
+				if exists {
+					continue
+				}
+			}
 			if _, err := s.tx.ExecContext(ctx, "SAVEPOINT bind"); err != nil {
 				return err
 			}
-			stmt, err := s.tx.PrepareContext(ctx, d.sql)
-			if err == nil {
-				_, err = stmt.ExecContext(ctx)
-				err = errors.Join(err, stmt.Close())
-			}
+			err := s.executeDDL(ctx, d)
 			if err != nil {
 				if strings.HasPrefix(d.sql, "CREATE EXTENSION") {
 					return fmt.Errorf("shadow requires extension %s; supply --shadow-database-url with it installed: %w", d.name, err)

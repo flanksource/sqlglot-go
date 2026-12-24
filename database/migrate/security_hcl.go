@@ -24,9 +24,10 @@ type parsedHCLFile struct {
 
 // hclSource is where a bundle's HCL is read from and how its target evaluates it.
 type hclSource struct {
-	FS    fs.FS
-	Dir   string
-	Input map[string]cty.Value
+	FS         fs.FS
+	Dir        string
+	Input      map[string]cty.Value
+	AllowEmpty bool
 	// PartialInSource keeps the `partial` table attribute in the evaluated source
 	// for a target whose own evaluator reads it (SQL Server). The Atlas
 	// evaluators of PostgreSQL and SQLite ignore it, so it is read here and left out.
@@ -35,6 +36,7 @@ type hclSource struct {
 
 // loadedHCL is a bundle's HCL, read and checked before the database is touched.
 type loadedHCL struct {
+	FS fs.FS
 	// Parser holds the files the schema evaluator reads.
 	Parser   *hclparse.Parser
 	Security security.Spec
@@ -61,7 +63,7 @@ func loadHCL(src hclSource) (loadedHCL, error) {
 	if err != nil {
 		return loadedHCL{}, err
 	}
-	out := loadedHCL{Parser: hclparse.NewParser(), Security: spec, Partial: map[string]bool{}}
+	out := loadedHCL{FS: src.FS, Parser: hclparse.NewParser(), Security: spec, Partial: map[string]bool{}}
 	for _, file := range files {
 		for _, block := range file.body.Blocks {
 			if n := len(block.Labels); n > 0 && block.Type == "table" {
@@ -122,7 +124,7 @@ func readHCLFiles(src hclSource) ([]parsedHCLFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load HCL schemas: %w", err)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && !src.AllowEmpty {
 		return nil, fmt.Errorf("no HCL schema files found in %q", dir)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })

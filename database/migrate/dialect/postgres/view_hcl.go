@@ -35,6 +35,10 @@ func readHCL(d *atlasdriver.Dialect, source string, partial map[string]bool) (mi
 		return migrate.Schema{}, err
 	}
 	s = atlasdriver.WithPartial(s, partial)
+	// Source locations are bundle diagnostics, not part of a standalone snapshot.
+	for i := range declarations.Definitions {
+		declarations.Definitions[i].Source = ""
+	}
 	s.Definitions = append(s.Definitions, declarations.Definitions...)
 	return s, nil
 }
@@ -85,6 +89,7 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 			}
 			views[d.Name] = true
 		}
+		d.Source = b.DefRange().String()
 		declarations.Definitions = append(declarations.Definitions, d)
 	}
 	return realm, declarations, nil

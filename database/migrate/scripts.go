@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/flanksource/commons/logger"
@@ -55,8 +56,11 @@ func WithScriptSources(sources map[string]sharedscripts.Source) Option {
 }
 
 func loadScripts(schemaFS fs.FS, cfg options) (map[string]*script, error) {
+	if cfg.definitions == "." || strings.HasPrefix(cfg.dir, cfg.definitions+"/") {
+		return map[string]*script{}, nil
+	}
 	loaded, err := sharedscripts.Load(sharedscripts.LoadOptions{
-		FS: schemaFS, Dir: cfg.dir, Skip: []string{cfg.routines}, Sources: cfg.scriptSources,
+		FS: schemaFS, Dir: cfg.dir, Skip: []string{cfg.routines, cfg.definitions}, Sources: cfg.scriptSources,
 	})
 	if err != nil {
 		return nil, err

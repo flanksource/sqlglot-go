@@ -92,7 +92,7 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 		if err != nil {
 			return fmt.Errorf("view %s: %w", atlasdriver.NameString(d.Name), err)
 		}
-		if v.Comment == "" {
+		if v.Comment == "" && len(d.Comments) == 0 {
 			v.Comment = old.comment
 		}
 		changed, rebuild := compareView(old, want, v.Comment)

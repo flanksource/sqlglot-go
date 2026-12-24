@@ -53,6 +53,9 @@ func sqliteSchemaStep(schemaFS fs.FS, config options) (schemaStep, error) {
 	if err := refuseRoutines(config, "SQLite"); err != nil {
 		return schemaStep{}, err
 	}
+	if err := refuseDefinitions(config, "SQLite"); err != nil {
+		return schemaStep{}, err
+	}
 	if err := refuseScriptPolicy(config, "SQLite"); err != nil {
 		return schemaStep{}, err
 	}

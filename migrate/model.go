@@ -124,6 +124,11 @@ type Definition struct {
 	Name Name   `json:"name"`
 	Kind string `json:"kind"`
 	SQL  string `json:"sql"`
+	// CreateSQL retains a PostgreSQL file declaration separately from its
+	// catalog body. Comments are resolved to overloads in the shadow.
+	CreateSQL string       `json:"createSQL,omitempty"`
+	Comments  []SQLComment `json:"comments,omitempty"`
+	Source    string       `json:"-"`
 	// View holds PostgreSQL declaration metadata. SQL is the raw SELECT;
 	// Dependencies includes external relations without claiming ownership.
 	View *View `json:"view,omitempty"`
@@ -144,19 +149,25 @@ type Definition struct {
 	RuntimeDependencies []RuntimeDependency `json:"runtimeDependencies,omitempty"`
 }
 
+type SQLComment struct {
+	SQL    string `json:"sql"`
+	Source string `json:"source"`
+}
+
 type Function struct {
-	Language   string              `json:"language"`
-	Args       []FunctionArg       `json:"args,omitempty"`
-	Return     string              `json:"return,omitempty"`
-	SetOf      bool                `json:"setOf,omitempty"`
-	Table      []Column            `json:"table,omitempty"`
-	Volatility string              `json:"volatility,omitempty"`
-	Strict     *bool               `json:"strict,omitempty"`
-	Security   string              `json:"security,omitempty"`
-	Parallel   string              `json:"parallel,omitempty"`
-	Config     map[string][]string `json:"config,omitempty"`
-	Comment    *string             `json:"comment,omitempty"`
-	Binding    *FunctionBinding    `json:"binding,omitempty"`
+	Language     string              `json:"language"`
+	Args         []FunctionArg       `json:"args,omitempty"`
+	DefaultCount int                 `json:"defaultCount,omitempty"`
+	Return       string              `json:"return,omitempty"`
+	SetOf        bool                `json:"setOf,omitempty"`
+	Table        []Column            `json:"table,omitempty"`
+	Volatility   string              `json:"volatility,omitempty"`
+	Strict       *bool               `json:"strict,omitempty"`
+	Security     string              `json:"security,omitempty"`
+	Parallel     string              `json:"parallel,omitempty"`
+	Config       map[string][]string `json:"config,omitempty"`
+	Comment      *string             `json:"comment,omitempty"`
+	Binding      *FunctionBinding    `json:"binding,omitempty"`
 }
 
 type FunctionBinding struct {

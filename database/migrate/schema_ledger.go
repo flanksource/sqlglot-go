@@ -38,6 +38,8 @@ type schemaLedger struct {
 	// (WithDetectDrift), or a pre script that may change the tables runs in
 	// this apply.
 	Replan bool
+	// Planned is a preflight plan whose baseline no pre-script has changed.
+	Planned *unreviewedSelection
 }
 
 // desiredHash covers everything that decides what the step plans: the desired
@@ -82,7 +84,12 @@ func (s schemaStep) runRecorded(ctx context.Context, db *sql.DB, ledger schemaLe
 			return nil
 		}
 	}
-	if err := s.run(ctx, db); err != nil {
+	if ledger.Planned != nil {
+		err = s.applySelection(ctx, db, *ledger.Planned)
+	} else {
+		err = s.run(ctx, db)
+	}
+	if err != nil {
 		return err
 	}
 	return recordSchemaHash(ctx, db, ledger.Scope, hash)

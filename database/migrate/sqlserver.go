@@ -108,7 +108,7 @@ func refuseSQLServerOptions(cfg options) error {
 	case len(cfg.exclude) > 0:
 		return errors.New("SQL Server migrations do not support WithExclude: only the declared objects are inspected")
 	}
-	return nil
+	return refuseDefinitions(cfg, "SQL Server")
 }
 
 func addRoutines(schemaFS fs.FS, dir string, target *schema.Schema) error {

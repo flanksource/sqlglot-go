@@ -14,7 +14,7 @@ func resolveCSV(opts Options) (csvdata.Options, error) {
 	if opts.Dialect != "sqlserver" {
 		return result, fmt.Errorf("CSV migrations require SQL Server")
 	}
-	if opts.Bundle != nil || opts.AllowDrops || opts.Routines != "" || len(opts.Variables) > 0 || opts.Source.Content != "" {
+	if opts.Bundle != nil || opts.AllowDrops || opts.Routines != "" || opts.Definitions != "" || len(opts.Variables) > 0 || opts.Source.Content != "" {
 		return result, fmt.Errorf("CSV sources cannot be combined with schema bundle options")
 	}
 	if result.Files == nil {
