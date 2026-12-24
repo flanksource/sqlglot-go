@@ -4,6 +4,7 @@ package migrate
 
 import (
 	"database/sql"
+	"strings"
 	"testing/fstest"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -153,6 +154,176 @@ AND pg_get_userbyid(relowner) = 'pg_database_owner' AND has_table_privilege('pg_
 		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
 	})
 
+	const stamp = `CREATE FUNCTION public.stamp() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.name := NEW.name || TG_ARGV[0]; RETURN NEW; END $$;`
+	const changed = `CREATE TRIGGER changed BEFORE UPDATE OF name ON public.person FOR EACH ROW
+WHEN (OLD.name IS DISTINCT FROM NEW.name) EXECUTE FUNCTION public.stamp('!');
+COMMENT ON TRIGGER changed ON public.person IS 'Mark edits';`
+	const triggerRow = ` FROM pg_trigger WHERE tgrelid = 'public.person'::regclass AND tgname = 'changed'`
+	const nameType = `SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'public.person'::regclass AND attname = 'name'`
+
+	It("creates a trigger with its table and function, updates it and repairs drift", func(ctx SpecContext) {
+		bundle[file] = bundleFile(changed + stamp)
+		Expect(apply(ctx)).To(Succeed())
+		mustExecAll(ctx, db, `INSERT INTO public.person VALUES (1, 'Ada')`)
+		Expect(scalarOf(ctx, db, `UPDATE public.person SET name = name RETURNING name`)).To(Equal("Ada"))
+		const update = `UPDATE public.person SET name = 'Grace' RETURNING name`
+		Expect(scalarOf(ctx, db, update)).To(Equal("Grace!"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		bundle[file] = bundleFile(strings.Replace(changed, "!", "?", 1) + stamp)
+		for _, drift := range []string{"", `COMMENT ON TRIGGER changed ON public.person IS 'wrong'`,
+			`DROP TRIGGER changed ON public.person; ` + changed, `DROP TRIGGER changed ON public.person`} {
+			if drift != "" {
+				mustExecAll(ctx, db, drift)
+			}
+			Expect(preview(ctx).Artifact.Units).NotTo(BeEmpty(), drift)
+			Expect(apply(ctx)).To(Succeed(), drift)
+			Expect(scalarOf(ctx, db, update)).To(Equal("Grace?"))
+			Expect(scalarOf(ctx, db, `SELECT obj_description(oid, 'pg_trigger')`+triggerRow)).To(Equal("Mark edits"))
+			Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		}
+	})
+
+	It("distinguishes a deferred constraint trigger and a same-named INSTEAD OF view trigger", func(ctx SpecContext) {
+		bundle[file] = bundleFile(`CREATE CONSTRAINT TRIGGER changed AFTER INSERT ON public.person
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.stamp('!');
+CREATE TRIGGER changed INSTEAD OF INSERT ON public.names FOR EACH ROW EXECUTE FUNCTION public.stamp('?');
+CREATE VIEW public.names AS SELECT name FROM public.person;` + stamp)
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT tgconstraint <> 0 AND tgdeferrable AND tginitdeferred`+triggerRow)).To(Equal("true"))
+		Expect(scalarOf(ctx, db, `INSERT INTO public.names VALUES ('Ada') RETURNING name`)).To(Equal("Ada?"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		mustExecAll(ctx, db, `ALTER TABLE public.person ENABLE REPLICA TRIGGER changed`)
+		bundle[file] = bundleFile(strings.NewReplacer("INITIALLY DEFERRED", "INITIALLY IMMEDIATE", "'?'", "'!'").Replace(string(bundle[file].Data)))
+		for _, drift := range []string{"", `DROP TRIGGER changed ON public.names`, `DROP TRIGGER changed ON public.person`} {
+			if drift != "" {
+				mustExecAll(ctx, db, drift)
+			}
+			Expect(apply(ctx)).To(Succeed())
+			Expect(scalarOf(ctx, db, `SELECT tgconstraint <> 0 AND NOT tginitdeferred`+triggerRow)).To(Equal("true"))
+			Expect(scalarOf(ctx, db, `INSERT INTO public.names VALUES ('Ada') RETURNING name`)).To(Equal("Ada!"))
+			if drift == "" {
+				Expect(scalarOf(ctx, db, `SELECT tgenabled`+triggerRow)).To(Equal("R"))
+			}
+			Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		}
+	})
+
+	It("refuses a retype under an omitted trigger but rebuilds a declared one still disabled", func(ctx SpecContext) {
+		bundle[file] = bundleFile(stamp + changed)
+		Expect(apply(ctx)).To(Succeed())
+		mustExecAll(ctx, db, `ALTER TABLE public.person DISABLE TRIGGER changed`)
+		bundle[file] = bundleFile(stamp + strings.Replace(changed, "CREATE TRIGGER", "CREATE OR REPLACE TRIGGER", 1))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		bundle[file] = bundleFile(stamp + strings.Replace(changed, "!", "?", 1))
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT tgenabled`+triggerRow)).To(Equal("D"))
+		bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, "type = text", "type = varchar(40)", 1))
+		bundle[file] = bundleFile(stamp)
+		Expect(apply(ctx)).To(MatchError(ContainSubstring("changed")))
+		bundle[file] = bundleFile(stamp + changed)
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, nameType)).To(Equal("character varying(40)"))
+		Expect(scalarOf(ctx, db, `SELECT tgenabled`+triggerRow)).To(Equal("D"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	It("manages a trigger alone on an existing table and function", func(ctx SpecContext) {
+		mustExecAll(ctx, db, `CREATE TABLE public.person (id integer, name text)`, stamp)
+		delete(bundle, "db/schema.hcl")
+		bundle[file] = bundleFile(changed)
+		Expect(apply(ctx)).To(Succeed())
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		Expect(apply(ctx, WithDrops())).To(MatchError(ContainSubstring("which the plan drops")))
+	})
+
+	It("rebuilds a trigger that stops reading a dropped column", func(ctx SpecContext) {
+		bundle[file] = bundleFile(stamp + changed)
+		Expect(apply(ctx)).To(Succeed())
+		bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, `  column "name" { type = text }`, "", 1))
+		bundle[file] = bundleFile(`CREATE FUNCTION public.stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+CREATE TRIGGER changed BEFORE UPDATE OF id ON public.person FOR EACH ROW EXECUTE FUNCTION public.stamp();`)
+		Expect(apply(ctx, WithDrops())).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT obj_description(oid,'pg_trigger')`+triggerRow)).To(Equal("Mark edits"))
+		Expect(preview(ctx, WithDrops()).Artifact.Units).To(BeEmpty())
+	})
+
+	It("moves a trigger off a function being recreated with an incompatible return type", func(ctx SpecContext) {
+		bundle[file] = bundleFile(stamp + changed)
+		Expect(apply(ctx)).To(Succeed())
+		bundle[file] = bundleFile(`CREATE FUNCTION public.stamp() RETURNS int LANGUAGE sql AS $$SELECT 42$$;`)
+		Expect(apply(ctx)).To(MatchError(ContainSubstring("changed")))
+		bundle[file] = bundleFile(`CREATE FUNCTION public.stamp() RETURNS int LANGUAGE sql AS $$SELECT 42$$;` +
+			strings.ReplaceAll(stamp+changed, "public.stamp", "public.mark"))
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT public.stamp()`+triggerRow+` AND tgfoid = 'public.mark()'::regprocedure`)).To(Equal("42"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	It("rolls back the retype and trigger drop if live trigger creation fails", func(ctx SpecContext) {
+		bundle[file] = bundleFile(stamp + changed)
+		Expect(apply(ctx)).To(Succeed())
+		mustExecAll(ctx, db, `CREATE FUNCTION public.reject_trigger() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'trigger creation blocked'; END $$`,
+			`CREATE EVENT TRIGGER reject_trigger ON ddl_command_start WHEN TAG IN ('CREATE TRIGGER') EXECUTE FUNCTION public.reject_trigger()`)
+		bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, "type = text", "type = varchar(40)", 1))
+		Expect(apply(ctx)).To(MatchError(And(ContainSubstring("trigger creation blocked"), ContainSubstring(file+" statement 2"))))
+		Expect(scalarOf(ctx, db, nameType)).To(Equal("text"))
+		Expect(scalarOf(ctx, db, `SELECT obj_description(oid, 'pg_trigger')`+triggerRow)).To(Equal("Mark edits"))
+	})
+
+	It("revokes PUBLIC on new and existing functions and grants a live-only role without replacing other grants", func(ctx SpecContext) {
+		role := disposableRoles(db, "caller")[0]
+		const existing = `CREATE FUNCTION public.answer() RETURNS int LANGUAGE sql AS $$SELECT 42$$;`
+		mustExecAll(ctx, db, `CREATE ROLE `+role, existing, `GRANT EXECUTE ON FUNCTION public.answer() TO pg_monitor`)
+		bundle[file] = bundleFile(existing + `
+REVOKE ALL ON FUNCTION public.answer() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.answer() TO ` + role + `;
+CREATE FUNCTION public.answer(integer) RETURNS int LANGUAGE sql AS $$SELECT $1$$;
+REVOKE ALL ON FUNCTION public.answer(integer) FROM PUBLIC;`)
+		for i := range 2 {
+			if i == 1 {
+				mustExecAll(ctx, db, `GRANT EXECUTE ON FUNCTION public.answer() TO PUBLIC`, `REVOKE EXECUTE ON FUNCTION public.answer() FROM `+role)
+			}
+			Expect(apply(ctx)).To(Succeed())
+			Expect(scalarOf(ctx, db, `SELECT NOT has_function_privilege('pg_signal_backend', 'public.answer()', 'EXECUTE')
+AND NOT has_function_privilege('pg_signal_backend', 'public.answer(integer)', 'EXECUTE')
+AND has_function_privilege('`+role+`', 'public.answer()', 'EXECUTE')
+AND has_function_privilege('pg_monitor', 'public.answer()', 'EXECUTE')`)).To(Equal("true"))
+			Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		}
+	})
+
+	It("uses the last instruction per grantee and leaves an omitted ACL alone", func(ctx SpecContext) {
+		mustExecAll(ctx, db, `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`)
+		const fn = `CREATE FUNCTION public.answer(int) RETURNS int LANGUAGE sql AS $$SELECT $1$$;`
+		const acl = `GRANT ALL PRIVILEGES ON FUNCTION public.answer(int) TO pg_monitor, pg_signal_backend;
+REVOKE EXECUTE ON FUNCTION public.answer(integer) FROM pg_monitor;`
+		const grants = `SELECT string_agg(CASE WHEN grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(grantee) END, ',' ORDER BY grantee)
+FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) WHERE p.oid='public.answer(integer)'::regprocedure AND grantee<>proowner`
+		bundle[file] = bundleFile(acl + fn)
+		Expect(apply(ctx, WithDetectDrift(false))).To(Succeed())
+		Expect(scalarOf(ctx, db, grants)).To(Equal("PUBLIC,pg_signal_backend"))
+		bundle[file] = bundleFile(acl + `REVOKE ALL ON FUNCTION public.answer(int) FROM PUBLIC;` + fn)
+		Expect(apply(ctx, WithDetectDrift(false))).To(Succeed())
+		Expect(scalarOf(ctx, db, grants)).To(Equal("pg_signal_backend"))
+		bundle[file] = bundleFile(fn)
+		Expect(apply(ctx, WithDrops())).To(Succeed())
+		Expect(scalarOf(ctx, db, grants)).To(Equal("pg_signal_backend"))
+	})
+
+	It("rejects HCL function permission targets before the schema step", func(ctx SpecContext) {
+		bundle["db/schema.hcl"] = bundleFile(people + `permission {
+  for = "function:public.answer()"
+  to = "pg_monitor"
+  privileges = [EXECUTE]
+}`)
+		bundle[file] = bundleFile(`CREATE FUNCTION public.answer() RETURNS int LANGUAGE sql AS $$SELECT 1$$;
+REVOKE EXECUTE ON FUNCTION public.answer() FROM pg_monitor;`)
+		Expect(apply(ctx)).To(MatchError(ContainSubstring("unsupported permission target kind")))
+		Expect(scalarOf(ctx, db, `SELECT to_regprocedure('public.answer()') IS NULL`)).To(Equal("true"))
+	})
+
 	It("refuses a rebuild that would break an external column default", func(ctx SpecContext) {
 		bundle[file] = bundleFile(`CREATE FUNCTION public.answer() RETURNS integer LANGUAGE sql AS $$SELECT 42$$;`)
 		Expect(apply(ctx)).To(Succeed())
@@ -167,13 +338,15 @@ AND pg_get_userbyid(relowner) = 'pg_database_owner' AND has_table_privilege('pg_
   schema = schema.public
   body = "SELECT name FROM public.person"
 }`)
-		bundle[file] = bundleFile(`CREATE VIEW public.retained AS SELECT 1 AS n;
-CREATE FUNCTION public.answer() RETURNS integer LANGUAGE sql AS $$SELECT 42$$;`)
+		bundle[file] = bundleFile(stamp + changed + `CREATE VIEW public.retained AS SELECT 1 AS n;
+CREATE FUNCTION public.answer() RETURNS integer LANGUAGE sql AS $$SELECT 42$$;
+REVOKE EXECUTE ON FUNCTION public.answer() FROM PUBLIC;`)
 		Expect(apply(ctx)).To(Succeed())
 		bundle[file] = bundleFile(`CREATE VIEW public.current_names AS SELECT * FROM public.names;`)
 		for _, extra := range [][]Option{nil, {WithDrops()}} {
 			Expect(apply(ctx, extra...)).To(Succeed())
 			Expect(scalarOf(ctx, db, `SELECT public.answer() + n + (SELECT count(*) FROM public.current_names) FROM public.retained`)).To(Equal("43"))
+			Expect(scalarOf(ctx, db, `SELECT NOT has_function_privilege('pg_monitor','public.answer()','EXECUTE')`+triggerRow)).To(Equal("true"))
 		}
 	})
 
@@ -242,7 +415,8 @@ CREATE VIEW public.contact_ids AS SELECT missing FROM public.contacts;`)
 		mustExecAll(ctx, db, `CREATE TABLE public.probe (n integer)`)
 		bundle["db/post.sql"] = bundleFile("INSERT INTO public.probe VALUES (2);")
 		bundle[file] = bundleFile(`CREATE VIEW public.valid AS SELECT 1 AS n;` + "\n" + statement)
-		bundle["db/definitions/other.sql"] = bundleFile(`CREATE FUNCTION public.answer(integer) RETURNS integer LANGUAGE sql AS $$SELECT $1$$;`)
+		bundle["db/definitions/other.sql"] = bundleFile(`CREATE FUNCTION public.answer(integer) RETURNS integer LANGUAGE sql AS $$SELECT $1$$;
+REVOKE ALL ON FUNCTION public.answer(int) FROM PUBLIC;`)
 		bundle["db/schema.hcl"] = bundleFile(people + `view "names" {
   schema = schema.public
   body = "SELECT name FROM public.person"
@@ -261,6 +435,13 @@ AND to_regclass('public.schema_migration_scripts') IS NULL AND NOT EXISTS (SELEC
 		Entry("materialized view", `CREATE MATERIALIZED VIEW public.bad AS SELECT 1 AS n;`, `materialized`),
 		Entry("alter", `ALTER TABLE public.probe ADD COLUMN extra integer;`, `alter`),
 		Entry("grant", `GRANT SELECT ON public.probe TO PUBLIC;`, `grant`),
+		Entry("unqualified trigger target", `CREATE TRIGGER bad BEFORE INSERT ON person FOR EACH ROW EXECUTE FUNCTION public.stamp();`+stamp, `schema|qualif`),
+		Entry("duplicate trigger", stamp+changed+changed, `changed`),
+		Entry("missing trigger column", stamp+strings.Replace(changed, "UPDATE OF name", "UPDATE OF missing", 1), `missing`),
+		Entry("undeclared trigger comment", `COMMENT ON TRIGGER absent ON public.person IS 'wrong';`, `absent`),
+		Entry("undeclared function ACL", `REVOKE ALL ON FUNCTION public.absent() FROM PUBLIC;`, `absent`),
+		Entry("split-file function ACL", `GRANT EXECUTE ON FUNCTION public.answer(integer) TO pg_monitor;`, `answer|same file`),
+		Entry("missing role", `GRANT EXECUTE ON FUNCTION public.f() TO missing_role_1234; CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$SELECT 1$$;`, `missing_role_1234`),
 		Entry("drop", `DROP TABLE public.probe;`, `drop`),
 		Entry("unqualified view", `CREATE VIEW bad AS SELECT 1 AS n;`, `schema|qualif`),
 		Entry("unqualified function", `CREATE FUNCTION bad() RETURNS int LANGUAGE sql AS $$SELECT 1$$;`, `schema|qualif`),

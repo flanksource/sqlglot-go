@@ -30,9 +30,9 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
-	// A failed function or view must roll back the tables too.
-	functions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil })
-	if functions {
+	// A failed function or trigger must roll back the tables too.
+	atomicDefinitions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil || d.Trigger != nil })
+	if atomicDefinitions {
 		req.Atomic = true
 	}
 	if req.TableOnly {
@@ -105,8 +105,8 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 	}
 	migrationprogress.Update(ctx, "Building schema changes", 0, 0)
 	artifact, err := Plan(plan)
-	if functions && slices.ContainsFunc(artifact.Units, func(u Unit) bool { return !u.Transactional }) {
-		return Artifact{}, fmt.Errorf("cannot apply functions atomically with non-transactional statements; split the migration")
+	if atomicDefinitions && slices.ContainsFunc(artifact.Units, func(u Unit) bool { return !u.Transactional }) {
+		return Artifact{}, fmt.Errorf("cannot apply functions or triggers atomically with non-transactional statements; split the migration")
 	}
 	if req.TableOnly {
 		var partner *foreignKeyPartnerError

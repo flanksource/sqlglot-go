@@ -243,6 +243,9 @@ func runStatements(ctx context.Context, d Dialect, q Querier, u Unit, progress s
 		migrationprogress.Update(ctx, "Executing SQL", change.completed, change.total)
 		for _, s := range op.Statements {
 			if err := d.Exec(ctx, q, s); err != nil {
+				if s.Source != "" {
+					err = fmt.Errorf("%s: %w", s.Source, err)
+				}
 				return count, fmt.Errorf("%s: %s phase, statement %d/%d: %w", change.name, op.Phase, change.completed+1, change.total, err)
 			}
 			count++

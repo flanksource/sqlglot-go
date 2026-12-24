@@ -19,7 +19,7 @@ const (
 // tableFeatures lists the tables that carry a feature the native snapshot
 // cannot hold; the whole table is refused. A trigger is not one: PostgreSQL
 // keeps it across every ALTER TABLE except a retype or drop of a column it
-// reads, which Dependents refuses.
+// reads, which requires a declared replacement.
 const tableFeatures = `
 SELECT c.relname, 'partitioned or foreign table' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = $1 AND c.relkind IN ('p','f')
@@ -37,7 +37,7 @@ UNION ALL SELECT c.relname, 'table inheritance' FROM pg_inherits i JOIN pg_class
 // to the constraint itself is refused.
 const constraintFeatures = `
 SELECT c.relname, k.conname FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = $1 AND (k.contype = 'x' OR k.condeferrable OR NOT k.convalidated)`
+ WHERE n.nspname = $1 AND k.contype <> 't' AND (k.contype = 'x' OR k.condeferrable OR NOT k.convalidated)`
 
 // otherObjects lists objects of the schema the dialect does not manage; the
 // second column names the kind, which becomes the refusal's member so a

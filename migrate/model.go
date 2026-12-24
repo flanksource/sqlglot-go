@@ -128,14 +128,17 @@ type Definition struct {
 	// catalog body. Comments are resolved to overloads in the shadow.
 	CreateSQL string       `json:"createSQL,omitempty"`
 	Comments  []SQLComment `json:"comments,omitempty"`
-	Source    string       `json:"-"`
+	Source    string       `json:"source,omitempty"`
 	// View holds PostgreSQL declaration metadata. SQL is the raw SELECT;
 	// Dependencies includes external relations without claiming ownership.
 	View *View `json:"view,omitempty"`
 	// Function holds a PostgreSQL declaration. SQL is the unquoted body.
 	Function *Function `json:"function,omitempty"`
-	Parent   *Name     `json:"parent,omitempty"`
-	Disabled bool      `json:"disabled,omitempty"`
+	// For a PostgreSQL trigger, Definition.Name identifies its relation.
+	Trigger     *Trigger             `json:"trigger,omitempty"`
+	Permissions []FunctionPermission `json:"permissions,omitempty"`
+	Parent      *Name                `json:"parent,omitempty"`
+	Disabled    bool                 `json:"disabled,omitempty"`
 	// QuotedIdentifierOff records a module created under SET QUOTED_IDENTIFIER
 	// OFF, where double quotes delimit strings rather than identifiers.
 	QuotedIdentifierOff bool   `json:"quotedIdentifierOff,omitempty"`
@@ -149,9 +152,30 @@ type Definition struct {
 	RuntimeDependencies []RuntimeDependency `json:"runtimeDependencies,omitempty"`
 }
 
-type SQLComment struct {
+type SQLComment = DefinitionStatement
+
+type DefinitionStatement struct {
 	SQL    string `json:"sql"`
 	Source string `json:"source"`
+}
+
+type Trigger struct {
+	Name    string          `json:"name"`
+	Binding *TriggerBinding `json:"binding,omitempty"`
+}
+
+type TriggerBinding struct {
+	Baseline   string                `json:"baseline,omitempty"`
+	Rebuild    bool                  `json:"rebuild,omitempty"`
+	Statements []DefinitionStatement `json:"statements,omitempty"`
+}
+
+type FunctionPermission struct {
+	Signature string   `json:"signature"`
+	Roles     []string `json:"roles"`
+	Grant     bool     `json:"grant"`
+	Source    string   `json:"source"`
+	File      string   `json:"file"`
 }
 
 type Function struct {
@@ -171,11 +195,12 @@ type Function struct {
 }
 
 type FunctionBinding struct {
-	Baseline         string   `json:"baseline,omitempty"`
-	Changed          bool     `json:"changed"`
-	SignatureChanged bool     `json:"signatureChanged,omitempty"`
-	Restore          []string `json:"restore,omitempty"`
-	Identity         string   `json:"identity,omitempty"`
+	Permissions      []DefinitionStatement `json:"permissions,omitempty"`
+	Baseline         string                `json:"baseline,omitempty"`
+	Changed          bool                  `json:"changed"`
+	SignatureChanged bool                  `json:"signatureChanged,omitempty"`
+	Restore          []string              `json:"restore,omitempty"`
+	Identity         string                `json:"identity,omitempty"`
 }
 
 // InputTypes returns the declared argument types used to address an overload.

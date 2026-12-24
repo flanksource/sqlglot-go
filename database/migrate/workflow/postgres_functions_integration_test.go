@@ -31,7 +31,12 @@ view "ids" {
 		opts := Options{Dialect: "postgres", Schema: "public", Definitions: "definitions", Source: Source{Kind: "bundle", Files: []File{{
 			Path: "definitions/report.sql", Content: `CREATE VIEW public.report AS SELECT public.answer(6) AS n;
 CREATE FUNCTION public.answer(n integer) RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT n * 7; END;
-COMMENT ON FUNCTION public.answer(int) IS 'reviewed';`,
+COMMENT ON FUNCTION public.answer(int) IS 'reviewed';
+CREATE FUNCTION public.redirect() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$;`,
+		}, {
+			Path: "definitions/access.sql", Content: `REVOKE ALL ON FUNCTION public.answer(int) FROM PUBLIC;
+COMMENT ON TRIGGER redirect ON public.report IS 'reviewed';
+CREATE TRIGGER redirect INSTEAD OF INSERT ON public.report FOR EACH ROW EXECUTE FUNCTION public.redirect();`,
 		}}}}
 		p, err := Plan(ctx, db, opts)
 		Expect(err).NotTo(HaveOccurred())
@@ -40,6 +45,8 @@ COMMENT ON FUNCTION public.answer(int) IS 'reviewed';`,
 		_, err = Apply(ctx, db, ApplyOptions{Dialect: opts.Dialect, Schema: opts.Schema, Artifact: reviewed.Artifact, Acks: reviewed.Acks})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(scalarString(ctx, db, `SELECT n::text FROM public.report WHERE obj_description('public.answer(int)'::regprocedure,'pg_proc') = 'reviewed'`)).To(Equal("42"))
+		Expect(scalarString(ctx, db, `SELECT obj_description(oid,'pg_trigger') FROM pg_trigger WHERE tgrelid='public.report'::regclass AND tgname='redirect'
+AND NOT has_function_privilege('pg_monitor','public.answer(int)','EXECUTE')`)).To(Equal("reviewed"))
 	})
 
 	It("checks the reviewed overload and refuses new dependents before committing", func(ctx SpecContext) {

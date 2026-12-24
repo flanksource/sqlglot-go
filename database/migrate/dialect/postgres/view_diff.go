@@ -24,12 +24,24 @@ func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff
 	for _, d := range desired.Definitions {
 		action, member := "add", ""
 		switch {
+		case d.Trigger != nil:
+			b := d.Trigger.Binding
+			if b == nil {
+				return nil, fmt.Errorf("trigger %s needs live PostgreSQL planning", triggerTarget(d))
+			}
+			if len(b.Statements) == 0 {
+				continue
+			}
+			if b.Baseline != "" {
+				action = "modify"
+			}
+			member = d.Trigger.Name
 		case d.Function != nil:
 			b := d.Function.Binding
 			if b == nil {
 				return nil, fmt.Errorf("function %s needs live PostgreSQL planning", functionSignature(d))
 			}
-			if !b.Changed {
+			if !b.Changed && len(b.Permissions) == 0 {
 				continue
 			}
 			if b.Baseline != "" {
@@ -81,6 +93,9 @@ func (p *definitionDiff) Changes() []migrate.Change {
 }
 
 func needs(d, other migrate.Definition, n migrate.Name) bool {
+	if other.Trigger != nil {
+		return false
+	}
 	if other.Function != nil {
 		return slices.Contains(d.Calls, functionSignature(other)) || slices.Contains(d.DependsOnFunctions, other.Name)
 	}
@@ -95,7 +110,7 @@ func (p *definitionDiff) Forcing() []engine.Forcing {
 			if b := d.Function.Binding; len(b.Restore) > 0 {
 				out = append(out, engine.Forcing{Change: c.ID, Columns: []engine.ColumnRef{{Table: c.Object, Function: b.Identity}}})
 			}
-		} else if len(d.View.Binding.Restore) > 0 {
+		} else if d.View != nil && len(d.View.Binding.Restore) > 0 {
 			out = append(out, engine.Forcing{Change: c.ID, Columns: []engine.ColumnRef{{Table: c.Object}}})
 		}
 	}
@@ -122,24 +137,41 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 		d := p.definitions[c.ID]
 		name := atlasdriver.NameString(d.Name)
 		create := engine.Op{ID: c.ID + "#create", Change: c.ID, Object: d.Name, Phase: engine.PhaseCreate}
-		if d.Function != nil {
-			stmts, err := CreateStatements(d)
-			if err != nil {
-				return nil, err
-			}
-			if restore := d.Function.Binding.Restore; len(restore) > 0 {
-				drop := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: d.Name, Phase: engine.PhaseDrop, Statements: []engine.Statement{{SQL: "DROP FUNCTION " + functionSignature(d)}}}
+		if d.Trigger != nil {
+			if d.Trigger.Binding.Rebuild {
+				drop := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: d.Name, Phase: engine.PhaseDrop, Statements: []engine.Statement{{SQL: "DROP TRIGGER " + triggerTarget(d), Source: d.Source}}}
 				ops = append(ops, drop)
 				create.Requires = []string{drop.ID}
-				stmts = append(stmts, restore...)
-			} else if c.Action == "modify" {
-				stmts[0] = createVerb(stmts[0], false, true)
 			}
-			create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = on"})
-			for _, sql := range stmts {
-				create.Statements = append(create.Statements, engine.Statement{SQL: sql})
+			for _, stmt := range d.Trigger.Binding.Statements {
+				create.Statements = append(create.Statements, engine.Statement{SQL: stmt.SQL, Source: stmt.Source})
 			}
-			create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = off"})
+			ops = append(ops, create)
+			continue
+		}
+		if d.Function != nil {
+			if d.Function.Binding.Changed {
+				stmts, err := CreateStatements(d)
+				if err != nil {
+					return nil, err
+				}
+				if restore := d.Function.Binding.Restore; len(restore) > 0 {
+					drop := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: d.Name, Phase: engine.PhaseDrop, Statements: []engine.Statement{{SQL: "DROP FUNCTION " + functionSignature(d)}}}
+					ops = append(ops, drop)
+					create.Requires = []string{drop.ID}
+					stmts = append(stmts, restore...)
+				} else if c.Action == "modify" {
+					stmts[0] = createVerb(stmts[0], false, true)
+				}
+				create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = on"})
+				for _, sql := range stmts {
+					create.Statements = append(create.Statements, engine.Statement{SQL: sql})
+				}
+				create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = off"})
+			}
+			for _, stmt := range d.Function.Binding.Permissions {
+				create.Statements = append(create.Statements, engine.Statement{SQL: stmt.SQL, Source: stmt.Source})
+			}
 			ops = append(ops, create)
 			continue
 		}
@@ -172,7 +204,17 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 			continue
 		}
 		for j, other := range ops {
-			if op.Change == other.Change {
+			if op.Change == other.Change || p.definitions[other.Change].Trigger != nil {
+				continue
+			}
+			// A trigger can switch functions or stop reading a dropped column.
+			// Bracket the other DDL without relying on its new dependencies.
+			if d.Trigger != nil {
+				if op.Phase == engine.PhaseDrop {
+					ops[j].Requires = append(ops[j].Requires, op.ID)
+				} else {
+					ops[i].Requires = append(ops[i].Requires, other.ID)
+				}
 				continue
 			}
 			before := d.View != nil && slices.Contains(d.View.Binding.Before, other.Object)

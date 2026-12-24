@@ -18,7 +18,7 @@ import (
 
 // PostgreSQL discards typmods in pg_proc. Let its type parser resolve both
 // aliases and modifiers before matching overloads.
-func bindFunctions(ctx context.Context, q, shadow engine.Querier, desired migrate.Schema) error {
+func bindFunctions(ctx context.Context, q, shadow engine.Querier, desired migrate.Schema, triggers []int64) error {
 	types := map[string]string{}
 	functions := map[migrate.Name][]migrate.Definition{}
 	seen := map[string]bool{}
@@ -63,8 +63,8 @@ func bindFunctions(ctx context.Context, q, shadow engine.Querier, desired migrat
 			}
 			return atlasdriver.NameString(n), nil
 		}
-		if err := bindFunction(ctx, q, shadow, d, resolve, seen); err != nil {
-			return fmt.Errorf("function %s: %w", functionSignature(*d), err)
+		if err := bindFunction(ctx, q, shadow, d, resolve, seen, triggers); err != nil {
+			return fmt.Errorf("%s: %w", strings.TrimSpace(d.Source+" function "+functionSignature(*d)), err)
 		}
 		functions[d.Name] = append(functions[d.Name], *d)
 	}
@@ -146,7 +146,7 @@ const liveFunction = `SELECT p.oid, pg_get_userbyid(p.proowner), md5(p::text || 
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE n.nspname=$1 AND p.proname=$2 AND p.proargtypes::text=$3 AND p.prokind='f'`
 
-func bindFunction(ctx context.Context, q, shadow engine.Querier, d *migrate.Definition, resolve func(string) (string, error), seen map[string]bool) error {
+func bindFunction(ctx context.Context, q, shadow engine.Querier, d *migrate.Definition, resolve func(string) (string, error), seen map[string]bool, triggers []int64) error {
 	f := d.Function
 	prior := f.Binding
 	b := &migrate.FunctionBinding{Changed: true, SignatureChanged: true}
@@ -260,7 +260,7 @@ func bindFunction(ctx context.Context, q, shadow engine.Querier, d *migrate.Defi
 		f.Comment = &comment
 	}
 	target := "FUNCTION " + functionSignature(*d)
-	restore, refusal, err := functionPrivileges(ctx, q, readerRef{oid: oid, schema: d.Name.Schema, name: d.Name.Name}, target, []string{"ALTER " + target + " OWNER TO " + atlasdriver.QuoteIdent(owner)})
+	restore, refusal, err := functionPrivileges(ctx, q, readerRef{oid: oid, schema: d.Name.Schema, name: d.Name.Name}, target, []string{"ALTER " + target + " OWNER TO " + atlasdriver.QuoteIdent(owner)}, triggers)
 	if err != nil {
 		return err
 	}

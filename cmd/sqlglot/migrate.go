@@ -64,7 +64,7 @@ type MigrationOptions struct {
 	Labels          []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select by label as key=pattern, !key=pattern or ?key=pattern (allows an absent label). Replaces project select"`
 	Variables       []string          `json:"var,omitempty" flag:"var" split:"false" help:"Bundle variable as name=HCL-literal"`
 	Routines        string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
-	Definitions     string            `json:"definitions,omitempty" flag:"definitions" help:"Directory of declarative PostgreSQL functions and views within the bundle"`
+	Definitions     string            `json:"definitions,omitempty" flag:"definitions" help:"Bundle directory of PostgreSQL functions, views, triggers and function permissions"`
 	AllowDrops      bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Include omitted objects as removals in a bundle"`
 	Source          workflow.Source   `json:"source" flag:"-"`
 	ArtifactContent json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`

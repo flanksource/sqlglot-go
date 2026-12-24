@@ -26,7 +26,7 @@ func (s *shadowSchema) executeOne(ctx context.Context, sql string) error {
 // exact new overload without parsing argument names, modes or defaults.
 func (s *shadowSchema) executeDDL(ctx context.Context, stmt shadowDDL) error {
 	d := stmt.definition
-	if d == nil || d.CreateSQL == "" {
+	if d == nil || d.CreateSQL == "" || d.Trigger != nil {
 		return s.executeOne(ctx, stmt.sql)
 	}
 	if d.View != nil {
@@ -105,6 +105,14 @@ func (s *shadowSchema) bindComments(ctx context.Context, desired migrate.Schema)
 		if len(group.Comments) == 0 {
 			continue
 		}
+		if d.Trigger != nil {
+			for _, c := range group.Comments {
+				if err := s.executeOne(ctx, c.SQL); err != nil {
+					return fmt.Errorf("%s: %w", c.Source, err)
+				}
+			}
+			continue
+		}
 		d.Comments = nil
 		for _, c := range group.Comments {
 			if err := s.resolveComment(ctx, desired, d, c); err != nil {
@@ -175,7 +183,7 @@ func (s *shadowSchema) bindReferences(ctx context.Context, desired migrate.Schem
  ARRAY(SELECT sig FROM unnest($3::text[]) sig JOIN deps ON refobjid=sig::regprocedure WHERE refclassid='pg_proc'::regclass ORDER BY 1)`
 	for i := range desired.Definitions {
 		d := &desired.Definitions[i]
-		if d.CreateSQL == "" {
+		if d.CreateSQL == "" || d.Trigger != nil {
 			continue
 		}
 		var fn, view any

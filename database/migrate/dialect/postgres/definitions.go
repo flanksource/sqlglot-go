@@ -14,7 +14,7 @@ import (
 // AddDefinitions checks the whole folder before connecting. PostgreSQL
 // resolves signatures (including aliases and OUT arguments) in the shadow.
 func AddDefinitions(files map[string]string, schema string, desired *migrate.Schema) error {
-	var comments []migrate.Definition
+	var attachments []migrate.Definition
 	for _, file := range slices.Sorted(maps.Keys(files)) {
 		data := files[file]
 		if !utf8.ValidString(data) || strings.ContainsRune(data, 0) {
@@ -40,12 +40,18 @@ func AddDefinitions(files map[string]string, schema string, desired *migrate.Sch
 			}
 			d.Source = source
 			if d.CreateSQL == "" {
-				comments = append(comments, d)
+				if len(d.Permissions) > 0 {
+					d.Permissions[0].Source, d.Permissions[0].File = source, file
+				}
+				attachments = append(attachments, d)
 				continue
 			}
-			if d.View != nil {
+			if d.View != nil || d.Trigger != nil {
 				for _, old := range desired.Definitions {
-					if old.View != nil && old.Name == d.Name {
+					if d.Trigger != nil && sameTarget(old, d) {
+						return fmt.Errorf("%s: duplicate trigger %s declared at %s", source, triggerTarget(d), old.Source)
+					}
+					if d.View != nil && old.View != nil && old.Name == d.Name {
 						return fmt.Errorf("%s: duplicate view %s declared at %s", source, d.Name.Name, old.Source)
 					}
 				}
@@ -53,15 +59,32 @@ func AddDefinitions(files map[string]string, schema string, desired *migrate.Sch
 			desired.Definitions = append(desired.Definitions, d)
 		}
 	}
-	for _, c := range comments {
-		i := slices.IndexFunc(desired.Definitions, func(d migrate.Definition) bool { return d.CreateSQL != "" && d.Name == c.Name && d.Kind == c.Kind })
+	for _, c := range attachments {
+		i := slices.IndexFunc(desired.Definitions, func(d migrate.Definition) bool { return d.CreateSQL != "" && sameTarget(d, c) })
 		if i < 0 {
-			return fmt.Errorf("%s: COMMENT on %s %s not declared in the definitions folder", c.Source, c.Kind, c.Name.Name)
+			if c.Trigger != nil {
+				return fmt.Errorf("%s: trigger %s not declared in the definitions folder", c.Source, triggerTarget(c))
+			}
+			return fmt.Errorf("%s: %s %s not declared in the definitions folder", c.Source, c.Kind, c.Name.Name)
 		}
 		d := &desired.Definitions[i]
+		if len(c.Permissions) > 0 {
+			p := c.Permissions[0]
+			for _, prior := range d.Permissions {
+				if prior.Signature == p.Signature && prior.File != p.File {
+					return fmt.Errorf("%s: permissions for function %s split across files; first declared at %s", p.Source, p.Signature, prior.Source)
+				}
+			}
+			d.Permissions = append(d.Permissions, c.Permissions...)
+			continue
+		}
 		d.Comments = append(d.Comments, migrate.SQLComment{SQL: c.SQL, Source: c.Source})
 	}
 	return nil
+}
+
+func sameTarget(a, b migrate.Definition) bool {
+	return a.Kind == b.Kind && a.Name == b.Name && (b.Trigger == nil || a.Trigger != nil && a.Trigger.Name == b.Trigger.Name)
 }
 
 // Quoted bodies and nested comments are already opaque to the tokenizer.
@@ -101,25 +124,37 @@ func declaration(text []rune, tokens []sqlglot.Token, schema string) (migrate.De
 		return strings.ToLower(string(text[t.Start : t.End+1]))
 	}
 	sql := string(text[tokens[0].Start : tokens[len(tokens)-1].End+1])
+	if word(0) == "grant" || word(0) == "revoke" {
+		return permissionDeclaration(text, tokens, schema)
+	}
 	kind := 1
 	comment := word(0) == "comment" && word(1) == "on"
 	if comment {
 		kind = 2
 	} else if word(1) == "or" && word(2) == "replace" {
 		kind = 3
+	} else if word(1) == "constraint" && word(2) == "trigger" {
+		kind = 2
 	}
 	d.Kind = word(kind)
-	if (!comment && word(0) != "create") || (d.Kind != "function" && d.Kind != "view") {
+	if (!comment && word(0) != "create") || (d.Kind != "function" && d.Kind != "view" && d.Kind != "trigger") {
 		return d, fmt.Errorf("unsupported definition: %.100s", sql)
-	}
-	if len(tokens) <= kind+3 || word(kind+2) != "." || word(kind+4) == "." {
-		return d, fmt.Errorf("expected a schema-qualified %s name: %.100s", d.Kind, sql)
 	}
 	ident := func(i int) string {
 		if tokens[i].Type == sqlglot.TokIDENTIFIER {
 			return tokens[i].Text
 		}
 		return word(i)
+	}
+	if d.Kind == "trigger" && len(tokens) > kind+1 {
+		d.Trigger = &migrate.Trigger{Name: ident(kind + 1)}
+		kind += 2
+		for kind < len(tokens) && word(kind) != "on" {
+			kind++
+		}
+	}
+	if len(tokens) <= kind+3 || word(kind+2) != "." || word(kind+4) == "." {
+		return d, fmt.Errorf("expected a schema-qualified %s target: %.100s", d.Kind, sql)
 	}
 	d.Name = migrate.Name{Schema: ident(kind + 1), Name: ident(kind + 3)}
 	if d.Name.Schema != schema {
@@ -130,10 +165,13 @@ func declaration(text []rune, tokens []sqlglot.Token, schema string) (migrate.De
 		return d, nil
 	}
 	d.CreateSQL = sql
-	if d.Kind == "function" {
+	switch d.Kind {
+	case "function":
 		d.Function = &migrate.Function{}
-	} else {
+	case "view":
 		d.View = &migrate.View{}
+	case "trigger":
+		d.Dependencies = []migrate.Name{d.Name}
 	}
 	return d, nil
 }

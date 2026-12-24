@@ -13,6 +13,7 @@ import (
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/changeset"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
+	"github.com/lib/pq"
 )
 
 // Forcing marks the changes PostgreSQL refuses while a view reads what they
@@ -157,7 +158,7 @@ func (r readerRef) table() migrate.Name { return migrate.Name{Schema: r.schema, 
 // directly carries a Refusal instead: it cannot be re-created once what it reads
 // is gone, so the plan fails before anything runs and the reason holds the
 // definition to save. It also lists the triggers that read the forcing columns,
-// each refused. Offline there are none: the catalog is the only place these
+// refused unless declared. Offline there are none: the catalog is the only place these
 // dependencies are recorded.
 func (backend) Dependents(ctx context.Context, q engine.Querier, _ migrate.Schema, columns []engine.ColumnRef) ([]engine.Dependent, error) {
 	if q == nil || len(columns) == 0 {
@@ -314,7 +315,7 @@ SELECT s FROM (
   UNION ALL
   SELECT 6, t.tgname::text, format('COMMENT ON TRIGGER %I ON %s IS %L', t.tgname, v.name, obj_description(t.oid, 'pg_trigger'))
   FROM v JOIN pg_trigger t ON t.tgrelid = v.oid WHERE NOT t.tgisinternal AND obj_description(t.oid, 'pg_trigger') IS NOT NULL
-) parts ORDER BY part, key`
+) parts WHERE part < 5 OR key <> ALL(coalesce($3::text[],'{}')) ORDER BY part, key`
 )
 
 // captureView reads everything needed to re-create a view as it was: its
@@ -365,12 +366,12 @@ func captureView(ctx context.Context, q engine.Querier, v readerRef) ([]string, 
 	if comment != "" {
 		stmts = append(stmts, fmt.Sprintf("COMMENT ON %s %s IS '%s'", keyword, name, strings.ReplaceAll(comment, "'", "''")))
 	}
-	return viewAttachments(ctx, q, v, stmts)
+	return viewAttachments(ctx, q, v, stmts, nil)
 }
 
-func viewAttachments(ctx context.Context, q engine.Querier, v readerRef, stmts []string) ([]string, error) {
+func viewAttachments(ctx context.Context, q engine.Querier, v readerRef, stmts []string, triggers []string) ([]string, error) {
 	name := atlasdriver.NameString(v.table())
-	parts, err := queryStrings(ctx, q, captureViewPartsSQL, v.schema, v.name)
+	parts, err := queryStrings(ctx, q, captureViewPartsSQL, v.schema, v.name, pq.Array(triggers))
 	if err != nil {
 		return nil, fmt.Errorf("capture triggers, rules and columns of %s.%s: %w", v.schema, v.name, err)
 	}
