@@ -80,7 +80,7 @@ Use one read-only `SELECT` in `body`. Give computed columns aliases. Optional `c
 
 For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified. Offline generation leaves output names and types for PostgreSQL to validate during live planning.
 
-Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist on the target. Planning uses read-only catalog queries on the target and copies the structure of external dependencies into a separate PostgreSQL 17 shadow database. It does not copy rows or run the view queries.
+Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist on the target. Planning uses read-only catalog queries on the target and copies the structure of external dependencies into a separate shadow database running the target's PostgreSQL major version. It does not copy rows or run the view queries.
 
 A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
 
@@ -88,7 +88,7 @@ Removing a `view` block leaves the view in the database, even with `--allow-drop
 
 ### PostgreSQL functions
 
-On **PostgreSQL 17**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Removing a block leaves that overload in place, even with `--allow-drops`. Extension-owned functions are outside the migration's control.
+On **PostgreSQL 16, 17 and 18**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Removing a block leaves that overload in place, even with `--allow-drops`. Extension-owned functions are outside the migration's control.
 
 ```hcl
 schema "public" {}
@@ -127,7 +127,7 @@ SQL bodies and view queries supply ordering dependencies automatically. A signat
 
 Plan and preview create functions under their real names in the shadow database alongside omitted overloads. PostgreSQL resolves view calls there, including calls that rely on a newly added default or a changed return type. Adding or editing a default keeps the overload in place. Removing a default requires a drop and rebuild with the same ownership, grant and dependency checks as a return type change.
 
-The default embedded server downloads PostgreSQL 17 once and caches only the binaries. For offline use, running as root or extensions missing from the embedded distribution, supply `--shadow-database-url` or set `SQLGLOT_SHADOW_DATABASE_URL` for both plan and apply. Use a dedicated empty database with permission to create schemas and install the required extensions, or preinstall them in the same schemas as the target. The target and shadow must be distinct PostgreSQL 17 databases. A different connection string for the same database is not sufficient.
+The planner detects the target's major version. The default embedded server downloads that version once and caches only the binaries. For offline use, running as root or extensions missing from the embedded distribution, supply `--shadow-database-url` or set `SQLGLOT_SHADOW_DATABASE_URL` for both plan and apply. Use a dedicated empty database with permission to create schemas and install the required extensions, or preinstall them in the same schemas as the target. The target and shadow must be distinct databases with the same major version. A different connection string for the same database is not sufficient.
 
 The planner compares PostgreSQL's stored definitions for functions, views, checks, defaults and index expressions. It does not call functions to test their defaults or compare the values of expressions. The shadow transaction rolls back even on errors or cancellation. The embedded server shuts down and its data directory is removed when the operation ends.
 

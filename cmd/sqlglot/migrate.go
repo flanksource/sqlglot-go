@@ -75,7 +75,7 @@ type MigrationOptions struct {
 	resolve         dbtarget.ResolveConnection
 	sourceMessages  io.Writer
 
-	ShadowDatabaseURL string `json:"-" flag:"shadow-database-url" help:"Dedicated PostgreSQL 17 shadow database URL (default: embedded)"`
+	ShadowDatabaseURL string `json:"-" flag:"shadow-database-url" help:"Dedicated shadow database URL with the same PostgreSQL major version as the target (default: embedded)"`
 }
 
 // defaultPlanPath is where migrate plan writes its plan file without --out.
