@@ -58,7 +58,17 @@ func (d *Dialect) Reconcile(ctx context.Context, q engine.Querier, current, desi
 	out.Native, out.Tables = native, projected.Tables
 	for i := range out.Tables {
 		j := slices.IndexFunc(desired.Tables, func(t migrate.Table) bool { return t.Name == out.Tables[i].Name })
-		out.Tables[i].Partial = desired.Tables[j].Partial
+		copyTableProperties(&out.Tables[i], desired.Tables[j])
 	}
 	return out, nil
+}
+
+// Atlas reprojects the structural members, so match extra properties by name.
+func copyTableProperties(dst *migrate.Table, src migrate.Table) {
+	dst.Partial, dst.Unlogged, dst.StorageParams = src.Partial, src.Unlogged, src.StorageParams
+	for i, fk := range dst.ForeignKeys {
+		if j := slices.IndexFunc(src.ForeignKeys, func(k migrate.ForeignKey) bool { return k.Name == fk.Name }); j >= 0 {
+			dst.ForeignKeys[i].Deferrable = src.ForeignKeys[j].Deferrable
+		}
+	}
 }

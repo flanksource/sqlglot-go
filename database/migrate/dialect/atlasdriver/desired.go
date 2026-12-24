@@ -15,12 +15,15 @@ const DesiredHCLFile = "desired.hcl"
 // table's `partial = true` is read from the HCL before the Atlas evaluator sees
 // it and kept on the projection (see partialAttr).
 func (d *Dialect) SchemaFromHCL(hcl string) (migrate.Schema, error) {
-	source, partial, err := SplitPartial(DesiredHCLFile, hcl)
+	props := TableProperties{}
+	source, partial, err := props.Split(d.Name(), DesiredHCLFile, hcl)
 	if err != nil {
 		return migrate.Schema{}, fmt.Errorf("%s: %w", d.Name(), err)
 	}
 	if d.atlas.ReadHCL != nil {
-		return d.atlas.ReadHCL(d, source, partial)
+		desired, err := d.atlas.ReadHCL(d, source, partial)
+		props.Attach(&desired)
+		return desired, err
 	}
 	s, err := d.decode(source)
 	if err != nil {

@@ -47,12 +47,15 @@ type Sequence struct {
 // the desired declaration; an inspected table never sets it, and the diff does
 // not compare it.
 type Table struct {
-	Name        Name         `json:"name"`
-	Partial     bool         `json:"partial,omitempty"`
-	Columns     []Column     `json:"columns"`
-	Indexes     []Index      `json:"indexes,omitempty"`
-	ForeignKeys []ForeignKey `json:"foreignKeys,omitempty"`
-	Checks      []Check      `json:"checks,omitempty"`
+	Name    Name `json:"name"`
+	Partial bool `json:"partial,omitempty"`
+	// PostgreSQL manages only declared settings. An empty value requests RESET.
+	Unlogged      *bool             `json:"unlogged,omitempty"`
+	StorageParams map[string]string `json:"storageParams,omitempty"`
+	Columns       []Column          `json:"columns"`
+	Indexes       []Index           `json:"indexes,omitempty"`
+	ForeignKeys   []ForeignKey      `json:"foreignKeys,omitempty"`
+	Checks        []Check           `json:"checks,omitempty"`
 }
 
 type Column struct {
@@ -111,6 +114,7 @@ type ForeignKey struct {
 	ReferencedColumns []string `json:"referencedColumns"`
 	OnDelete          string   `json:"onDelete,omitempty"`
 	OnUpdate          string   `json:"onUpdate,omitempty"`
+	Deferrable        string   `json:"deferrable,omitempty"`
 	// NotForReplication is read from a live key so a rebuild keeps it; the diff does not compare it.
 	NotForReplication bool `json:"notForReplication,omitempty"`
 }

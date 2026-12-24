@@ -15,7 +15,29 @@ import (
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
+// CheckStorageVersion runs before bundle writes and during live planning.
+func CheckStorageVersion(ctx context.Context, q engine.Querier, desired migrate.Schema) error {
+	const key = "autovacuum_vacuum_max_threshold"
+	for _, t := range desired.Tables {
+		if _, ok := t.StorageParams[key]; !ok {
+			continue
+		}
+		var major int
+		if err := q.QueryRowContext(ctx, `SELECT pg_catalog.current_setting('server_version_num')::int / 10000`).Scan(&major); err != nil {
+			return err
+		}
+		if major < 18 {
+			return fmt.Errorf("table %q: %s requires PostgreSQL 18 or later", t.Name.Name, key)
+		}
+		break
+	}
+	return nil
+}
+
 func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, desired *migrate.Schema, tables engine.Diff) (bool, error) {
+	if err := CheckStorageVersion(ctx, q, *desired); err != nil {
+		return false, err
+	}
 	var comparisons []comparison
 	for _, t := range desired.Tables {
 		if old, ok := cur.Table(t.Name.Name); ok {

@@ -161,6 +161,8 @@ type Refusal struct {
 	Object migrate.Name `json:"object"`
 	Member string       `json:"member,omitempty"`
 	Reason string       `json:"reason"`
+	// DeferrableFK protects script-owned timing unless the key declares it.
+	DeferrableFK bool `json:"deferrableFK,omitempty"`
 }
 
 type Inspection struct {

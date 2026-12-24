@@ -50,7 +50,8 @@ func DesiredFromHCL(name, hcl string) (migrate.Schema, error) {
 // itself; it is read here as well so that a value that is not a boolean is
 // reported with its file, line and table like the other dialects'.
 func sqlServerFromHCL(hcl string) (migrate.Schema, error) {
-	if _, _, err := atlasdriver.SplitPartial(atlasdriver.DesiredHCLFile, hcl); err != nil {
+	props := atlasdriver.TableProperties{}
+	if _, _, err := props.Split(sqlServer, atlasdriver.DesiredHCLFile, hcl); err != nil {
 		return migrate.Schema{}, fmt.Errorf("evaluate sqlserver HCL: %w", err)
 	}
 	realm := &schema.Realm{}

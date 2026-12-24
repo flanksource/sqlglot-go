@@ -137,7 +137,45 @@ func canonicalRequest(req PlanRequest) (PlanRequest, error) {
 	if req.Scope.Mode == ScopeDeclared && len(req.Scope.Objects) > 0 {
 		req.Desired = narrow(req.Desired, req.Scope.Objects)
 	}
+	scopeTableProperties(&req)
 	return req, checkPartialTables(req)
+}
+
+// A saved baseline is itself a diff target during drift checks. Keep only
+// managed properties, including an explicit RESET for a previously absent key.
+func scopeTableProperties(req *PlanRequest) {
+	desired := make(map[migrate.Name]migrate.Table)
+	for _, t := range req.Desired.Tables {
+		desired[t.Name] = t
+	}
+	managed := func(table migrate.Name, name string) bool {
+		return slices.ContainsFunc(desired[table].ForeignKeys, func(f migrate.ForeignKey) bool {
+			return f.Name == name && f.Deferrable != ""
+		})
+	}
+	req.Refusals = slices.DeleteFunc(req.Refusals, func(r Refusal) bool {
+		return r.DeferrableFK && managed(r.Object, r.Member)
+	})
+	for i := range req.Current.Tables {
+		t := &req.Current.Tables[i]
+		want := desired[t.Name]
+		if want.Unlogged == nil {
+			t.Unlogged = nil
+		}
+		live := t.StorageParams
+		t.StorageParams = nil
+		if len(want.StorageParams) > 0 {
+			t.StorageParams = make(map[string]string)
+			for key := range want.StorageParams {
+				t.StorageParams[key] = live[key]
+			}
+		}
+		for j, fk := range t.ForeignKeys {
+			if fk.Deferrable != "" && !managed(t.Name, fk.Name) {
+				t.ForeignKeys[j].Deferrable = ""
+			}
+		}
+	}
 }
 
 type resolved struct {

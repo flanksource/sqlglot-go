@@ -39,6 +39,8 @@ type Atlas struct {
 
 // Extras are the objects of a schema that Atlas does not model.
 type Extras struct {
+	// Tables carries table and foreign-key properties absent from Native.
+	Tables TableProperties
 	// Refusals name objects (or tables carrying a feature) that cannot be managed faithfully.
 	Refusals []engine.Refusal
 	// Definitions are objects carried as definitions only (views), so they can be rebuilt as dependents.

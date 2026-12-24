@@ -54,7 +54,7 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 	if _, err := loadScripts(p.schemaFS, p.config); err != nil {
 		return "", err
 	}
-	if _, err := loadHCL(hclSource{FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != ""}); err != nil {
+	if _, err := loadHCL(hclSource{Dialect: "postgres", FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != ""}); err != nil {
 		return "", err
 	}
 
@@ -116,7 +116,7 @@ func (p *SchemaProvisioner) PrepareInstance(ctx context.Context, connection stri
 	if err != nil {
 		return err
 	}
-	loaded, err := loadHCL(hclSource{FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input})
+	loaded, err := loadHCL(hclSource{Dialect: "postgres", FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input})
 	if err != nil {
 		return err
 	}
