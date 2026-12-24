@@ -56,7 +56,7 @@ func startShadow(url string) (*shadowServer, error) {
 		if err != nil {
 			return nil, err
 		}
-		port := listener.Addr().(*net.TCPAddr).Port
+		port := listener.Addr().(*net.TCPAddr).AddrPort().Port()
 		if err := listener.Close(); err != nil {
 			return nil, err
 		}

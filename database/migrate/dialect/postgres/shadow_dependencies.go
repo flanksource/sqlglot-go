@@ -131,13 +131,13 @@ func (s *shadowSchema) discover(ctx context.Context, desired migrate.Schema, ddl
 		pq.Array(&s.managedRelations), pq.Array(&s.managedFunctions), pq.Array(&s.managedTypes))
 }
 
-func (s *shadowSchema) copyDependencies(ctx context.Context, q engine.Querier, desired []shadowDDL) error {
+func (s *shadowSchema) copyDependencies(ctx context.Context, q engine.Querier, desired []shadowDDL) (returnErr error) {
 	rows, err := q.QueryContext(ctx, dependencySQL, pq.Array(s.relations), pq.Array(s.functions), pq.Array(s.types),
 		pq.Array(s.managedRelations), pq.Array(s.managedFunctions), pq.Array(s.managedTypes))
 	if err != nil {
 		return fmt.Errorf("read shadow dependencies: %w", err)
 	}
-	defer rows.Close()
+	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
 	var pending []shadowDDL
 	for rows.Next() {
 		var ns, name, ddl string
