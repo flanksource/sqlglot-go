@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
@@ -38,6 +39,85 @@ table "child" {
     ` + timing + `
   }
 }`
+
+	// Each table references the next, optionally closing the chain into a ring.
+	linked := func(names []string, cycle, unlogged bool) string {
+		var b strings.Builder
+		b.WriteString("schema \"public\" {}\n")
+		for i, name := range names {
+			fmt.Fprintf(&b, `table %q {
+  schema = schema.public
+  unlogged = %t
+  column "id" { type = integer }
+  column "ref" { type = integer }
+  primary_key { columns = [column.id] }
+`, name, unlogged)
+			if cycle || i+1 < len(names) {
+				parent := names[(i+1)%len(names)]
+				fmt.Fprintf(&b, `  foreign_key %q {
+    columns = [column.ref]
+    ref_columns = [table.%s.column.id]
+    deferrable = INITIALLY_DEFERRED
+  }
+`, name+"_"+parent, parent)
+			}
+			b.WriteString("}\n")
+		}
+		return b.String()
+	}
+
+	DescribeTable("creates deferred keys and orders persistence changes", func(ctx SpecContext, names []string, cycle bool) {
+		db := openDB(ctx)
+		plan := func(unlogged bool) engine.Artifact {
+			return mustPlan(ctx, db, scope(engine.ScopeComplete), linked(names, cycle, unlogged))
+		}
+		create := plan(true)
+		Expect(create.Changes).To(HaveLen(len(names)))
+		mustApply(ctx, db, create)
+		Expect(plan(true).Units).To(BeEmpty())
+		if cycle && len(names) > 1 {
+			_, err := planLive(ctx, db, scope(engine.ScopeComplete), linked(names, true, false))
+			Expect(err).To(MatchError(ContainSubstring("foreign key cycle")))
+			return
+		}
+		for _, unlogged := range []bool{false, true} {
+			mustApply(ctx, db, plan(unlogged))
+			Expect(plan(unlogged).Units).To(BeEmpty())
+		}
+	},
+		Entry("self reference", []string{"a"}, true),
+		Entry("two-table cycle", []string{"a", "b"}, true),
+		Entry("longer cycle", []string{"a", "b", "c"}, true),
+		Entry("child sorts first", []string{"c", "p"}, false),
+		Entry("parent sorts first", []string{"p", "c"}, false),
+		Entry("chain", []string{"b", "c", "a"}, false),
+	)
+
+	It("drops a key before rewriting a ring and restores it after both rewrites", func(ctx SpecContext) {
+		db := openDB(ctx)
+		for _, ring := range []bool{true, false, true} {
+			hcl := strings.ReplaceAll(linked([]string{"a", "b"}, ring, ring), timing, "")
+			mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeComplete), hcl))
+			Expect(mustPlan(ctx, db, scope(engine.ScopeComplete), hcl).Units).To(BeEmpty())
+		}
+	})
+
+	It("logs an existing parent before creating a logged child", func(ctx SpecContext) {
+		db := openDB(ctx)
+		for _, hcl := range []string{linked([]string{"p"}, false, true), linked([]string{"c", "p"}, false, false)} {
+			mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeComplete), hcl))
+			Expect(mustPlan(ctx, db, scope(engine.ScopeComplete), hcl).Units).To(BeEmpty())
+		}
+	})
+
+	It("logs a parent before adding a column and its key together", func(ctx SpecContext) {
+		db := openDB(ctx)
+		mustExec(db, "CREATE UNLOGGED TABLE p (id integer PRIMARY KEY, ref integer NOT NULL)",
+			"CREATE TABLE c (id integer PRIMARY KEY)")
+		hcl := linked([]string{"c", "p"}, false, false)
+		mustApply(ctx, db, mustPlan(ctx, db, scope(engine.ScopeComplete), hcl))
+		Expect(mustPlan(ctx, db, scope(engine.ScopeComplete), hcl).Units).To(BeEmpty())
+	})
 
 	It("creates, repairs and resets declared settings without losing rows or script settings", func(ctx SpecContext) {
 		db := openDB(ctx)
