@@ -165,11 +165,12 @@ func declaration(text []rune, tokens []sqlglot.Token, schema string) (migrate.De
 		return d, nil
 	}
 	d.CreateSQL = sql
-	if d.Kind == "function" {
+	switch d.Kind {
+	case "function":
 		d.Function = &migrate.Function{}
-	} else if d.Kind == "view" {
+	case "view":
 		d.View = &migrate.View{}
-	} else {
+	case "trigger":
 		d.Dependencies = []migrate.Name{d.Name}
 	}
 	return d, nil
