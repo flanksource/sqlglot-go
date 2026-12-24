@@ -38,7 +38,11 @@ func (result *PlanResult) addSchemaArtifact(a engine.Artifact) error {
 	}
 	result.Changes = changes
 	result.Steps, result.Units = stepsAndUnits(a)
-	result.Warnings = slices.Concat(result.Warnings, a.Warnings)
+	for _, warning := range a.Warnings {
+		if !slices.Contains(result.Warnings, warning) {
+			result.Warnings = append(result.Warnings, warning)
+		}
+	}
 	result.Scope, result.Preserved, result.Refusals = &a.Scope, a.Preserved, a.Refusals
 	return nil
 }

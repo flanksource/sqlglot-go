@@ -73,6 +73,10 @@ func captureFunction(ctx context.Context, q engine.Querier, f readerRef) (stmts 
 	if comment != "" {
 		stmts = append(stmts, fmt.Sprintf("COMMENT ON %s IS '%s'", target, strings.ReplaceAll(comment, "'", "''")))
 	}
+	return functionPrivileges(ctx, q, f, target, stmts)
+}
+
+func functionPrivileges(ctx context.Context, q engine.Querier, f readerRef, target string, stmts []string) ([]string, string, error) {
 	revokes, err := queryStrings(ctx, q, functionRevokesSQL, f.oid)
 	if err != nil {
 		return nil, "", fmt.Errorf("capture default privileges for %s.%s: %w", f.schema, f.name, err)
@@ -80,7 +84,7 @@ func captureFunction(ctx context.Context, q engine.Querier, f readerRef) (stmts 
 	for i, r := range revokes {
 		revokes[i] = quoteGrantee(r)
 	}
-	stmts = append(stmts, revokePrefix(f.table())+strings.Join(revokes, ", "))
+	stmts = append(stmts, "REVOKE ALL ON "+target+" FROM "+strings.Join(revokes, ", "))
 	grants, err := captureGrants(ctx, q, target, functionGrantsSQL, f.oid)
 	if err != nil {
 		return nil, "", fmt.Errorf("capture grants of %s.%s: %w", f.schema, f.name, err)
@@ -89,6 +93,7 @@ func captureFunction(ctx context.Context, q engine.Querier, f readerRef) (stmts 
 	if err != nil {
 		return nil, "", fmt.Errorf("inspect what uses %s.%s: %w", f.schema, f.name, err)
 	}
+	var refusal string
 	if len(users) > 0 {
 		refusal = fmt.Sprintf("%s uses function %s.%s, which has to be dropped and re-created; drop what uses it first and create it again afterwards", users[0], f.schema, f.name)
 	}

@@ -37,6 +37,12 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      other-major:
+        image: ${{ matrix.database == 'postgres' && 'mirror.gcr.io/library/postgres:16' || '' }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5433:5432
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +51,22 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/cache@v4
+        if: matrix.database == 'postgres'
+        with:
+          path: ~/.embedded-postgres-go/*.txz
+          key: embedded-postgres-17-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod') }}
+      - name: Check embedded and supplied PostgreSQL shadows
+        if: matrix.database == 'postgres'
+        env:
+          SQLGLOT_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+          SQLGLOT_TEST_POSTGRES_OTHER_MAJOR_URL: postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable
+        run: |
+          psql "$SQLGLOT_TEST_POSTGRES_URL" -c 'CREATE DATABASE sqlglot_shadow'
+          go test -tags integration ./database/migrate -ginkgo.focus='cleans up shadow objects without executing defaults'
+          export SQLGLOT_SHADOW_DATABASE_URL=postgres://postgres@127.0.0.1:5432/sqlglot_shadow?sslmode=disable
+          go test -p 1 -tags integration ./database/migrate ./database/migrate/workflow -ginkgo.focus='PostgreSQL function'
+          echo "SQLGLOT_SHADOW_DATABASE_URL=$SQLGLOT_SHADOW_DATABASE_URL" >> "$GITHUB_ENV"
       - name: Run database integration tests
         uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
         env:
@@ -251,10 +273,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Compare view definitions against PostgreSQL 17
-        run: go test -tags integration ./harness -run '^TestPostgresViewOracle$' -count=1 -v
-      - name: Compare function definitions against PostgreSQL 17
-        run: go test -tags integration ./harness -run '^TestPostgresFunctionOracle$' -count=1 -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

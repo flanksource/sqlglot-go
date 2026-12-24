@@ -14,7 +14,7 @@ func compareName(a, b migrate.Name) int {
 }
 
 func compareColumnRef(a, b ColumnRef) int {
-	return cmp.Or(compareName(a.Table, b.Table), cmp.Compare(a.Column, b.Column))
+	return cmp.Or(compareName(a.Table, b.Table), cmp.Compare(a.Column, b.Column), cmp.Compare(a.Function, b.Function))
 }
 
 // memberOf is the change member of a dependent: the view, table and function

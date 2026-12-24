@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/migrate"
@@ -31,12 +30,10 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
-	// Check declarations before table selection drops them or live views
-	// try to bind calls to functions that the planner cannot install.
-	for _, def := range req.Desired.Definitions {
-		if def.Function != nil {
-			return Artifact{}, fmt.Errorf("engine: %s function %q.%q(%s) supports DDL generation only; plan, preview and apply are not supported", req.Dialect, def.Name.Schema, def.Name.Name, strings.Join(def.Function.InputTypes(), ", "))
-		}
+	// A failed function or view must roll back the tables too.
+	functions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil })
+	if functions {
+		req.Atomic = true
 	}
 	if req.TableOnly {
 		if req.Scope.Mode != ScopeDeclared || len(req.Scope.Objects) == 0 {
@@ -108,6 +105,9 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 	}
 	migrationprogress.Update(ctx, "Building schema changes", 0, 0)
 	artifact, err := Plan(plan)
+	if functions && slices.ContainsFunc(artifact.Units, func(u Unit) bool { return !u.Transactional }) {
+		return Artifact{}, fmt.Errorf("cannot apply functions atomically with non-transactional statements; split the migration")
+	}
 	if req.TableOnly {
 		var partner *foreignKeyPartnerError
 		switch {

@@ -45,17 +45,6 @@ func CreateStatements(d migrate.Definition) ([]string, error) {
 	}
 }
 
-// RefuseFunctions prevents bundle execution and direct schema diffs from
-// silently ignoring functions until the planner can compare them.
-func RefuseFunctions(s migrate.Schema) error {
-	for _, d := range s.Definitions {
-		if d.Function != nil {
-			return fmt.Errorf("postgres: function %s supports DDL generation only; plan, preview and apply are not supported", functionSignature(d))
-		}
-	}
-	return nil
-}
-
 func functionSignature(d migrate.Definition) string {
 	return atlasdriver.NameString(d.Name) + "(" + strings.Join(d.Function.InputTypes(), ", ") + ")"
 }

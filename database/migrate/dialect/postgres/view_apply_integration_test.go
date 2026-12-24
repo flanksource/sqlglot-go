@@ -61,6 +61,8 @@ var _ = Describe("declared PostgreSQL views", func() {
 	})
 	It("checks column names and types, view options and comments when adopting an existing view", func(ctx SpecContext) {
 		mustExec(db, "CREATE TABLE items(id integer)", "CREATE VIEW active AS SELECT id AS item FROM items")
+		_, err := planLive(ctx, db, sc, schema+viewHCL("active", "SELECT 1 AS x, 2 AS x"))
+		Expect(err).To(MatchError(ContainSubstring(`column "x" specified more than once`)))
 		hcl := schema + `
 view "active" {
   schema = schema.public
@@ -70,7 +72,7 @@ view "active" {
   comment = "owner's view"
   body = "SELECT id FROM items WHERE id > 0"
 }`
-		_, err := planLive(ctx, db, sc, strings.Replace(hcl, "integer", "text", 1))
+		_, err = planLive(ctx, db, sc, strings.Replace(hcl, "integer", "text", 1))
 		Expect(err).To(MatchError(ContainSubstring("declared text but SELECT returns integer")))
 		a := mustPlan(ctx, db, sc, hcl)
 		Expect(statements(a)[0]).To(HavePrefix("CREATE OR REPLACE VIEW"))

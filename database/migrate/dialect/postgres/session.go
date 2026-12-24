@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/flanksource/sqlglot-go/migrate/engine"
+	"github.com/lib/pq"
 )
 
 const (
@@ -16,7 +17,7 @@ const (
 	// units never plan or apply against the same schema at once.
 	migrationLock = 7561364747649
 	// defaultLockTimeout bounds lock waits when the caller sets none.
-	defaultLockTimeout = 5 * time.Second
+	defaultLockTimeout = 2 * time.Second
 	cleanupTimeout     = 5 * time.Second
 )
 
@@ -111,7 +112,7 @@ func openConnection(ctx context.Context, conn *sql.Conn, opts engine.SessionOpti
 // recorded neither changes with the caller's search_path nor means something
 // else when it is created under another one.
 func withEmptySearchPath(ctx context.Context, q engine.Querier, read func(engine.Querier) error) error {
-	return withScratch(ctx, q, func(q engine.Querier) error {
+	return withCatalogRead(ctx, q, func(q engine.Querier) error {
 		if err := setConfig(ctx, q, "search_path", "", true); err != nil {
 			return err
 		}
@@ -131,7 +132,57 @@ func discardOnFailure(ctx context.Context, conn *sql.Conn, cleanup func(context.
 	return err
 }
 
+// ErrDDLLockTimeout distinguishes a blocked statement from contention for
+// the migration advisory lock. Retrying DDL queues new readers behind it.
+var ErrDDLLockTimeout = errors.New("schema lock timeout; end the blocking transaction and retry")
+
 func (backend) Exec(ctx context.Context, q engine.Querier, s engine.Statement) error {
 	_, err := q.ExecContext(ctx, s.SQL)
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %w", ErrDDLLockTimeout, err)
+	}
 	return err
+}
+
+type transactionStarter interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+// withCatalogRead runs fn where nothing it does is kept: in a transaction rolled
+// back afterwards, or, when q already is one, in a savepoint rolled back to.
+func withCatalogRead(ctx context.Context, q engine.Querier, fn func(engine.Querier) error) (returnErr error) {
+	switch c := q.(type) {
+	case transactionStarter:
+		tx, err := c.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return fmt.Errorf("begin catalog transaction: %w", err)
+		}
+		defer func() { returnErr = errors.Join(returnErr, rollbackTx(tx)) }()
+		q = tx
+	case *sql.Tx:
+		if _, err := c.ExecContext(ctx, "SAVEPOINT sqlglot_catalog"); err != nil {
+			return fmt.Errorf("open catalog savepoint: %w", err)
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			defer cancel()
+			_, undo := c.ExecContext(cleanup, "ROLLBACK TO SAVEPOINT sqlglot_catalog")
+			_, release := c.ExecContext(cleanup, "RELEASE SAVEPOINT sqlglot_catalog")
+			returnErr = errors.Join(returnErr, undo, release)
+		}()
+	default:
+		return fmt.Errorf("cannot read catalogs through a %T: it can neither begin a transaction nor is one", q)
+	}
+	if _, err := q.ExecContext(ctx, `SET LOCAL lock_timeout = '500ms'; SET LOCAL statement_timeout = '10s'`); err != nil {
+		return fmt.Errorf("set catalog timeouts: %w", err)
+	}
+	return fn(q)
+}
+
+func rollbackTx(tx *sql.Tx) error {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return fmt.Errorf("roll back transaction: %w", err)
+	}
+	return nil
 }

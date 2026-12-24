@@ -3,7 +3,6 @@
 package sqlite
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,13 +35,6 @@ func SchemaFromHCL(hcl string) (migrate.Schema, error) { return Dialect.SchemaFr
 func SchemaFromAtlas(s *schema.Schema) (migrate.Schema, error) { return Dialect.SchemaFromAtlas(s) }
 
 type backend struct{}
-
-// Reconcile is the identity: Atlas's SQLite differ compares defaults,
-// collations and types as text without asking the database, so there is no
-// spelling the database could consider equal that the differ would not.
-func (backend) Reconcile(context.Context, engine.Querier, *schema.Schema, *schema.Schema, func(string) bool) (bool, error) {
-	return false, nil
-}
 
 // SameDependent is the strict comparison: a SQLite view is re-created from the
 // text the database stored, which it stores verbatim.

@@ -31,9 +31,9 @@ type Atlas struct {
 	IndexFilter func([]schema.Attr) string
 	// ReadHCL handles declarations that cannot pass through a Native snapshot.
 	ReadHCL func(*Dialect, string, map[string]bool) (migrate.Schema, error)
-	// Views are outside Atlas's table snapshot. Bind them while connected,
-	// then compose their operations with the offline table diff.
-	BindViews func(context.Context, engine.Querier, migrate.Schema, migrate.Schema, engine.Diff) (migrate.Schema, error)
+	// Reconcile binds desired definitions and reports whether native table
+	// expressions changed. The table diff supplies forced rebuilds.
+	Reconcile func(context.Context, engine.Querier, *schema.Schema, *schema.Schema, *migrate.Schema, engine.Diff) (bool, error)
 	DiffViews func(migrate.Schema, migrate.Schema, engine.Diff) (engine.Diff, error)
 }
 
@@ -65,10 +65,6 @@ type Backend interface {
 	Dependents(ctx context.Context, q engine.Querier, current migrate.Schema, columns []engine.ColumnRef) ([]engine.Dependent, error)
 	// Open starts a unit on its dedicated connection (see engine.Dialect.Open).
 	Open(ctx context.Context, conn *sql.Conn, opts engine.SessionOptions) (engine.UnitSession, error)
-	// Reconcile rewrites des in place so that attributes the database considers
-	// equal to the live ones in cur are spelled like them, for the tables keep
-	// accepts, and reports whether it changed anything. It must be idempotent.
-	Reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, keep func(table string) bool) (bool, error)
 	// SameDependent reports whether a rebuilt dependent is back as it was.
 	SameDependent(before, after engine.Dependent) (bool, error)
 	// UnchangedDependent reports whether a dependent is still as planned.

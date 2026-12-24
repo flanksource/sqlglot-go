@@ -14,18 +14,17 @@ import (
 // it asks). Native and the projection are rewritten together; a schema nothing
 // changes in is returned as it is, so a second call is a no-op.
 func (d *Dialect) Reconcile(ctx context.Context, q engine.Querier, current, desired migrate.Schema) (migrate.Schema, error) {
-	desired, err := d.reconcileTables(ctx, q, current, desired)
-	if err != nil || d.atlas.BindViews == nil || !slices.ContainsFunc(desired.Definitions, func(v migrate.Definition) bool { return v.View != nil }) {
-		return desired, err
+	if d.atlas.Reconcile == nil {
+		return desired, nil
 	}
-	tables, err := d.tableDiff(current, desired)
-	if err != nil {
-		return migrate.Schema{}, err
+	var tables engine.Diff
+	var err error
+	if slices.ContainsFunc(desired.Definitions, func(v migrate.Definition) bool { return v.View != nil || v.Function != nil }) {
+		tables, err = d.tableDiff(current, desired)
+		if err != nil {
+			return migrate.Schema{}, err
+		}
 	}
-	return d.atlas.BindViews(ctx, q, current, desired, tables)
-}
-
-func (d *Dialect) reconcileTables(ctx context.Context, q engine.Querier, current, desired migrate.Schema) (migrate.Schema, error) {
 	cur, err := d.load(current)
 	if err != nil {
 		return migrate.Schema{}, fmt.Errorf("current: %w", err)
@@ -42,7 +41,8 @@ func (d *Dialect) reconcileTables(ctx context.Context, q engine.Querier, current
 	for _, def := range desired.Definitions {
 		enums[def.Name.Name] = def.Kind == enumKind
 	}
-	changed, err := d.backend.Reconcile(ctx, q, cur, des, func(table string) bool { return keep[table] })
+	desired.Definitions = slices.Clone(desired.Definitions)
+	changed, err := d.atlas.Reconcile(ctx, q, cur, des, &desired, tables)
 	if err != nil || !changed {
 		return desired, err
 	}

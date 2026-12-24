@@ -53,7 +53,7 @@ var _ = Describe("PostgreSQL reconciling column defaults", func() {
 	}
 
 	It("spells an equal but differently written default like the live one", func(ctx SpecContext) {
-		desired := desiredOf(quantityHCL("1+1"))
+		desired := desiredOf(quantityHCL("CAST('2' AS integer)"))
 		Expect(diffOf(desired)).To(Equal([]string{changeID("modify", "column", "items", "qty")}), "offline, the spelling alone is a change")
 
 		reconciled, err := postgres.Dialect.Reconcile(ctx, db, current, desired)
@@ -61,11 +61,11 @@ var _ = Describe("PostgreSQL reconciling column defaults", func() {
 		Expect(diffOf(reconciled)).To(BeEmpty())
 		Expect(reconciled.Tables[0].Columns[1].Default).To(Equal(&migrate.Default{Expression: "2"}))
 		Expect(reconciled.Native).To(ContainSubstring("default = 2"))
-		Expect(mustPlan(ctx, db, scope(engine.ScopeComplete), quantityHCL("1+1")).Units).To(BeEmpty())
+		Expect(mustPlan(ctx, db, scope(engine.ScopeComplete), quantityHCL("CAST('2' AS integer)")).Units).To(BeEmpty())
 	})
 
-	It("leaves a genuinely different default as a change", func(ctx SpecContext) {
-		desired := desiredOf(quantityHCL("1+2"))
+	It("compares stored expressions without evaluating equal values", func(ctx SpecContext) {
+		desired := desiredOf(quantityHCL("1+1"))
 		reconciled, err := postgres.Dialect.Reconcile(ctx, db, current, desired)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(reconciled).To(Equal(desired))
@@ -73,7 +73,7 @@ var _ = Describe("PostgreSQL reconciling column defaults", func() {
 	})
 
 	It("is idempotent", func(ctx SpecContext) {
-		once, err := postgres.Dialect.Reconcile(ctx, db, current, desiredOf(quantityHCL("1+1")))
+		once, err := postgres.Dialect.Reconcile(ctx, db, current, desiredOf(quantityHCL("CAST('2' AS integer)")))
 		Expect(err).NotTo(HaveOccurred())
 		twice, err := postgres.Dialect.Reconcile(ctx, db, current, once)
 		Expect(err).NotTo(HaveOccurred())
@@ -81,7 +81,7 @@ var _ = Describe("PostgreSQL reconciling column defaults", func() {
 	})
 
 	It("reconciles a table of a narrowed schema without touching the Native tables it left out", func(ctx SpecContext) {
-		both := strings.Replace(quantityHCL("1+1"), "\n}", "\n}\ntable \"other\" {\n  schema = schema.public\n  column \"id\" { type = integer }\n  column \"qty\" {\n    type = integer\n    default = sql(\"1+1\")\n  }\n}", 1)
+		both := strings.Replace(quantityHCL("CAST('2' AS integer)"), "\n}", "\n}\ntable \"other\" {\n  schema = schema.public\n  column \"id\" { type = integer }\n  column \"qty\" {\n    type = integer\n    default = sql(\"CAST('2' AS integer)\")\n  }\n}", 1)
 		desired := desiredOf(both)
 		desired.Tables = desired.Tables[:1]
 		Expect(desired.Tables[0].Name.Name).To(Equal("items"))

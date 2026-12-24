@@ -125,9 +125,9 @@ view "item_ids" {
 	})
 
 	It("retries a unit that hits lock contention and applies once the lock is free", func(ctx SpecContext) {
-		previous := lockTimeout
-		lockTimeout = 300 * time.Millisecond
-		DeferCleanup(func() { lockTimeout = previous })
+		previous := postgresSchemaLockTimeout
+		postgresSchemaLockTimeout = 300 * time.Millisecond
+		DeferCleanup(func() { postgresSchemaLockTimeout = previous })
 		holder, err := db.Conn(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(holder.Close)

@@ -11,50 +11,64 @@ import (
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
 
-type viewDiff struct {
+type definitionDiff struct {
 	engine.Diff
-	changes []migrate.Change
-	views   map[string]migrate.Definition
+	changes     []migrate.Change
+	definitions map[string]migrate.Definition
 }
 
 func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff, error) {
-	if err := RefuseFunctions(desired); err != nil {
-		return nil, err
-	}
-	p := &viewDiff{Diff: tables, views: map[string]migrate.Definition{}}
+	p := &definitionDiff{Diff: tables, definitions: map[string]migrate.Definition{}}
 	// Only declarations are managed. Even in complete scope, an absent
-	// declaration says nothing about who owns the live view.
+	// declaration says nothing about who owns the live view or overload.
 	for _, d := range desired.Definitions {
-		if d.View == nil {
+		action, member := "add", ""
+		switch {
+		case d.Function != nil:
+			b := d.Function.Binding
+			if b == nil {
+				return nil, fmt.Errorf("function %s needs live PostgreSQL planning", functionSignature(d))
+			}
+			if !b.Changed {
+				continue
+			}
+			if b.Baseline != "" {
+				action = "modify"
+			}
+			member = "(" + strings.Join(d.Function.InputTypes(), ", ") + ")"
+		case d.View != nil:
+			if d.View.Binding == nil {
+				return nil, fmt.Errorf("view %s needs live PostgreSQL planning", atlasdriver.NameString(d.Name))
+			}
+			if !d.View.Binding.Changed {
+				continue
+			}
+			if slices.ContainsFunc(current.Definitions, func(old migrate.Definition) bool { return old.Name == d.Name && old.Kind == viewKind }) {
+				action = "modify"
+			}
+		default:
 			continue
 		}
-		b := d.View.Binding
-		if b == nil {
-			return nil, fmt.Errorf("view %s needs live PostgreSQL planning", atlasdriver.NameString(d.Name))
-		}
-		if !b.Changed {
-			continue
-		}
-		action := "add"
-		if slices.ContainsFunc(current.Definitions, func(old migrate.Definition) bool { return old.Name == d.Name && old.Kind == viewKind }) {
-			action = "modify"
-		}
-		id, err := json.Marshal([]string{action, viewKind, d.Name.Schema, d.Name.Name, ""})
+		id, err := json.Marshal([]string{action, d.Kind, d.Name.Schema, d.Name.Name, member})
 		if err != nil {
 			return nil, err
 		}
-		c := migrate.Change{ID: string(id), Object: d.Name, Action: action, Kind: viewKind}
+		c := migrate.Change{ID: string(id), Object: d.Name, Action: action, Kind: d.Kind, Member: member}
 		p.changes = append(p.changes, c)
-		p.views[c.ID] = d
+		p.definitions[c.ID] = d
 	}
 	if len(p.changes) == 0 {
 		return tables, nil
 	}
 	all := p.Changes()
 	for i, c := range p.changes {
-		d := p.views[c.ID]
+		d := p.definitions[c.ID]
+		if d.Function != nil && needs(d, d, d.Name) {
+			return nil, fmt.Errorf("dependency cycle at function %s", functionSignature(d))
+		}
 		for _, other := range all {
-			if slices.Contains(d.Dependencies, other.Object) && (other.Kind == viewKind || other.Kind == "table" || other.Kind == "column") && other.Action != "drop" {
+			if other.Action != "drop" && needs(d, p.definitions[other.ID], other.Object) &&
+				(other.Kind == "function" || other.Kind == "enum" || other.Kind == viewKind || other.Kind == "table" || other.Kind == "column") {
 				p.changes[i].Requires = append(p.changes[i].Requires, other.ID)
 			}
 		}
@@ -62,27 +76,41 @@ func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff
 	return p, nil
 }
 
-func (p *viewDiff) Changes() []migrate.Change { return slices.Concat(p.Diff.Changes(), p.changes) }
+func (p *definitionDiff) Changes() []migrate.Change {
+	return slices.Concat(p.Diff.Changes(), p.changes)
+}
 
-func (p *viewDiff) Forcing() []engine.Forcing {
+func needs(d, other migrate.Definition, n migrate.Name) bool {
+	if other.Function != nil {
+		return slices.Contains(d.Calls, functionSignature(other)) || slices.Contains(d.DependsOnFunctions, other.Name)
+	}
+	return slices.Contains(d.Dependencies, n)
+}
+
+func (p *definitionDiff) Forcing() []engine.Forcing {
 	out := p.Diff.Forcing()
 	for _, c := range p.changes {
-		if len(p.views[c.ID].View.Binding.Restore) > 0 {
+		d := p.definitions[c.ID]
+		if d.Function != nil {
+			if b := d.Function.Binding; len(b.Restore) > 0 {
+				out = append(out, engine.Forcing{Change: c.ID, Columns: []engine.ColumnRef{{Table: c.Object, Function: b.Identity}}})
+			}
+		} else if len(d.View.Binding.Restore) > 0 {
 			out = append(out, engine.Forcing{Change: c.ID, Columns: []engine.ColumnRef{{Table: c.Object}}})
 		}
 	}
 	return out
 }
 
-func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engine.Op, error) {
+func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engine.Op, error) {
 	// A partial selection must not silently restore a declared reader from
 	// its old catalog query when a selected change forces it to be rebuilt.
 	for _, r := range rebuilds {
-		if r.Dependent.Kind == engine.DependentView && slices.ContainsFunc(p.changes, func(c migrate.Change) bool { return c.Object == r.Dependent.Table }) {
+		if r.Dependent.Kind == engine.DependentView && slices.ContainsFunc(p.changes, func(c migrate.Change) bool { return c.Kind == viewKind && c.Object == r.Dependent.Table }) {
 			return nil, fmt.Errorf("select the declared view %s with the change that rebuilds it", atlasdriver.NameString(r.Dependent.Table))
 		}
 	}
-	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { _, ok := p.views[id]; return ok })
+	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { _, ok := p.definitions[id]; return ok })
 	ops, err := p.Diff.Lower(tables, rebuilds)
 	if err != nil {
 		return nil, err
@@ -91,9 +119,30 @@ func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engin
 		if !slices.Contains(selection, c.ID) {
 			continue
 		}
-		d := p.views[c.ID]
+		d := p.definitions[c.ID]
 		name := atlasdriver.NameString(d.Name)
 		create := engine.Op{ID: c.ID + "#create", Change: c.ID, Object: d.Name, Phase: engine.PhaseCreate}
+		if d.Function != nil {
+			stmts, err := CreateStatements(d)
+			if err != nil {
+				return nil, err
+			}
+			if restore := d.Function.Binding.Restore; len(restore) > 0 {
+				drop := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: d.Name, Phase: engine.PhaseDrop, Statements: []engine.Statement{{SQL: "DROP FUNCTION " + functionSignature(d)}}}
+				ops = append(ops, drop)
+				create.Requires = []string{drop.ID}
+				stmts = append(stmts, restore...)
+			} else if c.Action == "modify" {
+				stmts[0] = strings.Replace(stmts[0], "CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+			}
+			create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = on"})
+			for _, sql := range stmts {
+				create.Statements = append(create.Statements, engine.Statement{SQL: sql})
+			}
+			create.Statements = append(create.Statements, engine.Statement{SQL: "SET LOCAL check_function_bodies = off"})
+			ops = append(ops, create)
+			continue
+		}
 		verb := "CREATE VIEW "
 		if len(d.View.Binding.Restore) > 0 {
 			drop := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: d.Name, Phase: engine.PhaseDrop, Statements: []engine.Statement{{SQL: "DROP VIEW " + name}}}
@@ -114,7 +163,7 @@ func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engin
 	// Drops follow the old graph in reverse. Creates follow the new one:
 	// a rewritten view can stop reading a column the table change removes.
 	for i, op := range ops {
-		d, ok := p.views[op.Change]
+		d, ok := p.definitions[op.Change]
 		if !ok {
 			continue
 		}
@@ -122,11 +171,11 @@ func (p *viewDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([]engin
 			if op.Change == other.Change {
 				continue
 			}
-			before := slices.Contains(d.View.Binding.Before, other.Object)
+			before := d.View != nil && slices.Contains(d.View.Binding.Before, other.Object)
 			if op.Phase == engine.PhaseDrop && before && (other.Phase == engine.PhaseDrop || other.Phase == engine.PhaseAlter) {
 				ops[j].Requires = append(ops[j].Requires, op.ID)
 			}
-			if op.Phase == engine.PhaseCreate && (before && other.Phase != engine.PhaseCreate || slices.Contains(d.Dependencies, other.Object)) {
+			if op.Phase == engine.PhaseCreate && (before && other.Phase != engine.PhaseCreate || needs(d, p.definitions[other.Change], other.Object)) {
 				ops[i].Requires = append(ops[i].Requires, other.ID)
 			}
 		}
