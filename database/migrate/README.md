@@ -58,6 +58,10 @@ COMMENT ON FUNCTION public.person_name(integer) IS 'Name of a person';
 
 Files can contain multiple `CREATE [OR REPLACE] FUNCTION` or `CREATE [OR REPLACE] VIEW` statements and `COMMENT ON` statements for those declarations, in any order. Qualify each target with the managed schema (`public` by default, or the exact `WithSchema` name). Declare each view or function signature once across SQL and HCL. PostgreSQL resolves dependencies and normalizes definitions in a separate shadow database of the same major version (16, 17 or 18).
 
+Apply rejects unsupported statements, wrong schemas and duplicate views before writing anything. If any `phase: pre` scripts are due, Apply runs them before planning definitions so you can reference objects they create. If PostgreSQL then rejects a definition, completed scripts stay recorded. Correct the reported statement and rerun Apply. With no pre-scripts due, Apply checks definitions in the shadow before writing metadata or running scripts and reuses that plan.
+
+As with HCL, preview and plan never run scripts. They use the current database and can report a missing dependency until its pre-script has run.
+
 Edit the `CREATE` statement to change an object. As with HCL, removing a declaration leaves the live view or function in place **even with `WithDrops()`**. Changing input types declares another overload. Use a separate migration script for intentional removal.
 
 ## PostgreSQL views

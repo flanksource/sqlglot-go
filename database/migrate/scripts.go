@@ -119,6 +119,11 @@ CREATE TABLE IF NOT EXISTS schema_migration_scripts (
 func selectScripts(ctx context.Context, db *sql.DB, scope string, scripts map[string]*script) (_ map[string]bool, returnErr error) {
 	rows, err := db.QueryContext(ctx, `SELECT path, hash FROM schema_migration_scripts WHERE scope = $1`, scope)
 	if err != nil {
+		// On first apply, selection must not create the script ledger.
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return selectFromRecordedHashes(scripts, nil), nil
+		}
 		return nil, fmt.Errorf("read SQL migration hashes: %w", err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()

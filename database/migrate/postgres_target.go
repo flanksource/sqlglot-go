@@ -123,7 +123,7 @@ func applyPostgres(ctx context.Context, connection string, schemaFS fs.FS, cfg o
 	if err != nil {
 		return err
 	}
-	// With definitions, create a new schema inside the preflight transaction.
+	// With definitions, defer schema creation until we know which scripts run.
 	var scopedConnection string
 	if cfg.schema != defaultSchema && cfg.definitions != "" {
 		scopedConnection, err = ConnectionForSchema(connection, cfg.schema)
@@ -191,17 +191,6 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 		return fmt.Errorf("connect SQL migration database: %w", err)
 	}
 	scope := migrationScope(cfg.schema, cfg.name)
-	var planned *unreviewedSelection
-	if cfg.definitions != "" {
-		var err error
-		planned, err = b.preflight(ctx, db, scope, cfg)
-		if err != nil {
-			return err
-		}
-	}
-	if err := ensureMetadataTables(ctx, db); err != nil {
-		return err
-	}
 	selected, err := selectScripts(ctx, db, scope, b.scripts)
 	if err != nil {
 		return err
@@ -210,13 +199,22 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	if err != nil {
 		return err
 	}
-	if err := runScriptPhase(ctx, db, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePre}); err != nil {
-		return err
-	}
 	ledger := b.ledger(scope, ordered)
 	ledger.Replan = ledger.Replan || cfg.detectDrift
-	if !slices.ContainsFunc(ordered, func(s *script) bool { return s.phase == phasePre }) {
-		ledger.Planned = planned
+	if cfg.definitions != "" {
+		// Pre-scripts can supply objects the definitions need, even on runs: always.
+		hasPre := slices.ContainsFunc(ordered, func(s *script) bool { return s.phase == phasePre })
+		ledger.Replan = ledger.Replan || hasPre
+		ledger.Planned, err = b.preflight(ctx, db, ledger, hasPre)
+		if err != nil {
+			return err
+		}
+	}
+	if err := ensureMetadataTables(ctx, db); err != nil {
+		return err
+	}
+	if err := runScriptPhase(ctx, db, scriptPhaseOptions{Scope: scope, Ordered: ordered, Phase: phasePre}); err != nil {
+		return err
 	}
 	if err := b.step.runRecorded(ctx, db, ledger); err != nil {
 		return err
@@ -227,15 +225,14 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	return applySecurity(ctx, db, b.security)
 }
 
-// preflight binds the SQL in the shadow before any script or metadata write.
-// A pre-script may change the baseline, so only reuse this plan if none runs.
-func (b postgresBundle) preflight(ctx context.Context, db *sql.DB, scope string, cfg options) (*unreviewedSelection, error) {
-	if !cfg.detectDrift {
-		hash, err := b.step.desiredHash(b.ledger(scope, nil).Scripts)
+// Prepare the schema for scripts, but only bind before writes if no pre-script runs.
+func (b postgresBundle) preflight(ctx context.Context, db *sql.DB, ledger schemaLedger, hasPre bool) (*unreviewedSelection, error) {
+	if !ledger.Replan {
+		hash, err := b.step.desiredHash(ledger.Scripts)
 		if err != nil {
 			return nil, err
 		}
-		recorded, err := recordedSchemaHash(ctx, db, scope)
+		recorded, err := recordedSchemaHash(ctx, db, ledger.Scope)
 		var pgErr *pq.Error
 		if err != nil && (!errors.As(err, &pgErr) || pgErr.Code != "42P01") {
 			return nil, err
@@ -244,7 +241,10 @@ func (b postgresBundle) preflight(ctx context.Context, db *sql.DB, scope string,
 			return nil, nil
 		}
 	}
-	if cfg.schema == defaultSchema {
+	if b.step.Schema == defaultSchema {
+		if hasPre {
+			return nil, nil
+		}
 		planned, err := b.step.planUnreviewed(ctx, db)
 		return &planned, err
 	}
@@ -253,8 +253,11 @@ func (b postgresBundle) preflight(ctx context.Context, db *sql.DB, scope string,
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if _, err := tx.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+pq.QuoteIdentifier(cfg.schema)); err != nil {
-		return nil, fmt.Errorf("create schema %q: %w", cfg.schema, err)
+	if _, err := tx.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+pq.QuoteIdentifier(b.step.Schema)); err != nil {
+		return nil, fmt.Errorf("create schema %q: %w", b.step.Schema, err)
+	}
+	if hasPre {
+		return nil, tx.Commit()
 	}
 	planned, err := b.step.planUnreviewed(ctx, tx)
 	if err != nil {

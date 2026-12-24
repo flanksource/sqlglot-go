@@ -194,9 +194,53 @@ CREATE FUNCTION public.answer() RETURNS integer LANGUAGE sql AS $$SELECT 42$$;`)
 		Expect(scalarOf(ctx, db, `SELECT n FROM tenant.report`)).To(Equal("43"))
 	})
 
-	DescribeTable("rejects invalid definitions before changing the target", func(ctx SpecContext, statement, reason string) {
+	DescribeTable("binds definitions after pending pre-scripts", func(ctx SpecContext, pre, definition, query string) {
+		bundle["db/01.sql"] = bundleFile("-- phase: pre\n" + pre)
+		bundle[file] = bundleFile(definition)
+		_, err := PreviewBundle(ctx, db, "postgres", bundle, opts...)
+		Expect(err).To(MatchError(ContainSubstring(file + " statement 1")))
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, query)).To(Equal("true"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		Expect(apply(ctx)).To(Succeed())
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	},
+		Entry("domain", `CREATE DOMAIN public.email AS text;`,
+			`CREATE FUNCTION public.f(e public.email) RETURNS text LANGUAGE sql AS $$ SELECT e::text $$;`,
+			`SELECT public.f('a@example.org') = 'a@example.org'`),
+		Entry("table", `CREATE TABLE public.contacts (id int);`,
+			`CREATE VIEW public.contact_ids AS SELECT id FROM public.contacts;`,
+			`SELECT count(id) = 0 FROM public.contact_ids`),
+		Entry("extension", `CREATE EXTENSION pg_trgm;`,
+			`CREATE VIEW public.scores AS SELECT public.similarity('abc', 'abc') AS score;`,
+			`SELECT score = 1 FROM public.scores`),
+	)
+
+	It("keeps a completed pre-script recorded when a definition fails and is corrected", func(ctx SpecContext) {
+		bundle["db/01.sql"] = bundleFile("-- phase: pre\nCREATE TABLE public.contacts (id int);")
+		bundle[file] = bundleFile(`CREATE VIEW public.valid AS SELECT 1 AS n;
+CREATE VIEW public.contact_ids AS SELECT missing FROM public.contacts;`)
+		Expect(apply(ctx)).To(MatchError(And(ContainSubstring(file+" statement 2"), ContainSubstring(`column "missing" does not exist`))))
+		Expect(scalarOf(ctx, db, `SELECT to_regclass('public.contacts') IS NOT NULL AND to_regclass('public.valid') IS NULL`)).To(Equal("true"))
+		bundle[file] = bundleFile(`CREATE VIEW public.contact_ids AS SELECT id FROM public.contacts;`)
+		Expect(apply(ctx)).To(Succeed())
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	DescribeTable("rejects static errors before pending pre-scripts", func(ctx SpecContext, statement string) {
+		bundle["db/01.sql"] = bundleFile("-- phase: pre\nCREATE TABLE public.contacts (id int);")
+		bundle[file] = bundleFile(`CREATE VIEW public.ids AS SELECT 1 AS id;` + "\n" + statement)
+		Expect(apply(ctx)).To(MatchError(ContainSubstring(file + " statement 2")))
+		Expect(scalarOf(ctx, db, `SELECT to_regclass('public.contacts') IS NULL AND to_regclass('public.schema_migration_scripts') IS NULL`)).To(Equal("true"))
+	},
+		Entry("unsupported statement", `CREATE TABLE public.bad (id int);`),
+		Entry("wrong schema", `CREATE VIEW other.bad AS SELECT 1 AS id;`),
+		Entry("duplicate view", `CREATE VIEW public.ids AS SELECT 2 AS id;`),
+	)
+
+	DescribeTable("rejects invalid definitions before changing the target without pending pre-scripts", func(ctx SpecContext, statement, reason string) {
 		mustExecAll(ctx, db, `CREATE TABLE public.probe (n integer)`)
-		bundle["db/pre.sql"] = bundleFile("-- phase: pre\nINSERT INTO public.probe VALUES (2);")
+		bundle["db/post.sql"] = bundleFile("INSERT INTO public.probe VALUES (2);")
 		bundle[file] = bundleFile(`CREATE VIEW public.valid AS SELECT 1 AS n;` + "\n" + statement)
 		bundle["db/definitions/other.sql"] = bundleFile(`CREATE FUNCTION public.answer(integer) RETURNS integer LANGUAGE sql AS $$SELECT $1$$;`)
 		bundle["db/schema.hcl"] = bundleFile(people + `view "names" {

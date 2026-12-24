@@ -10,6 +10,22 @@ import (
 )
 
 var _ = Describe("PostgreSQL function plan files", func() {
+	DescribeTable("plans against the current database without running pre-scripts", func(ctx SpecContext, definitions string, source File) {
+		db := newPostgres(ctx)
+		_, err := Plan(ctx, db, Options{Dialect: "postgres", Schema: "public", Definitions: definitions, Source: Source{Kind: "bundle", Files: []File{
+			{Path: "01.sql", Content: "-- phase: pre\nCREATE TABLE public.contacts (id int);"}, source,
+		}}})
+		Expect(err).To(MatchError(ContainSubstring(`relation "public.contacts" does not exist`)))
+		Expect(scalarString(ctx, db, `SELECT (to_regclass('public.contacts') IS NULL)::text`)).To(Equal("true"))
+	},
+		Entry("SQL", "definitions", File{Path: "definitions/a.sql", Content: `CREATE VIEW public.ids AS SELECT id FROM public.contacts;`}),
+		Entry("HCL", "", File{Path: "schema.hcl", Content: `schema "public" {}
+view "ids" {
+  schema = schema.public
+  body = "SELECT id FROM public.contacts"
+}`}),
+	)
+
 	It("reviews and applies a SQL-only bundle without reopening the source", func(ctx SpecContext) {
 		db := newPostgres(ctx)
 		opts := Options{Dialect: "postgres", Schema: "public", Definitions: "definitions", Source: Source{Kind: "bundle", Files: []File{{
