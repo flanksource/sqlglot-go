@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	embedded "github.com/fergusstrange/embedded-postgres"
@@ -69,7 +70,16 @@ func startShadow(url string) (*shadowServer, error) {
 			RuntimePath(filepath.Join(dir, "runtime")).Logger(io.Discard)
 		pg := embedded.NewDatabase(cfg)
 		if err := pg.Start(); err != nil {
-			return nil, errors.Join(fmt.Errorf("start embedded PostgreSQL 17 (or supply --shadow-database-url): %w", err), os.RemoveAll(dir))
+			action := "start"
+			// embedded-postgres reports every non-200 response, including
+			// rate limits, as a missing version.
+			for _, prefix := range []string{"no version found", "unable to connect to", "error fetching postgres", "download"} {
+				if strings.HasPrefix(err.Error(), prefix) {
+					action = "download"
+					break
+				}
+			}
+			return nil, errors.Join(fmt.Errorf("failed to %s embedded PostgreSQL 17; supply --shadow-database-url to use an existing database: %w", action, err), os.RemoveAll(dir))
 		}
 		stop = func() error { return errors.Join(pg.Stop(), os.RemoveAll(dir)) }
 		url = cfg.GetConnectionURL() + "?sslmode=disable"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"slices"
 
 	atlaspostgres "ariga.io/atlas/sql/postgres"
@@ -14,6 +15,16 @@ import (
 )
 
 func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, desired *migrate.Schema, tables engine.Diff) (bool, error) {
+	var comparisons []comparison
+	for _, t := range desired.Tables {
+		if old, ok := cur.Table(t.Name.Name); ok {
+			next, _ := des.Table(t.Name.Name)
+			comparisons = append(comparisons, tableComparisons(old, next)...)
+		}
+	}
+	if tables == nil && len(comparisons) == 0 {
+		return false, nil
+	}
 	ddl, err := desiredDDL(ctx, cur, des, *desired)
 	if err != nil || len(ddl) == 0 {
 		return false, err
@@ -31,17 +42,15 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 			if err := withEmptySearchPath(ctx, live, func(q engine.Querier) error { return s.copyDependencies(ctx, q, ddl) }); err != nil {
 				return err
 			}
-			for _, t := range desired.Tables {
-				old, ok := cur.Table(t.Name.Name)
-				if !ok {
-					continue
-				}
-				next, _ := des.Table(t.Name.Name)
-				rewritten, err := s.compareTable(ctx, old, next)
+			for _, c := range comparisons {
+				same, err := s.same(ctx, c.query, c.object, c.key)
 				if err != nil {
-					return fmt.Errorf("normalize %s: %w", atlasdriver.NameString(t.Name), err)
+					return fmt.Errorf("normalize %s: %w", c.object, err)
 				}
-				changed = changed || rewritten
+				if same {
+					c.useLive()
+					changed = true
+				}
 			}
 			if tables == nil {
 				return nil
@@ -121,21 +130,21 @@ func (s *shadowSchema) same(ctx context.Context, query string, args ...any) (boo
 	return old == want, nil
 }
 
-func (s *shadowSchema) compareTable(ctx context.Context, live, desired *schema.Table) (bool, error) {
+type comparison struct {
+	query, object string
+	key           any
+	useLive       func()
+}
+
+func tableComparisons(live, desired *schema.Table) []comparison {
 	const column = `SELECT pg_get_expr(d.adbin,d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum WHERE d.adrelid=$1::regclass AND a.attname=$2`
 	const check = `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=$1::regclass AND conname=$2`
 	prefix := atlasdriver.QuoteIdent(live.Schema.Name) + "."
 	table := prefix + atlasdriver.QuoteIdent(live.Name)
-	changed := false
+	var pending []comparison
 	for _, c := range desired.Columns {
-		if old, ok := live.Column(c.Name); ok && old.Default != nil && c.Default != nil {
-			same, err := s.same(ctx, column, table, c.Name)
-			if err != nil {
-				return false, err
-			}
-			if same {
-				c.Default, changed = old.Default, true
-			}
+		if old, ok := live.Column(c.Name); ok && old.Default != nil && c.Default != nil && !reflect.DeepEqual(old.Default, c.Default) {
+			pending = append(pending, comparison{column, table, c.Name, func() { c.Default = old.Default }})
 		}
 	}
 	for _, c := range desired.Checks() {
@@ -143,13 +152,7 @@ func (s *shadowSchema) compareTable(ctx context.Context, live, desired *schema.T
 			if c.Name == "" || old.Name != c.Name || old.Expr == c.Expr {
 				continue
 			}
-			same, err := s.same(ctx, check, table, c.Name)
-			if err != nil {
-				return false, err
-			}
-			if same {
-				c.Expr, changed = old.Expr, true
-			}
+			pending = append(pending, comparison{check, table, c.Name, func() { c.Expr = old.Expr }})
 		}
 	}
 	for _, idx := range desired.Indexes {
@@ -157,18 +160,13 @@ func (s *shadowSchema) compareTable(ctx context.Context, live, desired *schema.T
 		if !ok || idx.Name == "" || !expressionsDiffer(old, idx) {
 			continue
 		}
+		parts := orderedParts(old)
 		for i, p := range orderedParts(idx) {
-			if p.X == nil {
+			if p.X == nil || exprText(p.X) == exprText(parts[i].X) {
 				continue
 			}
-			same, err := s.same(ctx, indexColumnDef, prefix+atlasdriver.QuoteIdent(idx.Name), i+1)
-			if err != nil {
-				return false, err
-			}
-			if same {
-				p.X, changed = orderedParts(old)[i].X, true
-			}
+			pending = append(pending, comparison{indexColumnDef, prefix + atlasdriver.QuoteIdent(idx.Name), i + 1, func() { p.X = parts[i].X }})
 		}
 	}
-	return changed, nil
+	return pending
 }

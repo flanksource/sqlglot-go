@@ -44,6 +44,45 @@ table "person" {
 		Expect(err).NotTo(HaveOccurred())
 		return p
 	}
+	DescribeTable("copies undeclared dependencies", func(ctx SpecContext, setup, query string) {
+		mustExecAll(ctx, db, setup)
+		hcl := people + `view "report" {
+ schema = schema.public
+ body = "` + query + `"
+}`
+		Expect(preview(ctx, hcl).Artifact.Units).NotTo(BeEmpty())
+		Expect(apply(ctx, hcl)).To(Succeed())
+		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
+	},
+		Entry("primary keys", `CREATE TABLE source (id int, tenant int, label text, PRIMARY KEY (tenant,id))`, `SELECT id, label FROM source GROUP BY tenant,id`),
+		Entry("column collations", `CREATE TABLE source (label text COLLATE "C")`, `SELECT label FROM source`),
+		Entry("aggregates", `CREATE FUNCTION accumulate(int,int) RETURNS int LANGUAGE SQL RETURN $1+$2; CREATE AGGREGATE total(int) (SFUNC=accumulate, STYPE=int, INITCOND='0')`, `SELECT total(id) AS n FROM person`),
+		Entry("range types", `CREATE TYPE price AS RANGE (subtype=numeric); CREATE TABLE source (cost price)`, `SELECT cost FROM source`),
+		Entry("composite types containing ranges", `CREATE TYPE price AS RANGE (subtype=numeric); CREATE TYPE offer AS (cost price); CREATE TABLE source (item offer)`, `SELECT (item).cost FROM source`),
+		Entry("operators", `CREATE FUNCTION matches(int,int) RETURNS boolean LANGUAGE SQL RETURN $1=$2; CREATE OPERATOR @@ (FUNCTION=matches, LEFTARG=int, RIGHTARG=int)`, `SELECT id @@ 1 AS matched FROM person`),
+	)
+	It("names an unsupported transitive dependency during planning", func(ctx SpecContext) {
+		mustExecAll(ctx, db, `CREATE TEXT SEARCH CONFIGURATION custom_search (COPY=english)`, `CREATE VIEW source AS SELECT to_tsvector('custom_search', 'test') AS doc`)
+		hcl := people + `view "report" {
+ schema = schema.public
+ body = "SELECT doc FROM source"
+}`
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(hcl, nil), WithDir("db"))
+		Expect(err).To(MatchError(ContainSubstring("text search configuration public.custom_search")))
+	})
+	It("does not start a shadow for plain tables or identical stored expressions", func(ctx SpecContext) {
+		opts := []Option{WithDir("db"), WithShadowDatabaseURL("postgres://127.0.0.1:1/unreachable?sslmode=disable")}
+		bundle := hclBundle(people, nil)
+		Expect(Apply(ctx, dsn, bundle, opts...)).To(Succeed())
+		mustExecAll(ctx, db, "ALTER TABLE person ALTER COLUMN id SET DEFAULT 42")
+		bundle = hclBundle(strings.Replace(people, `{ type = integer }`, "{\n type = integer\n default = 42\n }", 1), nil)
+		p, err := PreviewBundle(ctx, db, "postgres", bundle, opts...)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.Artifact.Units).To(BeEmpty())
+		Expect(Apply(ctx, dsn, bundle, opts...)).To(Succeed())
+		_, err = PreviewBundle(ctx, db, "postgres", hclBundle(people+fn+view, nil), opts...)
+		Expect(err).To(MatchError(ContainSubstring("connect to shadow")))
+	})
 	const defaults = `function "greet" {
   schema = schema.public
   lang = SQL
