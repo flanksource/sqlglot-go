@@ -11,6 +11,8 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/internal/tablescope"
@@ -41,8 +43,8 @@ func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
 	if opts.Source.Kind != "bundle" && len(opts.Source.Files) > 0 {
 		return PlanResult{}, fmt.Errorf("files require a bundle source")
 	}
-	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops) {
-		return PlanResult{}, fmt.Errorf("variables, routines, definitions and allow-drops require a bundle")
+	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops || opts.AllowEmptyDefinitions) {
+		return PlanResult{}, fmt.Errorf("variables, routines, definitions, allow-empty-definitions and allow-drops require a bundle")
 	}
 	if opts.Source.Kind == "artifact" {
 		return Review([]byte(opts.Source.Content), opts.Dialect, opts.Schema)
@@ -82,6 +84,14 @@ func planSchema(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if selected != nil {
 		artifact = *selected
 	} else {
+		if opts.Dialect == postgres.Name && opts.Source.Kind == "hcl" {
+			exclude := []string{"schema_migration_*"}
+			ctx = atlasdriver.WithExclude(ctx, exclude)
+			scope := postgres.RemovalScope{Definitions: slices.ContainsFunc(request.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil || d.View != nil || d.Trigger != nil })}
+			if err := scope.AddRemovals(ctx, db, opts.Schema, &request.Desired, exclude); err != nil {
+				return PlanResult{}, err
+			}
+		}
 		if artifact, err = engine.PlanLive(ctx, db, request); err != nil {
 			return PlanResult{}, err
 		}
@@ -202,6 +212,9 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	}
 	if opts.Definitions != "" {
 		options = append(options, bundle.WithDefinitions(opts.Definitions))
+	}
+	if opts.AllowEmptyDefinitions {
+		options = append(options, bundle.WithAllowEmptyDefinitions())
 	}
 	preview, err := migrationprogress.Run(ctx, "Plan migration bundle", func(ctx context.Context) (bundle.Preview, error) {
 		return bundle.PreviewBundle(ctx, db, opts.Dialect, files, options...)

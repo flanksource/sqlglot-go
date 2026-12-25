@@ -8,6 +8,7 @@ import (
 
 	"github.com/flanksource/commons/logger"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	native "github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -21,6 +22,7 @@ type schemaStep struct {
 	Schema         string
 	Desired        native.Schema
 	DefinitionHash string
+	Removals       postgres.RemovalScope
 	// AllowDrops widens the scope from the declared objects to the whole schema.
 	AllowDrops bool
 	// Exclude hides objects from inspection (Atlas glob patterns); the desired
@@ -40,6 +42,9 @@ func (s schemaStep) scope() engine.Scope {
 // plan reads the live schema and the dependents the planned changes force, and
 // plans the changes the scope allows, limited to the selection.
 func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection changeSelection) (engine.Artifact, error) {
+	if err := s.Removals.AddRemovals(ctx, db, s.Schema, &s.Desired, s.Exclude); err != nil {
+		return engine.Artifact{}, err
+	}
 	artifact, err := engine.PlanLive(atlasdriver.WithExclude(ctx, s.Exclude), db, engine.PlanLiveRequest{
 		Dialect: s.Dialect, Scope: s.scope(), Desired: s.Desired, Selection: selection.IDs, SelectNone: selection.None,
 	})
@@ -49,8 +54,11 @@ func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection chang
 	// A trigger can target an existing table outside the HCL. Complete scope
 	// must not silently remove that table and its declared trigger together.
 	for _, change := range artifact.Changes {
-		if change.Action != "drop" || change.Kind != "table" {
+		if s.Dialect != postgres.Name || change.Action != "drop" || change.Kind != "table" {
 			continue
+		}
+		if err := postgres.CheckTableDrop(ctx, db, change.Object, s.Exclude); err != nil {
+			return engine.Artifact{}, err
 		}
 		for _, d := range s.Desired.Definitions {
 			if d.Trigger != nil && change.Object == d.Name {

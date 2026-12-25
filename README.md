@@ -307,6 +307,8 @@ The [standalone database packages](database/README.md) own live schema inspectio
 
 For PostgreSQL, [WithDefinitions](database/migrate/README.md#postgresql-sql-definitions) and `migrate plan --bundle ./db --definitions definitions` manage functions, views, triggers and function permissions alongside HCL tables.
 
+**Review the first PostgreSQL plan before applying.** Passing `--definitions` or declaring even one HCL function or view plans drops for all omitted ordinary functions, views and triggers in the managed schema, even without `--allow-drops`. This includes objects created by hand or by scripts. Declare triggers in SQL. If apps share a schema, combine their declarations in one bundle. With neither input, the bundle leaves these definitions alone.
+
 [PostgreSQL table properties](database/migrate/README.md#postgresql-table-properties) let HCL manage foreign key timing, `unlogged`, `fillfactor` and `autovacuum_*`. Omit a property to leave it alone. Use `fillfactor = null` inside `storage_params` to reset that parameter.
 
 ## T-SQL Extended Events sessions

@@ -183,6 +183,18 @@ func (s *shadowSchema) bindReferences(ctx context.Context, desired migrate.Schem
  ARRAY(SELECT sig FROM unnest($3::text[]) sig JOIN deps ON refobjid=sig::regprocedure WHERE refclassid='pg_proc'::regclass ORDER BY 1)`
 	for i := range desired.Definitions {
 		d := &desired.Definitions[i]
+		// A default or check can switch to a new overload before the old one drops.
+		if d.Function != nil && d.Function.Binding.Changed && len(desired.Tables) > 0 {
+			var o catalogObject
+			if err := s.tx.QueryRowContext(ctx, `SELECT 'pg_proc'::regclass::oid,$1::regprocedure::oid`, functionSignature(*d)).Scan(&o.class, &o.oid); err != nil {
+				return err
+			}
+			readers, err := definitionReaders(ctx, s.tx, o, *d)
+			if err != nil {
+				return err
+			}
+			d.Function.Binding.TableReaders = readers
+		}
 		if d.CreateSQL == "" || d.Trigger != nil {
 			continue
 		}

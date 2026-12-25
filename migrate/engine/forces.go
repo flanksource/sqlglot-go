@@ -133,6 +133,11 @@ func hitting(forcings []Forcing, dep Dependent) []Forcing {
 // targeting finds a selected change that already acts on the dependent.
 func targeting(selected []migrate.Change, dep Dependent) (migrate.Change, bool) {
 	i := slices.IndexFunc(selected, func(c migrate.Change) bool {
+		// A PostgreSQL reader carries its input signature in its name. A
+		// removal stores that same signature as the change's member.
+		if dep.Kind == DependentFunction && c.Kind == string(dep.Kind) && c.Action == actionDrop && c.Member != "" {
+			return c.Object.Schema == dep.Table.Schema && c.Object.Name+c.Member == dep.Name
+		}
 		return c.Kind == string(dep.Kind) && c.Object == dep.Table && c.Member == memberOf(dep)
 	})
 	if i < 0 {

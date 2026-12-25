@@ -13,6 +13,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
+	native "github.com/flanksource/sqlglot-go/migrate"
 	"github.com/lib/pq"
 )
 
@@ -55,7 +56,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 	if err != nil {
 		return postgresBundle{}, err
 	}
-	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != ""})
+	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != "" || cfg.allowDrops})
 	if err != nil {
 		return postgresBundle{}, err
 	}
@@ -69,7 +70,8 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 // postgresStep evaluates the HCL (variables included), moves its public schema
 // to the target one and plans toward the result.
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
-	if cfg.definitions != "" && len(loaded.Parser.Files()) == 0 {
+	missingHCL := len(loaded.Parser.Files()) == 0
+	if missingHCL {
 		if _, diagnostics := loaded.Parser.ParseHCL([]byte(`schema "public" {}`), "schema.hcl"); diagnostics.HasErrors() {
 			return schemaStep{}, diagnostics
 		}
@@ -84,7 +86,8 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	if len(realm.Schemas) != 1 {
 		return schemaStep{}, fmt.Errorf("expected one schema, got %d", len(realm.Schemas))
 	}
-	if err := atlasdriver.Exclude(realm.Schemas[0], cfg.exclude); err != nil {
+	exclude := append(slices.Clone(cfg.exclude), "schema_migration_*")
+	if err := atlasdriver.Exclude(realm.Schemas[0], exclude); err != nil {
 		return schemaStep{}, err
 	}
 	desired, err := pgdialect.SchemaFromAtlas(realm.Schemas[0])
@@ -111,8 +114,13 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	}
 	return schemaStep{
 		DefinitionHash: definitionHash,
-		Dialect:        pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
-		AllowDrops: cfg.allowDrops, Exclude: append(append([]string(nil), cfg.exclude...), metadataTables...),
+		Removals: pgdialect.RemovalScope{
+			Definitions: cfg.definitions != "" || len(declarations.Definitions) != 0,
+			GuardHCL:    cfg.allowDrops && missingHCL,
+			GuardSQL:    cfg.definitions != "" && !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
+		},
+		Dialect: pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
+		AllowDrops: cfg.allowDrops, Exclude: exclude,
 	}, nil
 }
 
@@ -190,6 +198,12 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	}
 	if err := pgdialect.CheckStorageVersion(ctx, db, b.step.Desired); err != nil {
 		return err
+	}
+	if b.step.Removals.GuardHCL || b.step.Removals.GuardSQL {
+		desired := b.step.Desired
+		if err := b.step.Removals.AddRemovals(ctx, db, cfg.schema, &desired, b.step.Exclude); err != nil {
+			return err
+		}
 	}
 	// With definitions, defer schema creation until we know which scripts run.
 	if cfg.schema != defaultSchema && cfg.definitions == "" {

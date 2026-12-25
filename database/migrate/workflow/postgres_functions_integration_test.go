@@ -26,6 +26,15 @@ view "ids" {
 }`}),
 	)
 
+	It("refuses missing HCL with drops enabled even when empty definitions are allowed", func(ctx SpecContext) {
+		db := newPostgres(ctx)
+		execAll(ctx, db, `CREATE TABLE person (id integer)`)
+		_, err := Plan(ctx, db, Options{Dialect: "postgres", Schema: "public", Definitions: "defs", AllowDrops: true, AllowEmptyDefinitions: true, Source: Source{Kind: "bundle", Files: []File{
+			{Path: "defs/report.sql", Content: `CREATE VIEW public.report AS SELECT 42 AS n;`},
+		}}})
+		Expect(err).To(MatchError(ContainSubstring("no .hcl files")))
+	})
+
 	It("reviews and applies a SQL-only bundle without reopening the source", func(ctx SpecContext) {
 		db := newPostgres(ctx)
 		opts := Options{Dialect: "postgres", Schema: "public", Definitions: "definitions", Source: Source{Kind: "bundle", Files: []File{{
@@ -47,6 +56,33 @@ CREATE TRIGGER redirect INSTEAD OF INSERT ON public.report FOR EACH ROW EXECUTE 
 		Expect(scalarString(ctx, db, `SELECT n::text FROM public.report WHERE obj_description('public.answer(int)'::regprocedure,'pg_proc') = 'reviewed'`)).To(Equal("42"))
 		Expect(scalarString(ctx, db, `SELECT obj_description(oid,'pg_trigger') FROM pg_trigger WHERE tgrelid='public.report'::regclass AND tgname='redirect'
 AND NOT has_function_privilege('pg_monitor','public.answer(int)','EXECUTE')`)).To(Equal("reviewed"))
+	})
+
+	It("refuses a reviewed drop if the live view changed or gained a trigger", func(ctx SpecContext) {
+		db := newPostgres(ctx)
+		execAll(ctx, db, `CREATE VIEW public.report AS SELECT 1 AS n`)
+		plan := func() PlanResult {
+			p, err := Plan(ctx, db, Options{Dialect: "postgres", Schema: "public", Definitions: "defs", AllowEmptyDefinitions: true,
+				Source: Source{Kind: "bundle", Files: []File{{Path: "defs/report.sql", Content: "-- removed"}}}})
+			Expect(err).NotTo(HaveOccurred())
+			return p
+		}
+		apply := func(p PlanResult) error {
+			_, err := Apply(ctx, db, ApplyOptions{Dialect: "postgres", Schema: "public", Artifact: p.Artifact, Acks: p.Acks})
+			return err
+		}
+		stale := plan()
+		Expect(stale.SQL).To(ContainSubstring(`DROP VIEW "public"."report"`))
+		execAll(ctx, db, `CREATE OR REPLACE VIEW public.report AS SELECT 2 AS n`)
+		Expect(apply(stale)).To(MatchError(ContainSubstring("changed since preview")))
+		Expect(scalarString(ctx, db, `SELECT n::text FROM report`)).To(Equal("2"))
+		last := plan()
+		execAll(ctx, db, `CREATE FUNCTION redirect() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$`,
+			`CREATE TRIGGER external_write INSTEAD OF INSERT ON report FOR EACH ROW EXECUTE FUNCTION redirect()`)
+		Expect(apply(last)).To(MatchError(And(ContainSubstring("report"), ContainSubstring("external_write"))))
+		Expect(apply(plan())).To(Succeed())
+		Expect(scalarString(ctx, db, `SELECT (to_regclass('report') IS NULL)::text`)).To(Equal("true"))
+		Expect(plan().Changes).To(BeEmpty())
 	})
 
 	It("checks the reviewed overload and refuses new dependents before committing", func(ctx SpecContext) {

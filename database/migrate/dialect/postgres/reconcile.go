@@ -46,7 +46,8 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 		}
 	}
 	if tables == nil && len(comparisons) == 0 {
-		return false, nil
+		_, err := bindRemovals(ctx, q, desired, false)
+		return false, err
 	}
 	ddl, err := desiredDDL(ctx, cur, des, *desired)
 	if err != nil || len(ddl) == 0 {
@@ -75,8 +76,15 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 					changed = true
 				}
 			}
-			if tables == nil {
-				return nil
+			if err := keepDeclaredFunctions(ctx, live, desired); err != nil {
+				return err
+			}
+			removedTriggers, err := bindRemovals(ctx, live, desired, false)
+			if err != nil {
+				return err
+			}
+			if _, err := bindRemovals(ctx, tx, desired, true); err != nil || tables == nil {
+				return err
 			}
 			if err := s.validateBodies(ctx, *desired); err != nil {
 				return err
@@ -89,7 +97,7 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 				return err
 			}
 			prior := slices.Clone(desired.Definitions)
-			if err := bindFunctions(ctx, live, tx, *desired, ids); err != nil {
+			if err := bindFunctions(ctx, live, tx, *desired, append(ids, removedTriggers...)); err != nil {
 				return err
 			}
 			if err := s.bindPermissions(ctx, *desired, prior); err != nil {

@@ -40,6 +40,8 @@ type Options struct {
 	Stage       string
 	Params      map[string]string
 	ForceStage  bool
+
+	AllowEmptyDefinitions bool
 }
 
 // Step is one statement of the plan, in execution order.

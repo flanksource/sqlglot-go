@@ -64,7 +64,7 @@ type MigrationOptions struct {
 	Labels          []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select by label as key=pattern, !key=pattern or ?key=pattern (allows an absent label). Replaces project select"`
 	Variables       []string          `json:"var,omitempty" flag:"var" split:"false" help:"Bundle variable as name=HCL-literal"`
 	Routines        string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
-	Definitions     string            `json:"definitions,omitempty" flag:"definitions" help:"Bundle directory of PostgreSQL functions, views, triggers and function permissions"`
+	Definitions     string            `json:"definitions,omitempty" flag:"definitions" help:"PostgreSQL definitions directory. Drops omitted functions, views and triggers in the schema even on the first apply"`
 	AllowDrops      bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Include omitted objects as removals in a bundle"`
 	Source          workflow.Source   `json:"source" flag:"-"`
 	ArtifactContent json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
@@ -76,7 +76,8 @@ type MigrationOptions struct {
 	resolve         dbtarget.ResolveConnection
 	sourceMessages  io.Writer
 
-	ShadowDatabaseURL string `json:"-" flag:"shadow-database-url" help:"Dedicated shadow database URL with the same PostgreSQL major version as the target (default: embedded)"`
+	AllowEmptyDefinitions bool   `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow PostgreSQL definition drops when the specified --definitions directory is missing or empty"`
+	ShadowDatabaseURL     string `json:"-" flag:"shadow-database-url" help:"Dedicated shadow database URL with the same PostgreSQL major version as the target (default: embedded)"`
 }
 
 // defaultPlanPath is where migrate plan writes its plan file without --out.
@@ -111,6 +112,9 @@ func (p PlanOutput) Pretty() api.Text {
 		out = out.NewLine().Append(marker, style).Append(strings.TrimSpace(step.SQL))
 	}
 	for _, change := range p.Changes {
+		if change.Action == "drop" && change.Reason != "" {
+			out = out.NewLine().Append("  ! ", "text-red-600").Append(change.Reason)
+		}
 		for _, rebuild := range change.Rebuilds {
 			out = out.NewLine().Append("  ~ ", "text-blue-600").Append(rebuild.Reason)
 		}
@@ -367,7 +371,8 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (_ work
 				return workflow.RunResult{}, err
 			}
 			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables,
-				Routines: opts.Routines, Definitions: opts.Definitions, AllowDrops: opts.AllowDrops, Stage: opts.Stage, Params: params, ForceStage: opts.ForceStage}
+				Routines: opts.Routines, Definitions: opts.Definitions, AllowEmptyDefinitions: opts.AllowEmptyDefinitions,
+				AllowDrops: opts.AllowDrops, Stage: opts.Stage, Params: params, ForceStage: opts.ForceStage}
 			filters, err := migrationLayerFilters(opts)
 			if err != nil {
 				return workflow.RunResult{}, err

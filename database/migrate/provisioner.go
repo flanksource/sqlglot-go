@@ -54,7 +54,7 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 	if _, err := loadScripts(p.schemaFS, p.config); err != nil {
 		return "", err
 	}
-	if _, err := loadHCL(hclSource{Dialect: "postgres", FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != ""}); err != nil {
+	if _, err := loadHCL(hclSource{Dialect: "postgres", FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != "" || p.config.allowDrops}); err != nil {
 		return "", err
 	}
 
@@ -69,6 +69,7 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 			return "", err
 		}
 		writeFingerprintField(digest, "definitions="+definitions)
+		writeFingerprintField(digest, fmt.Sprintf("allow-empty-definitions=%t", p.config.allowEmptyDefinitions))
 	}
 	writeFingerprintField(digest, fmt.Sprintf("allow-drops=%t", p.config.allowDrops))
 	for _, pattern := range sortedCopy(p.config.exclude) {
@@ -170,6 +171,9 @@ func readDefinitions(files fs.FS, dir string) (map[string]string, string, error)
 	digest := sha256.New()
 	writeFingerprintField(digest, dir)
 	err := fs.WalkDir(files, dir, func(name string, entry fs.DirEntry, err error) error {
+		if name == dir && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

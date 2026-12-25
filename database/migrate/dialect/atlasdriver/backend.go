@@ -45,6 +45,8 @@ type Extras struct {
 	Refusals []engine.Refusal
 	// Definitions are objects carried as definitions only (views), so they can be rebuilt as dependents.
 	Definitions []migrate.Definition
+	// ExternalEnums remain available as column types but are not migration targets.
+	ExternalEnums []string
 }
 
 // Backend is the part of a dialect that the shared implementation cannot derive.

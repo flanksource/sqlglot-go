@@ -23,11 +23,11 @@ func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff
 		return nil, err
 	}
 	p := &definitionDiff{Diff: tables, definitions: map[string]migrate.Definition{}}
-	// Only declarations are managed. Even in complete scope, an absent
-	// declaration says nothing about who owns the live view or overload.
 	for _, d := range desired.Definitions {
 		action, member := "add", ""
 		switch {
+		case d.Drop != nil:
+			action, member = "drop", d.Drop.Member
 		case d.Trigger != nil:
 			b := d.Trigger.Binding
 			if b == nil {
@@ -70,6 +70,9 @@ func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff
 			return nil, err
 		}
 		c := migrate.Change{ID: string(id), Object: d.Name, Action: action, Kind: d.Kind, Member: member}
+		if d.Drop != nil {
+			c.Destructive, c.Reason = true, "Removing undeclared definition: "+d.SQL
+		}
 		p.changes = append(p.changes, c)
 		p.definitions[c.ID] = d
 	}
@@ -129,13 +132,13 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 			return nil, fmt.Errorf("select the declared view %s with the change that rebuilds it", atlasdriver.NameString(r.Dependent.Table))
 		}
 	}
-	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { _, ok := p.definitions[id]; return ok })
+	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { return p.definitions[id].Kind != "" })
 	ops, err := p.Diff.Lower(tables, rebuilds)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range p.changes {
-		if !slices.Contains(selection, c.ID) {
+		if c.Action == "drop" || !slices.Contains(selection, c.ID) {
 			continue
 		}
 		d := p.definitions[c.ID]
@@ -202,6 +205,10 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 	}
 	// Drops follow the old graph in reverse. Creates follow the new one:
 	// a rewritten view can stop reading a column the table change removes.
+	tableChanges := make(map[string]migrate.Change)
+	for _, c := range p.Diff.Changes() {
+		tableChanges[c.ID] = c
+	}
 	for i, op := range ops {
 		d, ok := p.definitions[op.Change]
 		if !ok {
@@ -221,6 +228,10 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 				}
 				continue
 			}
+			if d.Function != nil && op.Phase == engine.PhaseCreate && other.Phase != engine.PhaseDrop && readsFunction(tableChanges[other.Change], d.Function.Binding.TableReaders) {
+				ops[j].Requires = append(ops[j].Requires, op.ID)
+				continue
+			}
 			before := d.View != nil && slices.Contains(d.View.Binding.Before, other.Object)
 			if op.Phase == engine.PhaseDrop && before && (other.Phase == engine.PhaseDrop || other.Phase == engine.PhaseAlter) {
 				ops[j].Requires = append(ops[j].Requires, op.ID)
@@ -230,7 +241,14 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 			}
 		}
 	}
-	return ops, nil
+	return p.lowerRemovals(ops, selection)
+}
+
+func readsFunction(c migrate.Change, readers []migrate.DefinitionKey) bool {
+	if c.Kind == "table" && c.Action == "add" {
+		return slices.ContainsFunc(readers, func(r migrate.DefinitionKey) bool { return r.Name == c.Object.Name })
+	}
+	return slices.Contains(readers, migrate.DefinitionKey{Kind: c.Kind, Name: c.Object.Name, Member: c.Member})
 }
 
 func viewSQL(d migrate.Definition, verb string) string {

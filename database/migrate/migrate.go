@@ -38,6 +38,8 @@ type options struct {
 	stage         *DeploymentStage
 	reviewedPlan  bool
 	detectDrift   bool
+
+	allowEmptyDefinitions bool
 }
 
 // Option configures an HCL migration.
@@ -53,9 +55,16 @@ func WithDir(dir string) Option {
 
 // WithDefinitions declares PostgreSQL functions, views, triggers and function
 // permissions from .sql files under dir, relative to the filesystem root.
-// These files are not run-once scripts.
+// Together with HCL they replace the schema's full set of definitions,
+// including objects originally created by scripts.
 func WithDefinitions(dir string) Option {
 	return func(o *options) { o.definitions = path.Clean(strings.Trim(dir, "/")) }
+}
+
+// WithAllowEmptyDefinitions allows definition drops when the configured SQL
+// directory is missing or has no declarations. It never permits missing HCL.
+func WithAllowEmptyDefinitions() Option {
+	return func(o *options) { o.allowEmptyDefinitions = true }
 }
 
 func refuseDefinitions(cfg options, dialect string) error {

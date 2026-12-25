@@ -30,8 +30,10 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
-	// A failed function or trigger must roll back the tables too.
-	atomicDefinitions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil || d.Trigger != nil })
+	// A failed definition must roll back the tables too.
+	atomicDefinitions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool {
+		return d.Function != nil || d.Trigger != nil || d.View != nil || d.Drop != nil
+	})
 	if atomicDefinitions {
 		req.Atomic = true
 	}
@@ -69,9 +71,8 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 		readScope.Objects = canonicalNames(slices.Concat(scope.Objects, references))
 	}
 	var insp Inspection
-	// A declared scope preserves what is not declared, so with nothing declared
-	// there is nothing to compare.
-	if scope.Mode != ScopeDeclared || len(scope.Objects) > 0 {
+	// Native dialects still need a snapshot after the last definition is gone.
+	if scope.Mode != ScopeDeclared || len(scope.Objects) > 0 || req.Desired.Native != "" {
 		migrationprogress.Update(ctx, "Inspecting target schema", 0, 0)
 		if insp, err = d.Inspect(ctx, q, readScope); err != nil {
 			return Artifact{}, fmt.Errorf("engine: %s inspect: %w", req.Dialect, err)

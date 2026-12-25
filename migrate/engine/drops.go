@@ -16,6 +16,11 @@ func preservedBecause(c migrate.Change, req PlanRequest) string {
 	if c.Action != actionDrop {
 		return ""
 	}
+	if slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool {
+		return d.Drop != nil && d.Name == c.Object && d.Kind == c.Kind && d.Drop.Member == c.Member
+	}) {
+		return ""
+	}
 	if table, ok := declaredTable(req.Desired, c); ok {
 		if table.Partial {
 			return "a drop of a member of table " + nameLabel(table.Name) + ", which is declared partial"

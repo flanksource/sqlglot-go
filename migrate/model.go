@@ -124,10 +124,26 @@ type Check struct {
 	// NotForReplication is read from a live check so a rebuild keeps it; the diff does not compare it.
 	NotForReplication bool `json:"notForReplication,omitempty"`
 }
+
+// DefinitionKey identifies a PostgreSQL dependency within one schema. Member
+// holds the input signature of a function or the trigger name on a relation.
+type DefinitionKey struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Member string `json:"member,omitempty"`
+}
+
+type DefinitionDrop struct {
+	Member  string          `json:"member,omitempty"`
+	Readers []DefinitionKey `json:"readers,omitempty"`
+}
+
 type Definition struct {
 	Name Name   `json:"name"`
 	Kind string `json:"kind"`
 	SQL  string `json:"sql"`
+	// Drop marks a live definition omitted from the bundle. SQL is its live DDL.
+	Drop *DefinitionDrop `json:"drop,omitempty"`
 	// CreateSQL retains a PostgreSQL file declaration separately from its
 	// catalog body. Comments are resolved to overloads in the shadow.
 	CreateSQL string       `json:"createSQL,omitempty"`
@@ -200,6 +216,7 @@ type Function struct {
 
 type FunctionBinding struct {
 	Permissions      []DefinitionStatement `json:"permissions,omitempty"`
+	TableReaders     []DefinitionKey       `json:"tableReaders,omitempty"`
 	Baseline         string                `json:"baseline,omitempty"`
 	Changed          bool                  `json:"changed"`
 	SignatureChanged bool                  `json:"signatureChanged,omitempty"`

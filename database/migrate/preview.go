@@ -91,7 +91,7 @@ func PreviewBundle(ctx context.Context, db *sql.DB, dialect string, files fs.FS,
 		result.Warnings = append(result.Warnings, plan.Warnings...)
 		return result, result.addSecurity(ctx, db, plan.Security)
 	}
-	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, Dialect: dialect, AllowEmpty: cfg.definitions != ""})
+	loaded, err := loadHCL(hclSource{FS: files, Dir: cfg.dir, Input: cfg.input, Dialect: dialect, AllowEmpty: cfg.definitions != "" || dialect == "postgres" && cfg.allowDrops})
 	if err != nil {
 		return result, err
 	}

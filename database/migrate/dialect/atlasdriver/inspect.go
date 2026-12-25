@@ -142,7 +142,7 @@ func (d *Dialect) assemble(s *schema.Schema, extras Extras, sc scoped) (engine.I
 	}
 	for _, o := range s.Objects {
 		if e, ok := o.(*schema.EnumType); ok {
-			enums[e.T] = sc.has(migrate.Name{Schema: s.Name, Name: e.T})
+			enums[e.T] = sc.has(migrate.Name{Schema: s.Name, Name: e.T}) && !slices.Contains(extras.ExternalEnums, e.T)
 		}
 	}
 	proj, err := d.project(s, tables, enums)
