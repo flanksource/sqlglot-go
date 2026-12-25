@@ -65,33 +65,37 @@ func BundleOwnership(ctx context.Context, q engine.Querier, schema, scope string
 	if err != nil {
 		return nil, fmt.Errorf("read definition ownership: %w", err)
 	}
-	if len(o.Previous) == 0 && !(complete && o.Baseline != "") && !slices.ContainsFunc(desired.Definitions, func(d migrate.Definition) bool {
+	declaresObjects := slices.ContainsFunc(desired.Definitions, func(d migrate.Definition) bool {
 		return d.Function != nil || d.View != nil || d.Trigger != nil
-	}) {
+	})
+	// Dropping a table also releases its triggers from other bundles.
+	mayDropTables := complete && o.Baseline != ""
+	if len(o.Previous) == 0 && !mayDropTables && !declaresObjects {
 		return nil, nil
 	}
-	if guardEmpty {
-		for _, key := range o.Previous {
-			found := false
-			for _, d := range desired.Definitions {
-				if d.Name.Name != key.Name || d.Kind != key.Kind {
-					continue
-				}
-				if d.View != nil {
-					found = true
-				} else if d.Function != nil {
-					err := q.QueryRowContext(ctx, `SELECT coalesce(to_regprocedure($1)=to_regprocedure($2),false)`, functionSignature(d), atlasdriver.NameString(d.Name)+key.Member).Scan(&found)
-					if err != nil {
-						return nil, err
-					}
-				}
-				if found {
-					break
+	if !guardEmpty {
+		return o, nil
+	}
+	for _, key := range o.Previous {
+		found := false
+		for _, d := range desired.Definitions {
+			if d.Name.Name != key.Name || d.Kind != key.Kind {
+				continue
+			}
+			if d.View != nil {
+				found = true
+			} else if d.Function != nil {
+				err := q.QueryRowContext(ctx, `SELECT coalesce(to_regprocedure($1)=to_regprocedure($2),false)`, functionSignature(d), atlasdriver.NameString(d.Name)+key.Member).Scan(&found)
+				if err != nil {
+					return nil, err
 				}
 			}
-			if !found {
-				return nil, fmt.Errorf("missing or empty definitions directory: scope %q owns %d definitions; use WithAllowEmptyDefinitions() or --allow-empty-definitions to allow removal", scope, len(o.Previous))
+			if found {
+				break
 			}
+		}
+		if !found {
+			return nil, fmt.Errorf("missing or empty definitions directory: scope %q owns %d definitions; use WithAllowEmptyDefinitions() or --allow-empty-definitions to allow removal", scope, len(o.Previous))
 		}
 	}
 	return o, nil

@@ -79,13 +79,22 @@ func bindRemovals(ctx context.Context, q engine.Querier, o *migrate.DefinitionOw
 			if err != nil {
 				return err
 			}
-			for _, before := range prior {
-				if key == before.DefinitionKey && drop.SQL != before.SQL {
-					return fmt.Errorf("%s changed since preview; plan again", dropSQL(o.Schema, key))
-				}
-			}
 			if err := readRemovalReaders(ctx, q, o.Schema, class, oid, &drop); err != nil {
 				return err
+			}
+			for _, before := range prior {
+				if key != before.DefinitionKey {
+					continue
+				}
+				if drop.SQL != before.SQL {
+					return fmt.Errorf("%s changed since preview; plan again", dropSQL(o.Schema, key))
+				}
+				// DROP VIEW would silently take a newly attached trigger with it.
+				for _, reader := range drop.Readers {
+					if !slices.Contains(before.Readers, reader) {
+						return blockedRemoval(o.Schema, key, reader)
+					}
+				}
 			}
 			if key.Kind == "trigger" {
 				removedTriggers = append(removedTriggers, oid)

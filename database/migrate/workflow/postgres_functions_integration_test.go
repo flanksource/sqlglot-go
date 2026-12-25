@@ -75,6 +75,11 @@ AND NOT has_function_privilege('pg_monitor','public.answer(int)','EXECUTE')`)).T
 		Expect(shared.Steps).To(BeEmpty())
 		Expect(apply(shared)).To(Succeed())
 		Expect(scalarString(ctx, db, `SELECT n::text FROM report`)).To(Equal("1"))
+		last := plan("b", "-- removed")
+		execAll(ctx, db, `CREATE FUNCTION redirect() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$`,
+			`CREATE TRIGGER external_write INSTEAD OF INSERT ON report FOR EACH ROW EXECUTE FUNCTION redirect()`)
+		Expect(apply(last)).To(MatchError(And(ContainSubstring("report"), ContainSubstring("external_write"))))
+		execAll(ctx, db, `DROP TRIGGER external_write ON report`)
 		Expect(apply(plan("b", "-- removed"))).To(Succeed())
 		Expect(scalarString(ctx, db, `SELECT (to_regclass('report') IS NULL)::text`)).To(Equal("true"))
 		Expect(plan("b", "-- removed").Changes).To(BeEmpty())
