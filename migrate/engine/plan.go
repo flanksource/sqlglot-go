@@ -72,10 +72,16 @@ func Plan(req PlanRequest) (Artifact, error) {
 	}
 	changes := slices.Concat(res.selected, rebuildChanges(rebuilds))
 	if o := req.Desired.Ownership; o != nil {
-		o.DroppedTables = nil
+		o.DroppedTables, o.DroppedEnums = nil, nil
 		for _, c := range res.selected {
-			if c.Kind == "table" && c.Action == actionDrop {
+			if c.Action != actionDrop {
+				continue
+			}
+			switch c.Kind {
+			case "table":
 				o.DroppedTables = append(o.DroppedTables, c.Object.Name)
+			case "enum":
+				o.DroppedEnums = append(o.DroppedEnums, c.Object.Name)
 			}
 		}
 	}
@@ -91,10 +97,18 @@ func Plan(req PlanRequest) (Artifact, error) {
 	if err != nil {
 		return Artifact{}, err
 	}
+	warnings := diff.Warnings()
+	if req.Desired.Ownership != nil {
+		for _, c := range res.preserved {
+			if c.Kind == "table" || c.Kind == "enum" {
+				warnings = append(warnings, fmt.Sprintf("%s %s was not dropped: %s", c.Kind, nameLabel(c.Object), res.preservedWhy[c.ID]))
+			}
+		}
+	}
 	a := Artifact{
 		Version: ArtifactVersion, Dialect: req.Dialect, Capabilities: req.Capabilities, Scope: req.Scope, Context: req.Context,
 		Baseline: req.Current, Desired: req.Desired, Selection: req.Selection, SelectNone: req.SelectNone, Dependents: rebuiltDependents(rebuilds),
-		Refusals: untouched, Warnings: sortedUnique(diff.Warnings()),
+		Refusals: untouched, Warnings: sortedUnique(warnings),
 		Changes: sortedChanges(changes), Preserved: sortedChanges(res.preserved), Atomic: req.Atomic,
 		Units: buildUnits(ops, changes, pre, req.Capabilities.TransactionalDDL, req.Atomic),
 	}

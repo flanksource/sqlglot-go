@@ -307,6 +307,8 @@ The [standalone database packages](database/README.md) own live schema inspectio
 
 For PostgreSQL, [WithDefinitions](database/migrate/README.md#postgresql-sql-definitions) and `migrate plan --bundle ./db --definitions definitions` manage functions, views, triggers and function permissions alongside HCL tables. Removing a function, view or trigger from SQL or HCL drops it on the next apply if this bundle is its last recorded owner. Give bundles sharing a schema distinct, stable names with `WithName` or `--bundle-name`.
 
+**PostgreSQL `WithDrops()` now respects bundle ownership.** It drops omitted tables and enums only when this bundle is their last recorded owner. It still drops omitted columns of complete tables. To restore schema-wide table and enum removal, use `WithCompleteSchema()` or `--complete-schema`.
+
 [PostgreSQL table properties](database/migrate/README.md#postgresql-table-properties) let HCL manage foreign key timing, `unlogged`, `fillfactor` and `autovacuum_*`. Omit a property to leave it alone. Use `fillfactor = null` inside `storage_params` to reset that parameter.
 
 ## T-SQL Extended Events sessions

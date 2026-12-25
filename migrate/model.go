@@ -28,18 +28,40 @@ type DefinitionKey struct {
 // DefinitionOwnership binds a bundle plan to the ownership read from the
 // target. Only the last owner can remove an object.
 type DefinitionOwnership struct {
-	Schema        string           `json:"schema"`
-	Scope         string           `json:"scope"`
-	Baseline      string           `json:"baseline"`
-	Previous      []DefinitionKey  `json:"previous,omitempty"`
-	Shared        []DefinitionKey  `json:"shared,omitempty"`
-	Declared      []DefinitionKey  `json:"declared,omitempty"`
-	Drops         []DefinitionDrop `json:"drops,omitempty"`
-	DroppedTables []string         `json:"droppedTables,omitempty"`
+	Schema         string           `json:"schema"`
+	Scope          string           `json:"scope"`
+	Baseline       string           `json:"baseline"`
+	AllowDrops     bool             `json:"allowDrops,omitempty"`
+	CompleteSchema bool             `json:"completeSchema,omitempty"`
+	Previous       []DefinitionKey  `json:"previous,omitempty"`
+	PreviousSQL    []DefinitionKey  `json:"previousSQL,omitempty"`
+	Shared         []DefinitionKey  `json:"shared,omitempty"`
+	Declared       []DefinitionKey  `json:"declared,omitempty"`
+	DeclaredSQL    []DefinitionKey  `json:"declaredSQL,omitempty"`
+	Drops          []DefinitionDrop `json:"drops,omitempty"`
+	DroppedTables  []string         `json:"droppedTables,omitempty"`
+	DroppedEnums   []string         `json:"droppedEnums,omitempty"`
 }
 
 func (o *DefinitionOwnership) Changed() bool {
-	return !slices.Equal(o.Previous, o.Declared) || len(o.DroppedTables) != 0
+	return !slices.Equal(o.Previous, o.Declared) || !slices.Equal(o.PreviousSQL, o.DeclaredSQL) || len(o.DroppedTables) != 0 || len(o.DroppedEnums) != 0
+}
+
+// PreserveReason applies to whole tables and enums. The same policy must
+// govern the drop and any dependent rebuilds it would force.
+func (o *DefinitionOwnership) PreserveReason(key DefinitionKey) string {
+	if o.CompleteSchema {
+		return ""
+	}
+	switch {
+	case !slices.Contains(o.Previous, key):
+		return "this bundle has no ownership record for it"
+	case !o.AllowDrops:
+		return "this bundle no longer declares it; use WithDrops or --allow-drops to release ownership"
+	case slices.Contains(o.Shared, key):
+		return "another bundle still owns it"
+	}
+	return ""
 }
 
 type DefinitionDrop struct {

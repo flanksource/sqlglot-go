@@ -32,6 +32,7 @@ type options struct {
 	allowEmptyDefinitions bool
 	exclude               []string
 	allowDrops            bool
+	completeSchema        bool
 	input                 map[string]cty.Value
 	db                    *sql.DB
 	scriptPolicy          *ScriptPolicy
@@ -59,8 +60,8 @@ func WithDefinitions(dir string) Option {
 	return func(o *options) { o.definitions = path.Clean(strings.Trim(dir, "/")) }
 }
 
-// WithAllowEmptyDefinitions permits a missing or empty PostgreSQL definitions
-// directory to remove objects previously recorded by this bundle.
+// WithAllowEmptyDefinitions permits removing previously recorded SQL objects
+// when the directory is missing, empty or no longer configured.
 func WithAllowEmptyDefinitions() Option {
 	return func(o *options) { o.allowEmptyDefinitions = true }
 }
@@ -99,16 +100,18 @@ func WithExclude(patterns ...string) Option {
 	return func(o *options) { o.exclude = append(o.exclude, patterns...) }
 }
 
-// WithDrops makes the bundle the complete description of its schema: the plan
-// is planned in the engine's complete scope, so anything the HCL does not
-// declare (tables, types, columns, indexes, keys, checks) is dropped, and every
-// drop it plans runs. Without it the scope is declared: only what the HCL names
-// is managed, so an undeclared table or type is never dropped, and the columns
-// a declared table lacks stay (they are reported, each time, as a warning). A
-// table declared `partial = true` keeps every member it does not name, with or
-// without WithDrops. The bundle's own metadata tables are never dropped.
+// WithDrops drops omitted columns of complete tables. On PostgreSQL it also
+// drops omitted tables and enums this bundle previously declared and no other
+// bundle owns. SQLite drops all omitted user tables. Partial tables keep all
+// omitted members and migration metadata is always protected.
 func WithDrops() Option {
 	return func(o *options) { o.allowDrops = true }
+}
+
+// WithCompleteSchema includes WithDrops and drops all undeclared tables and
+// enum types, even unrecorded ones or those owned by other PostgreSQL bundles.
+func WithCompleteSchema() Option {
+	return func(o *options) { o.allowDrops, o.completeSchema = true, true }
 }
 
 // WithReviewedPlan plans every change the scope allows, column drops included,
@@ -152,9 +155,8 @@ func WithDB(db *sql.DB) Option {
 // `partial = true`, so the members it omits are dropped: its indexes, keys and
 // checks run, but the drop of a column does not, unless WithDrops. Each such
 // column is reported as a warning every time, naming the three ways to settle
-// it (declare it, mark the table partial, or WithDrops). The scope bounds the
-// rest: declared by default, where an undeclared table or type is never
-// dropped, and complete with WithDrops. Use the reviewed workflow when a person
+// it (declare it, mark the table partial, or WithDrops). See WithDrops and
+// WithCompleteSchema for table and enum removal. Use the reviewed workflow when a person
 // must approve the changes first.
 //
 // On PostgreSQL and SQLite, Apply records the hash of the desired schema it

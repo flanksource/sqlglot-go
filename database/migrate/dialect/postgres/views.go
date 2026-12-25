@@ -109,11 +109,12 @@ refs(cls, obj, refcls, refobj, refsub, rel) AS (
       AND d.refclassid IN ('pg_class'::regclass, 'pg_type'::regclass, 'pg_proc'::regclass)
   ) x WHERE NOT (refcls = cls AND refobj = obj)
 ),
-readers(cls, obj, schema, name, kind) AS (
-  SELECT 'pg_class'::regclass::oid, c.oid, n.nspname::text, c.relname::text, c.relkind::text
+readers(cls, obj, schema, name, kind, identity) AS (
+  SELECT 'pg_class'::regclass::oid, c.oid, n.nspname::text, c.relname::text, c.relkind::text, c.relname::text
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm')
   UNION ALL
-  SELECT 'pg_proc'::regclass::oid, p.oid, n.nspname::text, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', 'f'
+  SELECT 'pg_proc'::regclass::oid, p.oid, n.nspname::text, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', 'f',
+    p.proname || '(' || oidvectortypes(p.proargtypes) || ')'
   FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 ),
 deps(cls, obj, idx, direct) AS (
@@ -133,14 +134,14 @@ deps(cls, obj, idx, direct) AS (
   FROM deps
   JOIN refs ON (deps.cls = 'pg_class'::regclass AND refs.rel = deps.obj) OR (refs.refcls = deps.cls AND refs.refobj = deps.obj)
 )
-SELECT d.obj, r.schema, r.name, r.kind, d.idx, bool_or(d.direct),
+SELECT d.obj, r.schema, r.name, r.kind, d.idx, r.identity, bool_or(d.direct),
   (SELECT jsonb_agg(DISTINCT jsonb_build_object('schema', COALESCE(n.nspname::text, f.schema), 'name', COALESCE(c.relname::text, f.name)))
    FROM refs
    LEFT JOIN pg_class c ON c.oid = refs.rel LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
    LEFT JOIN readers f ON f.kind = 'f' AND f.cls = refs.refcls AND f.obj = refs.refobj
    WHERE refs.cls = d.cls AND refs.obj = d.obj AND (c.oid IS NOT NULL OR f.obj IS NOT NULL))::text
 FROM deps d JOIN readers r ON r.cls = d.cls AND r.obj = d.obj
-GROUP BY d.cls, d.obj, 2, 3, 4, 5
+GROUP BY d.cls, d.obj, 2, 3, 4, 5, 6
 ORDER BY 2, 3, 5`
 
 // readerRef is a live view, materialized view or function.
@@ -149,6 +150,8 @@ type readerRef struct {
 	// name holds a function's argument types too: "total(integer)".
 	// kind is pg_class.relkind of a view ('v', 'm'), or 'f'.
 	schema, name, kind string
+	// identity omits parameter names and modes, unlike the diagnostic name.
+	identity string
 }
 
 func (r readerRef) table() migrate.Name { return migrate.Name{Schema: r.schema, Name: r.name} }
@@ -201,7 +204,7 @@ func readerDependents(ctx context.Context, q engine.Querier, columns []engine.Co
 			return nil, fmt.Errorf("cannot rebuild function: dependent function %s.%s would have to be dropped", r.schema, r.name)
 		}
 		definition := strings.Join(stmts, ";\n")
-		dep := engine.Dependent{Kind: kind, Table: table, Name: r.name, On: found.on[table], Reads: found.reads[table], Definition: definition, Refusal: refusal}
+		dep := engine.Dependent{Kind: kind, Table: table, Name: r.identity, On: found.on[table], Reads: found.reads[table], Definition: definition, Refusal: refusal}
 		if read, ok := found.dropped[table]; ok && definition != "" {
 			dep.Refusal = droppedRefusal(kind, table, read, definition)
 		} else if slices.ContainsFunc(dep.On, func(c engine.ColumnRef) bool { return c.Column == "" && c.Dropped == "" }) {
@@ -257,7 +260,7 @@ func findReaders(ctx context.Context, q engine.Querier, columns []engine.ColumnR
 		var idx int
 		var direct bool
 		var readsJSON string
-		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &idx, &direct, &readsJSON); err != nil {
+		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &idx, &r.identity, &direct, &readsJSON); err != nil {
 			return foundReaders{}, err
 		}
 		name := r.table()

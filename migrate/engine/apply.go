@@ -170,9 +170,9 @@ func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u U
 	if len(u.Changes) == 0 {
 		res.Outcome = AlreadyApplied
 	} else {
-		commit, err = runUnit(ctx, d, s.Q, req.Artifact, u, &res, progress)
+		commit, err = runUnit(ctx, d, s, req.Artifact, u, &res, progress)
 	}
-	if err == nil && ownership != nil && ownership.Changed() {
+	if err == nil && ownership != nil && ownership.Changed() && !s.OwnershipApplied {
 		commit = true
 	}
 	if ferr := s.Finish(ctx, commit); ferr != nil {
@@ -193,7 +193,8 @@ func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u U
 
 // runUnit classifies the unit, runs its preconditions and statements, and
 // checks the postcondition. It reports whether the work may be committed.
-func runUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, res *UnitResult, progress schemaApplyProgress) (commit bool, err error) {
+func runUnit(ctx context.Context, d Dialect, session UnitSession, a Artifact, u Unit, res *UnitResult, progress schemaApplyProgress) (commit bool, err error) {
+	q := session.Q
 	state, err := classifyUnit(ctx, d, q, a, u)
 	if err != nil {
 		return false, err
@@ -201,6 +202,9 @@ func runUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, res 
 	if state == UnitApplied {
 		res.Outcome = AlreadyApplied
 		return false, nil
+	}
+	if session.OwnershipApplied {
+		return false, fmt.Errorf("definition ownership changed since preview for %s; plan again", unitObjectNames(u.Objects))
 	}
 	if err = runPreconditions(ctx, q, u, progress); err != nil {
 		return false, err

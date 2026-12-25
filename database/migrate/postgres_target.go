@@ -56,7 +56,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 	if err != nil {
 		return postgresBundle{}, err
 	}
-	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != ""})
+	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != "" || cfg.allowEmptyDefinitions})
 	if err != nil {
 		return postgresBundle{}, err
 	}
@@ -70,7 +70,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 // postgresStep evaluates the HCL (variables included), moves its public schema
 // to the target one and plans toward the result.
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
-	if cfg.definitions != "" && len(loaded.Parser.Files()) == 0 {
+	if len(loaded.Parser.Files()) == 0 {
 		if _, diagnostics := loaded.Parser.ParseHCL([]byte(`schema "public" {}`), "schema.hcl"); diagnostics.HasErrors() {
 			return schemaStep{}, diagnostics
 		}
@@ -113,7 +113,8 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	return schemaStep{
 		DefinitionHash:  definitionHash,
 		DefinitionScope: migrationScope(cfg.schema, cfg.name),
-		GuardEmpty:      cfg.definitions != "" && !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
+		GuardEmpty:      !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
+		CompleteSchema:  cfg.completeSchema,
 		Dialect:         pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
 		AllowDrops: cfg.allowDrops, Exclude: append(append([]string(nil), cfg.exclude...), metadataTables...),
 	}, nil

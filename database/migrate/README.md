@@ -109,13 +109,13 @@ Apply rejects unsupported statements, wrong schemas and duplicate views or trigg
 
 As with HCL, preview and plan never run scripts. They use the current database and can report a missing dependency until its pre-script has run.
 
-**Removing a function, view or trigger from a bundle drops it on the next apply.** This applies to both SQL and HCL, without `WithDrops()`. The table and column drop rules are unchanged. Removing only `GRANT` and `REVOKE` statements leaves existing permissions alone.
+**Removing a function, view or trigger from a bundle drops it on the next apply.** This applies to both SQL and HCL, without `WithDrops()`. Removing only `GRANT` and `REVOKE` statements leaves existing permissions alone.
 
 Give each bundle in a schema a stable, distinct `WithName("billing")` or `--bundle-name billing`. The default is `WithDir` or `default` at the bundle root. The first apply after upgrade records the declarations it sees, including matching live objects, without removing older definitions. Later applies drop only objects that this scope recorded and no other scope still declares. The schema transaction updates `schema_migration_definitions` alongside the DDL. Plan and preview never update it. If ownership changes after you save a plan, make a new plan.
 
 Functions match by name and input types, triggers by relation and trigger name. Moving a declaration between files or between HCL and SQL preserves ownership. Changing input types removes the old overload. Review the live definition in the plan: manual edits do not prevent removal. Drops never use `CASCADE`. If an external object depends on a removal, update that object first.
 
-If the configured definitions directory is missing or contains no declarations, the bundle refuses to remove recorded objects before running scripts. To remove them intentionally, use `WithAllowEmptyDefinitions()` or `--allow-empty-definitions` for that migration. Moving all declarations into HCL needs no override.
+If you omit `WithDefinitions` or `--definitions`, or the directory is missing or contains no declarations, the bundle refuses to remove previously recorded SQL objects before writing anything. To remove them intentionally, use `WithAllowEmptyDefinitions()` or `--allow-empty-definitions` for that migration. Moving all declarations into HCL needs no override.
 
 ## PostgreSQL views
 
@@ -331,7 +331,13 @@ A table declaration is complete unless its `table` block says `partial = true` (
 
 The reviewed plan (`workflow.Plan`, `PreviewBundle` with `WithReviewedPlan()`) holds the drops of every undeclared member of a complete table as destructive changes to acknowledge. The unreviewed `Apply`, `PreviewBundle` without that option and `PendingSQLServer` have nobody to acknowledge them, so they run every planned change except the drop of a column, which holds data. Dropping an undeclared index, key, foreign key, check or default is executed. Each column left in place is reported every time the schema is planned, as a log warning from `Apply` and in `Preview.Warnings` and `SQLServerPending.Warnings`, naming the table and column and how to settle it: declare the column, mark the table `partial = true`, or apply with `WithDrops()` (SQL Server bundles do not support `WithDrops`, so only the first two are offered). If leaving a column drop out makes another change unappliable, the apply fails with the engine's message instead of running a partial plan. `Preview.Artifact` then holds only what would run, and no change when nothing is left.
 
-`WithDrops()` makes the bundle the complete description of its schema: drops are planned for every undeclared table, type and column of a complete table, and the unreviewed `Apply` acknowledges them all, including column drops. On SQLite it inspects all user tables, so user tables omitted from the bundle are removed. The bundle's own `schema_migration_*` tables are never dropped. A rename represented by Atlas as a column removal and addition is a drop and an add of a column, so the old column is dropped in a complete table; this API does not infer rename mappings.
+**PostgreSQL `WithDrops()` / `--allow-drops` no longer treats the bundle as the complete schema.** The first apply after upgrade records the tables and enums each scope declares and drops none of them. Later, if you omit a table or enum:
+
+- Without `WithDrops()`, the bundle warns and keeps both the object and its ownership record. You can enable drops later.
+- With `WithDrops()`, the bundle releases its record and drops the object only if no other scope owns it. It warns about unrecorded objects and leaves them alone. Omitted columns of declared, non-partial tables still drop.
+- `WithCompleteSchema()` / `--complete-schema` includes `WithDrops()` and restores the previous behavior. It drops every undeclared table and enum, even on the first apply and even if another bundle owns it. Use this only when one bundle manages the whole schema.
+
+On SQLite, `WithDrops()` still removes all omitted user tables. The bundle's own `schema_migration_*` tables are never dropped. Atlas can represent a column rename as a drop and an add, so the old column and its data can be lost. This API does not infer rename mappings.
 
 `WithExclude(...)` hides objects from the plan on both sides (live and declared), so they are neither created, altered nor dropped, even under `WithDrops()`.
 

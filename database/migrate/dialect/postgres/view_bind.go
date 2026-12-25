@@ -57,6 +57,9 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 	var roots []engine.ColumnRef
 	for _, f := range tables.Forcing() {
 		for _, col := range f.Columns {
+			if o := desired.Ownership; o != nil && col.Dropped == engine.DroppedTable && o.PreserveReason(migrate.DefinitionKey{Kind: "table", Name: col.Table.Name}) != "" {
+				continue
+			}
 			if col.Dropped != "" && slices.ContainsFunc(desired.Tables, func(t migrate.Table) bool { return t.Name == col.Table && t.Partial }) {
 				continue
 			}

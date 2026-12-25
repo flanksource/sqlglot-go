@@ -26,7 +26,9 @@ description: What a reviewed schema plan holds, how its scope decides drops, wha
 
 ## Scope
 
-A `complete` scope manages every object of the schema. Whatever the desired state omits is dropped, and each drop is a destructive change. A `declared` scope manages only the objects the desired state names: an undeclared table or other object is never dropped, and its drop appears under `preserved`.
+A `complete` scope inspects the whole schema. A `declared` scope inspects the objects the bundle names or previously recorded. The plan lists omitted objects it keeps under `preserved`.
+
+PostgreSQL bundles drop omitted functions, views and triggers only when the bundle is their last recorded owner. Omitted tables and enums need `--allow-drops` as well. Use `--complete-schema` to drop all undeclared tables and enums, including those owned by other bundles.
 
 Inside a table the desired state names, the rule is the same in both scopes. A table declaration is complete unless its `table` block says `partial = true`. A complete table loses every column, index, key, foreign key and check it omits, each as a destructive change you acknowledge. A partial table loses none: those drops appear under `preserved`, and a changed column still rebuilds the dependents it forces and re-creates the members the declaration does not name. A partial table that does not exist is an error, because a partial declaration cannot create a table. A column drop that would leave a view or an inbound foreign key without what it needs fails the plan, naming it, unless the same plan drops or declares it away.
 
@@ -34,7 +36,8 @@ Inside a table the desired state names, the rule is the same in both scopes. A t
 | --- | --- |
 | `--desired` HCL, pasted HCL, an inspected snapshot | `complete` |
 | a bundle or project | `declared` |
-| a bundle or project with `--allow-drops` | `complete` |
+| a bundle or project with `--allow-drops` | `complete` inspection, with ownership checks on PostgreSQL |
+| a bundle with `--complete-schema` | `complete`, without table or enum ownership checks |
 | `schema compare` toward a reference | `complete`, narrowed by the selected changes |
 
 ## Acknowledgements

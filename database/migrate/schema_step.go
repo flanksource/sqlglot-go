@@ -24,8 +24,9 @@ type schemaStep struct {
 	DefinitionHash  string
 	DefinitionScope string
 	GuardEmpty      bool
-	// AllowDrops widens the scope from the declared objects to the whole schema.
-	AllowDrops bool
+	// AllowDrops inspects the whole schema to report unowned objects.
+	AllowDrops     bool
+	CompleteSchema bool
 	// Exclude hides objects from inspection (Atlas glob patterns); the desired
 	// schema has already had them removed.
 	Exclude []string
@@ -41,7 +42,7 @@ func (s schemaStep) scope() engine.Scope {
 }
 
 func (s schemaStep) loadOwnership(ctx context.Context, db engine.Querier) (*native.DefinitionOwnership, error) {
-	return postgres.BundleOwnership(ctx, db, s.Schema, s.DefinitionScope, s.Desired, s.GuardEmpty, s.AllowDrops)
+	return postgres.BundleOwnership(ctx, db, s.Schema, s.DefinitionScope, s.Desired, s.GuardEmpty, s.AllowDrops, s.CompleteSchema)
 }
 
 // plan reads the live schema and the dependents the planned changes force, and
@@ -104,6 +105,9 @@ func (s schemaStep) applySelection(ctx context.Context, db *sql.DB, selected unr
 		log.Warnf("%s", warning)
 	}
 	artifact := *selected.Artifact
+	for _, warning := range artifact.Warnings {
+		log.Warnf("%s", warning)
+	}
 	if len(artifact.Units) == 0 && (artifact.Desired.Ownership == nil || !artifact.Desired.Ownership.Changed()) {
 		log.Debugf("No schema changes detected")
 		return nil

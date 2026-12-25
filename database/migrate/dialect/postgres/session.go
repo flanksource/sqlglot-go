@@ -52,7 +52,8 @@ func setConfig(ctx context.Context, q engine.Querier, name, value string, local 
 // and Finish releases the lock and puts the settings back.
 func (backend) Open(ctx context.Context, conn *sql.Conn, opts engine.SessionOptions) (engine.UnitSession, error) {
 	if opts.Transactional {
-		return engine.TxSession(ctx, conn, func(ctx context.Context, q engine.Querier) error {
+		var replay bool
+		session, err := engine.TxSession(ctx, conn, func(ctx context.Context, q engine.Querier) error {
 			for _, s := range unitSettings(opts.LockTimeout) {
 				if err := setConfig(ctx, q, s[0], s[1], true); err != nil {
 					return err
@@ -62,10 +63,14 @@ func (backend) Open(ctx context.Context, conn *sql.Conn, opts engine.SessionOpti
 				return fmt.Errorf("acquire migration lock: %w", err)
 			}
 			if opts.Ownership != nil {
-				return recordOwnership(ctx, q, opts.Ownership)
+				var err error
+				replay, err = recordOwnership(ctx, q, opts.Ownership)
+				return err
 			}
 			return nil
 		})
+		session.OwnershipApplied = replay
+		return session, err
 	}
 	return openConnection(ctx, conn, opts)
 }

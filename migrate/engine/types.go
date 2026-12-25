@@ -183,6 +183,8 @@ type SessionOptions struct {
 type UnitSession struct {
 	// Q runs the unit's inspection, preconditions and statements.
 	Q Querier
+	// OwnershipApplied permits only a no-op replay, never more DDL.
+	OwnershipApplied bool
 	// Finish commits or rolls back, releases locks and restores the
 	// connection's settings. The engine calls it exactly once.
 	Finish func(ctx context.Context, commit bool) error

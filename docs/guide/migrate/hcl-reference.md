@@ -13,7 +13,7 @@ sqlglot uses Atlas HCL for desired schemas. The bundle format depends on the tar
 | SQLite | Declare PostgreSQL-shaped `schema "public" {}`. sqlglot projects supported tables and types onto `main`. | Use native SQLite Atlas HCL declaring `main`, or a matching inspected snapshot. |
 | SQL Server | Declare `schema "dbo" {}` with SQL Server HCL types. | Use an inspected SQL Server JSON snapshot. To supply HCL, use a bundle. |
 
-A bundle loads `.hcl` files recursively and evaluates them together. Cross-file references such as `table.accounts.column.id` are allowed. Omitted tables and columns are preserved by default. `--allow-drops` considers omissions on PostgreSQL and SQLite bundles. SQL Server bundles reject that switch. A `--desired` file represents the complete desired scope, so omissions can produce drops. Always review the resulting plan.
+A bundle loads `.hcl` files recursively and evaluates them together. Cross-file references such as `table.accounts.column.id` are allowed. Bundles preserve omitted tables by default. With `--allow-drops`, PostgreSQL drops omitted tables and enums last owned by this bundle, and SQLite drops all omitted user tables. SQL Server bundles reject that switch. A `--desired` file represents the complete desired scope, so omissions can produce drops. Always review the resulting plan.
 
 ## Variables and expressions
 
@@ -80,7 +80,7 @@ Use one read-only `SELECT` in `body`. Give computed columns aliases. Optional `c
 
 For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified. Offline generation leaves output names and types for PostgreSQL to validate during live planning.
 
-Use a **bundle without `--allow-drops`** when another project owns tables in the same schema. Those tables, views and functions must already exist on the target. Planning uses read-only catalog queries on the target and copies the structure of external dependencies into a separate shadow database running the target's PostgreSQL major version. It does not copy rows or run the view queries.
+Give each PostgreSQL bundle sharing a schema a distinct `--bundle-name` and avoid `--complete-schema`, which drops other bundles' omitted tables and enums. External tables, views and functions must already exist on the target. Planning uses read-only catalog queries on the target and copies the structure of external dependencies into a separate shadow database running the target's PostgreSQL major version. It does not copy rows or run the view queries.
 
 A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
 

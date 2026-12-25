@@ -38,6 +38,7 @@ type Options struct {
 	BundleName            string
 	AllowEmptyDefinitions bool
 	AllowDrops            bool
+	CompleteSchema        bool
 	CSV                   csvdata.Options
 	Stage                 string
 	Params                map[string]string

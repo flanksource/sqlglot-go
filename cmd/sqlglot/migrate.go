@@ -66,8 +66,9 @@ type MigrationOptions struct {
 	Routines              string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
 	Definitions           string            `json:"definitions,omitempty" flag:"definitions" help:"PostgreSQL definitions directory. Removing a function, view or trigger drops it when this bundle is its last owner"`
 	BundleName            string            `json:"bundle-name,omitempty" flag:"bundle-name" help:"Stable bundle name for migration ownership (default: default)"`
-	AllowEmptyDefinitions bool              `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow a missing or empty definitions directory to remove recorded objects"`
-	AllowDrops            bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Include omitted tables, types and columns as removals in a bundle"`
+	AllowEmptyDefinitions bool              `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow removal of recorded SQL definitions when --definitions is omitted or the directory is missing or empty"`
+	AllowDrops            bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Drop omitted columns of complete tables and, on PostgreSQL, omitted tables and enums last owned by this bundle"`
+	CompleteSchema        bool              `json:"complete-schema,omitempty" flag:"complete-schema" help:"Include --allow-drops and drop all undeclared tables and enums, even those owned by other bundles"`
 	Source                workflow.Source   `json:"source" flag:"-"`
 	ArtifactContent       json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
 	project               *workflow.Project
@@ -372,7 +373,7 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (_ work
 				return workflow.RunResult{}, err
 			}
 			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables,
-				BundleName: opts.BundleName, AllowEmptyDefinitions: opts.AllowEmptyDefinitions,
+				BundleName: opts.BundleName, AllowEmptyDefinitions: opts.AllowEmptyDefinitions, CompleteSchema: opts.CompleteSchema,
 				Routines: opts.Routines, Definitions: opts.Definitions, AllowDrops: opts.AllowDrops, Stage: opts.Stage, Params: params, ForceStage: opts.ForceStage}
 			filters, err := migrationLayerFilters(opts)
 			if err != nil {

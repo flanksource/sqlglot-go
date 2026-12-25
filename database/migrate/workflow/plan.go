@@ -41,8 +41,8 @@ func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
 	if opts.Source.Kind != "bundle" && len(opts.Source.Files) > 0 {
 		return PlanResult{}, fmt.Errorf("files require a bundle source")
 	}
-	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops || opts.AllowEmptyDefinitions || opts.BundleName != "") {
-		return PlanResult{}, fmt.Errorf("variables, routines, definitions, bundle-name, allow-empty-definitions and allow-drops require a bundle")
+	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops || opts.CompleteSchema || opts.AllowEmptyDefinitions || opts.BundleName != "") {
+		return PlanResult{}, fmt.Errorf("variables, routines, definitions, bundle-name, allow-empty-definitions, allow-drops and complete-schema require a bundle")
 	}
 	if opts.Source.Kind == "artifact" {
 		return Review([]byte(opts.Source.Content), opts.Dialect, opts.Schema)
@@ -167,7 +167,7 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 		if err != nil {
 			return PlanResult{}, err
 		}
-		if !stage.Schema && (len(opts.Variables) > 0 || opts.AllowDrops) {
+		if !stage.Schema && (len(opts.Variables) > 0 || opts.AllowDrops || opts.CompleteSchema) {
 			return PlanResult{}, fmt.Errorf("stage %q does not reconcile schema", opts.Stage)
 		}
 		project = resolved
@@ -194,7 +194,9 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if opts.Schema != "main" {
 		options = append(options, bundle.WithSchema(opts.Schema))
 	}
-	if opts.AllowDrops {
+	if opts.CompleteSchema {
+		options = append(options, bundle.WithCompleteSchema())
+	} else if opts.AllowDrops {
 		options = append(options, bundle.WithDrops())
 	}
 	if opts.Routines != "" {

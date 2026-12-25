@@ -13,7 +13,7 @@ See the [supported HCL reference](./hcl-reference) for blocks, types, and restri
 
 | Input | Scope and target |
 | --- | --- |
-| `--bundle DIR` | Loads `.hcl` files recursively as one declaration. Omitted tables and columns are preserved by default. Use `--allow-drops` to consider omissions for removal. |
+| `--bundle DIR` | Loads `.hcl` files recursively as one declaration. Bundles preserve omitted tables by default. On PostgreSQL, `--allow-drops` removes omitted tables and enums last owned by this bundle. `--complete-schema` removes them regardless of ownership. |
 | `--desired FILE` | Treats one file as the complete desired scope. Omissions can generate drops. PostgreSQL and SQLite accept HCL in the target dialect or a matching JSON snapshot. SQL Server requires a snapshot for this flag. |
 
 For a bundle, declare `schema "public" {}` on PostgreSQL and SQLite. PostgreSQL can remap it to an existing schema selected with `--schema`. SQLite projects supported types and constraints onto `main`. SQL Server bundles use SQL Server HCL types and declare `schema "dbo" {}`. For a single HCL file passed to `--desired`, declare the target schema directly.

@@ -234,7 +234,8 @@ CREATE VIEW public.names AS SELECT name FROM public.person;` + stamp)
 		bundle[file] = bundleFile(changed)
 		Expect(apply(ctx)).To(Succeed())
 		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
-		Expect(apply(ctx, WithDrops())).To(MatchError(ContainSubstring("which the plan drops")))
+		Expect(apply(ctx, WithDrops())).To(Succeed())
+		Expect(apply(ctx, WithCompleteSchema())).To(MatchError(ContainSubstring("which the plan drops")))
 	})
 
 	It("rebuilds a trigger that stops reading a dropped column", func(ctx SpecContext) {
@@ -378,7 +379,7 @@ view "report" {
   body = "SELECT public.echo(1) AS n"
 }`)
 		Expect(preview(ctx).Artifact.Desired.Ownership.Drops).To(BeEmpty())
-		Expect(apply(ctx)).To(Succeed())
+		Expect(Apply(ctx, dsn, bundle, WithDir("db"))).To(Succeed())
 		Expect(scalarOf(ctx, db, ids)).To(Equal(original))
 		bundle["db/schema.hcl"] = bundleFile(people)
 		bundle["db/definitions/moved.sql"] = bundleFile(sql)
@@ -396,6 +397,9 @@ CREATE VIEW public.report AS SELECT public.answer() AS n;`)
 		Expect(apply(ctx, WithDrops())).To(MatchError(ContainSubstring("WithAllowEmptyDefinitions")))
 		delete(bundle, file)
 		Expect(apply(ctx)).To(MatchError(ContainSubstring("WithAllowEmptyDefinitions")))
+		Expect(Apply(ctx, dsn, bundle, WithDir("db"))).To(MatchError(ContainSubstring("WithAllowEmptyDefinitions")))
+		_, err := PreviewBundle(ctx, db, "postgres", bundle, WithDir("db"))
+		Expect(err).To(MatchError(ContainSubstring("--allow-empty-definitions")))
 		Expect(scalarOf(ctx, db, `SELECT to_regclass('ran_pre') IS NULL`)).To(Equal("true"))
 		delete(bundle, "db/pre.sql")
 		mustExecAll(ctx, db, `CREATE FUNCTION stop_drop() RETURNS event_trigger LANGUAGE plpgsql AS $$
@@ -403,10 +407,10 @@ BEGIN RAISE EXCEPTION 'blocked removal'; END $$`,
 			`CREATE EVENT TRIGGER stop_drop ON ddl_command_start WHEN TAG IN ('DROP FUNCTION') EXECUTE FUNCTION stop_drop()`)
 		Expect(apply(ctx, WithAllowEmptyDefinitions())).To(MatchError(ContainSubstring("blocked removal")))
 		Expect(scalarOf(ctx, db, `SELECT n FROM report`)).To(Equal("42"))
-		Expect(scalarOf(ctx, db, `SELECT count(*) FROM schema_migration_definitions`)).To(Equal("2"))
+		Expect(scalarOf(ctx, db, `SELECT count(*) FROM schema_migration_definitions`)).To(Equal("3"))
 		mustExecAll(ctx, db, `DROP EVENT TRIGGER stop_drop`, `DROP VIEW public.report`)
-		Expect(apply(ctx, WithAllowEmptyDefinitions())).To(Succeed())
-		Expect(scalarOf(ctx, db, `SELECT count(*) FROM schema_migration_definitions`)).To(Equal("0"))
+		Expect(Apply(ctx, dsn, bundle, WithDir("db"), WithAllowEmptyDefinitions())).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT kind FROM schema_migration_definitions`)).To(Equal("table"))
 		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
 	})
 
@@ -431,6 +435,69 @@ CREATE VIEW public.report AS SELECT 9 AS n;`)
 		Expect(scalarOf(ctx, db, `INSERT INTO person(name) VALUES ('Ada') RETURNING id`)).To(Equal("5"))
 		Expect(scalarOf(ctx, db, `SELECT n FROM report WHERE to_regprocedure('answer()') IS NULL AND to_regprocedure('stamp()') IS NULL`)).To(Equal("9"))
 		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	Describe("simultaneous removal", func() {
+		const names = `CREATE VIEW public.names AS SELECT name FROM public.person;`
+		DescribeTable("does not rebuild a removed reader when retyping a column", func(ctx SpecContext, reader string) {
+			bundle[file] = bundleFile(stamp + reader)
+			Expect(apply(ctx)).To(Succeed())
+			bundle[file] = bundleFile(stamp)
+			bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, "type = text", "type = varchar(40)", 1))
+			Expect(apply(ctx)).To(Succeed())
+			Expect(scalarOf(ctx, db, nameType)).To(Equal("character varying(40)"))
+			Expect(scalarOf(ctx, db, `SELECT to_regclass('names') IS NULL AND NOT EXISTS (SELECT 1`+triggerRow+`)`)).To(Equal("true"))
+			Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+		}, Entry("view", names), Entry("trigger", changed))
+
+		It("drops a table with its view, row type functions and trigger", func(ctx SpecContext) {
+			bundle[file] = bundleFile(stamp + changed + names + `
+CREATE FUNCTION public.everyone() RETURNS SETOF public.person LANGUAGE sql AS $$SELECT * FROM public.person$$;
+CREATE FUNCTION public.label(p public.person) RETURNS text LANGUAGE sql AS $$SELECT $1.name$$;`)
+			Expect(apply(ctx)).To(Succeed())
+			bundle["db/schema.hcl"] = bundleFile(`schema "public" {}`)
+			bundle[file] = bundleFile("-- removed")
+			Expect(apply(ctx, WithDrops(), WithAllowEmptyDefinitions())).To(Succeed())
+			Expect(scalarOf(ctx, db, `SELECT to_regclass('names') IS NULL AND to_regclass('person') IS NULL
+AND to_regproc('everyone') IS NULL AND to_regproc('label') IS NULL AND to_regproc('stamp') IS NULL
+AND NOT EXISTS (SELECT FROM schema_migration_definitions)`)).To(Equal("true"))
+			Expect(preview(ctx, WithDrops()).Artifact.Units).To(BeEmpty())
+		})
+
+		It("drops an enum with a view and a function using it", func(ctx SpecContext) {
+			bundle["db/schema.hcl"] = bundleFile(people + `enum "mood" {
+  schema = schema.public
+  values = ["ok", "good"]
+}`)
+			bundle[file] = bundleFile(`CREATE FUNCTION public.label(public.mood) RETURNS text LANGUAGE sql AS $$SELECT $1::text$$;
+CREATE VIEW public.moods AS SELECT 'good'::public.mood AS mood;`)
+			Expect(apply(ctx)).To(Succeed())
+			bundle["db/schema.hcl"] = bundleFile(people)
+			bundle[file] = bundleFile("-- removed")
+			Expect(apply(ctx, WithDrops(), WithAllowEmptyDefinitions())).To(Succeed())
+			Expect(scalarOf(ctx, db, `SELECT to_regtype('mood') IS NULL AND to_regclass('moods') IS NULL AND to_regproc('label') IS NULL`)).To(Equal("true"))
+			Expect(preview(ctx, WithDrops()).Artifact.Units).To(BeEmpty())
+		})
+
+		It("drops a column with the view reading it", func(ctx SpecContext) {
+			bundle[file] = bundleFile(names)
+			Expect(apply(ctx)).To(Succeed())
+			bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, `column "name" { type = text }`, "", 1))
+			bundle[file] = bundleFile("-- removed")
+			Expect(apply(ctx, WithDrops(), WithAllowEmptyDefinitions())).To(Succeed())
+			Expect(scalarOf(ctx, db, `SELECT to_regclass('names') IS NULL AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='person'::regclass AND attname='name')`)).To(Equal("true"))
+			Expect(preview(ctx, WithDrops()).Artifact.Units).To(BeEmpty())
+		})
+
+		It("blocks a function drop when the omitted column keeps its default", func(ctx SpecContext) {
+			bundle[file] = bundleFile(`CREATE FUNCTION public.label() RETURNS text LANGUAGE sql AS $$SELECT 'Ada'::text$$;`)
+			Expect(apply(ctx)).To(Succeed())
+			mustExecAll(ctx, db, `ALTER TABLE person ALTER COLUMN name SET DEFAULT label()`)
+			bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, `column "name" { type = text }`, "", 1))
+			bundle[file] = bundleFile(stamp)
+			_, err := PreviewBundle(ctx, db, "postgres", bundle, opts...)
+			Expect(err).To(MatchError(And(ContainSubstring("label"), ContainSubstring("person"), ContainSubstring("name"))))
+		})
 	})
 
 	It("drops only the old overload and forgets triggers with their dropped table", func(ctx SpecContext) {

@@ -50,6 +50,9 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 		}
 	}
 	if tables == nil && len(comparisons) == 0 {
+		if err := bindDeclarations(ctx, q, *desired); err != nil {
+			return false, err
+		}
 		_, err := bindRemovals(ctx, q, desired.Ownership)
 		return false, err
 	}
@@ -80,14 +83,8 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 					changed = true
 				}
 			}
-			// Unit checks narrow the declarations to changed objects. Keep the
-			// full set that the original planning pass bound in the shadow.
-			if o := desired.Ownership; o != nil && o.Declared == nil {
-				keys, err := declaredKeys(ctx, tx, desired.Definitions)
-				if err != nil {
-					return err
-				}
-				o.Declared = keys
+			if err := bindDeclarations(ctx, tx, *desired); err != nil {
+				return err
 			}
 			removedTriggers, err := bindRemovals(ctx, live, desired.Ownership)
 			if err != nil {

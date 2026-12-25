@@ -67,7 +67,8 @@ func bindRemovals(ctx context.Context, q engine.Querier, o *migrate.DefinitionOw
 	o.Drops = nil
 	err := withEmptySearchPath(ctx, q, func(q engine.Querier) error {
 		for _, key := range o.Previous {
-			if slices.Contains(o.Declared, key) || slices.Contains(o.Shared, key) {
+			// Atlas already diffs whole tables and enums.
+			if key.Kind == "table" || key.Kind == "enum" || slices.Contains(o.Declared, key) || slices.Contains(o.Shared, key) {
 				continue
 			}
 			drop := migrate.DefinitionDrop{DefinitionKey: key}

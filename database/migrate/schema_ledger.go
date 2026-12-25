@@ -47,14 +47,15 @@ type schemaLedger struct {
 // the managed schema, the drop scope, the inspection exclusions and scripts.
 func (s schemaStep) desiredHash(scripts []string) (string, error) {
 	body, err := json.Marshal(struct {
-		Version    int
-		Dialect    string
-		Schema     string
-		AllowDrops bool
-		Exclude    []string
-		Desired    native.Schema
-		Scripts    []string
-	}{schemaLedgerVersion, s.Dialect, s.Schema, s.AllowDrops, s.Exclude, s.Desired, scripts})
+		Version        int
+		Dialect        string
+		Schema         string
+		AllowDrops     bool
+		CompleteSchema bool
+		Exclude        []string
+		Desired        native.Schema
+		Scripts        []string
+	}{schemaLedgerVersion, s.Dialect, s.Schema, s.AllowDrops, s.CompleteSchema, s.Exclude, s.Desired, scripts})
 	if err != nil {
 		return "", fmt.Errorf("hash desired %s schema: %w", s.Dialect, err)
 	}
