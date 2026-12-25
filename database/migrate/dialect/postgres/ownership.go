@@ -49,6 +49,9 @@ func readOwnership(ctx context.Context, q engine.Querier, schema, scope string) 
 		}
 		if owner != scope {
 			otherScopes = true
+			if key.Kind == "trigger" {
+				o.OtherTriggers = append(o.OtherTriggers, migrate.TriggerOwner{Table: key.Name, Trigger: key.Member, Scope: owner})
+			}
 			if err := enc.Encode([]any{key, owner, fromSQL}); err != nil {
 				return nil, err
 			}

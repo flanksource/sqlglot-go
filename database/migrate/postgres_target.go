@@ -70,7 +70,8 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 // postgresStep evaluates the HCL (variables included), moves its public schema
 // to the target one and plans toward the result.
 func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
-	if len(loaded.Parser.Files()) == 0 {
+	missingHCL := len(loaded.Parser.Files()) == 0
+	if missingHCL {
 		if _, diagnostics := loaded.Parser.ParseHCL([]byte(`schema "public" {}`), "schema.hcl"); diagnostics.HasErrors() {
 			return schemaStep{}, diagnostics
 		}
@@ -113,6 +114,7 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	return schemaStep{
 		DefinitionHash:  definitionHash,
 		DefinitionScope: migrationScope(cfg.schema, cfg.name),
+		MissingHCL:      missingHCL,
 		GuardEmpty:      !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
 		CompleteSchema:  cfg.completeSchema,
 		Dialect:         pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
@@ -195,7 +197,7 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	if err := pgdialect.CheckStorageVersion(ctx, db, b.step.Desired); err != nil {
 		return err
 	}
-	if b.step.GuardEmpty {
+	if b.step.GuardEmpty || b.step.MissingHCL {
 		if _, err := b.step.loadOwnership(ctx, db); err != nil {
 			return err
 		}

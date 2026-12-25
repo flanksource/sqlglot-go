@@ -97,6 +97,8 @@ For PostgreSQL, `--bundle ./db --definitions definitions` treats `.sql` files un
 
 Give each bundle sharing a PostgreSQL schema a distinct, stable `--bundle-name` (default `default`). The first apply records the bundle's SQL and HCL definitions, tables and enums. Removing a view, function overload or trigger then plans a drop without `--allow-drops`, unless another bundle still owns it. Review the live definition before acknowledging the drop. If you omit `--definitions` or the directory is missing or empty, removing recorded SQL definitions requires `--allow-empty-definitions`. Moving them to HCL needs no override. If ownership changes after planning, run `migrate plan` again.
 
+If the bundle has recorded tables or enums, it must include an `.hcl` file even with `--allow-empty-definitions` or `--complete-schema`. To remove them all, keep a file containing only `schema "public" {}` and use `--allow-drops`. If another bundle owns a trigger on a table, `--allow-drops` blocks the table drop. `--complete-schema` warns and allows it.
+
 ## SQL script headers
 
 Put directives in leading `--` comment lines. PostgreSQL and SQL Server can preview script bundles. SQL Server scripts accept `GO` batch separators and reject SQLCMD commands and variables. A SQL Server script with no executable statements appears as skipped with a planning warning.

@@ -117,6 +117,8 @@ Functions match by name and input types, triggers by relation and trigger name. 
 
 If you omit `WithDefinitions` or `--definitions`, or the directory is missing or contains no declarations, the bundle refuses to remove previously recorded SQL objects before writing anything. To remove them intentionally, use `WithAllowEmptyDefinitions()` or `--allow-empty-definitions` for that migration. Moving all declarations into HCL needs no override.
 
+**A bundle that has recorded tables or enums must keep at least one `.hcl` file.** Without one, plan, preview and apply stop before any pre-script runs, even with `WithAllowEmptyDefinitions()` or `WithCompleteSchema()`. To remove all your tables and enums, keep a file containing only `schema "public" {}` and enable `WithDrops()`. SQL-only bundles need no HCL file.
+
 ## PostgreSQL views
 
 Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. The [bundle ownership rules](#postgresql-sql-definitions) also apply to HCL views.
@@ -336,6 +338,8 @@ The reviewed plan (`workflow.Plan`, `PreviewBundle` with `WithReviewedPlan()`) h
 - Without `WithDrops()`, the bundle warns and keeps both the object and its ownership record. You can enable drops later.
 - With `WithDrops()`, the bundle releases its record and drops the object only if no other scope owns it. It warns about unrecorded objects and leaves them alone. Omitted columns of declared, non-partial tables still drop.
 - `WithCompleteSchema()` / `--complete-schema` includes `WithDrops()` and restores the previous behavior. It drops every undeclared table and enum, even on the first apply and even if another bundle owns it. Use this only when one bundle manages the whole schema.
+
+PostgreSQL automatically removes a table's triggers when it drops the table. If another bundle owns a trigger, `WithDrops()` refuses the table drop and names the trigger and its owner. `WithCompleteSchema()` warns and proceeds. Triggers owned only by this bundle and unrecorded triggers go with the table.
 
 On SQLite, `WithDrops()` still removes all omitted user tables. The bundle's own `schema_migration_*` tables are never dropped. Atlas can represent a column rename as a drop and an add, so the old column and its data can be lost. This API does not infer rename mappings.
 

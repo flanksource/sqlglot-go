@@ -25,6 +25,13 @@ type DefinitionKey struct {
 	Member string `json:"member,omitempty"`
 }
 
+// TriggerOwner identifies a claim that DROP TABLE would implicitly remove.
+type TriggerOwner struct {
+	Table   string `json:"table"`
+	Trigger string `json:"trigger"`
+	Scope   string `json:"scope"`
+}
+
 // DefinitionOwnership binds a bundle plan to the ownership read from the
 // target. Only the last owner can remove an object.
 type DefinitionOwnership struct {
@@ -36,6 +43,7 @@ type DefinitionOwnership struct {
 	Previous       []DefinitionKey  `json:"previous,omitempty"`
 	PreviousSQL    []DefinitionKey  `json:"previousSQL,omitempty"`
 	Shared         []DefinitionKey  `json:"shared,omitempty"`
+	OtherTriggers  []TriggerOwner   `json:"otherTriggers,omitempty"`
 	Declared       []DefinitionKey  `json:"declared,omitempty"`
 	DeclaredSQL    []DefinitionKey  `json:"declaredSQL,omitempty"`
 	Drops          []DefinitionDrop `json:"drops,omitempty"`

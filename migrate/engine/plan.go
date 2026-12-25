@@ -98,7 +98,17 @@ func Plan(req PlanRequest) (Artifact, error) {
 		return Artifact{}, err
 	}
 	warnings := diff.Warnings()
-	if req.Desired.Ownership != nil {
+	if o := req.Desired.Ownership; o != nil {
+		for _, owner := range o.OtherTriggers {
+			if !slices.Contains(o.DroppedTables, owner.Table) {
+				continue
+			}
+			table := nameLabel(migrate.Name{Schema: o.Schema, Name: owner.Table})
+			if !o.CompleteSchema {
+				return Artifact{}, fmt.Errorf("cannot drop table %s: trigger %q is owned by bundle %q", table, owner.Trigger, owner.Scope)
+			}
+			warnings = append(warnings, fmt.Sprintf("dropping table %s also drops trigger %q owned by bundle %q", table, owner.Trigger, owner.Scope))
+		}
 		for _, c := range res.preserved {
 			if c.Kind == "table" || c.Kind == "enum" {
 				warnings = append(warnings, fmt.Sprintf("%s %s was not dropped: %s", c.Kind, nameLabel(c.Object), res.preservedWhy[c.ID]))

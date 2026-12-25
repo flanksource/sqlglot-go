@@ -66,7 +66,7 @@ type MigrationOptions struct {
 	Routines              string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
 	Definitions           string            `json:"definitions,omitempty" flag:"definitions" help:"PostgreSQL definitions directory. Removing a function, view or trigger drops it when this bundle is its last owner"`
 	BundleName            string            `json:"bundle-name,omitempty" flag:"bundle-name" help:"Stable bundle name for migration ownership (default: default)"`
-	AllowEmptyDefinitions bool              `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow removal of recorded SQL definitions when --definitions is omitted or the directory is missing or empty"`
+	AllowEmptyDefinitions bool              `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow removal of recorded SQL definitions when --definitions is omitted or empty. Recorded tables and enums still require an HCL file"`
 	AllowDrops            bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Drop omitted columns of complete tables and, on PostgreSQL, omitted tables and enums last owned by this bundle"`
 	CompleteSchema        bool              `json:"complete-schema,omitempty" flag:"complete-schema" help:"Include --allow-drops and drop all undeclared tables and enums, even those owned by other bundles"`
 	Source                workflow.Source   `json:"source" flag:"-"`

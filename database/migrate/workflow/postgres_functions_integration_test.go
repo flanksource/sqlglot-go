@@ -26,6 +26,26 @@ view "ids" {
 }`}),
 	)
 
+	It("refuses missing HCL in a reviewed plan even with both drop overrides", func(ctx SpecContext) {
+		db := newPostgres(ctx)
+		opts := Options{Dialect: "postgres", Schema: "public", Definitions: "defs", Source: Source{Kind: "bundle", Files: []File{
+			{Path: "defs/report.sql", Content: `CREATE VIEW public.report AS SELECT 42 AS n;`},
+			{Path: "schema.hcl", Content: `schema "public" {}
+table "person" {
+  schema = schema.public
+  column "id" { type = integer }
+}`},
+		}}}
+		p, err := Plan(ctx, db, opts)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = Apply(ctx, db, ApplyOptions{Dialect: opts.Dialect, Schema: opts.Schema, Artifact: p.Artifact, Acks: p.Acks})
+		Expect(err).NotTo(HaveOccurred())
+		opts.Source.Files = opts.Source.Files[:1]
+		opts.AllowEmptyDefinitions, opts.CompleteSchema = true, true
+		_, err = Plan(ctx, db, opts)
+		Expect(err).To(MatchError(And(ContainSubstring("no .hcl files"), ContainSubstring("person"))))
+	})
+
 	It("reviews and applies a SQL-only bundle without reopening the source", func(ctx SpecContext) {
 		db := newPostgres(ctx)
 		opts := Options{Dialect: "postgres", Schema: "public", Definitions: "definitions", Source: Source{Kind: "bundle", Files: []File{{

@@ -23,6 +23,7 @@ type schemaStep struct {
 	Desired         native.Schema
 	DefinitionHash  string
 	DefinitionScope string
+	MissingHCL      bool
 	GuardEmpty      bool
 	// AllowDrops inspects the whole schema to report unowned objects.
 	AllowDrops     bool
@@ -42,7 +43,17 @@ func (s schemaStep) scope() engine.Scope {
 }
 
 func (s schemaStep) loadOwnership(ctx context.Context, db engine.Querier) (*native.DefinitionOwnership, error) {
-	return postgres.BundleOwnership(ctx, db, s.Schema, s.DefinitionScope, s.Desired, s.GuardEmpty, s.AllowDrops, s.CompleteSchema)
+	o, err := postgres.BundleOwnership(ctx, db, s.Schema, s.DefinitionScope, s.Desired, s.GuardEmpty, s.AllowDrops, s.CompleteSchema)
+	if err != nil || o == nil || !s.MissingHCL {
+		return o, err
+	}
+	// The synthetic schema for SQL-only bundles is not a removal request.
+	for _, key := range o.Previous {
+		if key.Kind == "table" || key.Kind == "enum" {
+			return nil, fmt.Errorf("no .hcl files found: scope %q owns %s %q; to remove all tables and enums, keep an .hcl file with the schema block", o.Scope, key.Kind, key.Name)
+		}
+	}
+	return o, nil
 }
 
 // plan reads the live schema and the dependents the planned changes force, and

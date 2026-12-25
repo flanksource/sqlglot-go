@@ -414,6 +414,50 @@ BEGIN RAISE EXCEPTION 'blocked removal'; END $$`,
 		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
 	})
 
+	DescribeTable("refuses missing HCL before running pre-scripts", func(ctx SpecContext, hcl, object string) {
+		bundle["db/schema.hcl"] = bundleFile(hcl)
+		bundle[file] = bundleFile(`CREATE VIEW public.report AS SELECT 42 AS n;`)
+		Expect(apply(ctx)).To(Succeed())
+		delete(bundle, "db/schema.hcl")
+		bundle["db/pre.sql"] = bundleFile("-- phase: pre\nCREATE TABLE ran_pre(id int);")
+		for _, options := range [][]Option{
+			{WithDir("db"), WithDefinitions("db/definitions"), WithDrops()},
+			{WithDir("db"), WithDefinitions("db/definitions"), WithAllowEmptyDefinitions(), WithCompleteSchema()},
+			{WithDir("db"), WithAllowEmptyDefinitions(), WithDrops()},
+		} {
+			missing := MatchError(And(ContainSubstring("no .hcl files"), ContainSubstring(object)))
+			_, err := PreviewBundle(ctx, db, "postgres", bundle, options...)
+			Expect(err).To(missing)
+			Expect(Apply(ctx, dsn, bundle, options...)).To(missing)
+		}
+		Expect(scalarOf(ctx, db, `SELECT to_regclass('ran_pre') IS NULL AND to_regtype('`+object+`') IS NOT NULL AND n=42 FROM report`)).To(Equal("true"))
+		delete(bundle, "db/pre.sql")
+		bundle["db/schema.hcl"] = bundleFile(`schema "public" {}`)
+		Expect(apply(ctx, WithDrops())).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT to_regtype('`+object+`') IS NULL AND n=42 FROM report`)).To(Equal("true"))
+	}, Entry("table", people, "person"), Entry("enum only", `schema "public" {}
+enum "mood" {
+  schema = schema.public
+  values = ["ok", "good"]
+}`, "mood"))
+
+	It("blocks a table drop under another bundle's trigger unless the schema is complete", func(ctx SpecContext) {
+		Expect(apply(ctx, WithName("cap"))).To(Succeed())
+		delete(bundle, "db/schema.hcl")
+		bundle[file] = bundleFile(stamp + changed)
+		Expect(apply(ctx, WithName("gav"))).To(Succeed())
+		delete(bundle, file)
+		bundle["db/schema.hcl"] = bundleFile(`schema "public" {}`)
+		conflict := And(ContainSubstring("person"), ContainSubstring("changed"), ContainSubstring("gav"))
+		_, err := PreviewBundle(ctx, db, "postgres", bundle, WithDir("db"), WithName("cap"), WithDrops())
+		Expect(err).To(MatchError(conflict))
+		Expect(apply(ctx, WithName("cap"), WithDrops())).To(MatchError(conflict))
+		Expect(scalarOf(ctx, db, `SELECT count(*)`+triggerRow)).To(Equal("1"))
+		Expect(preview(ctx, WithName("cap"), WithCompleteSchema()).Warnings).To(ContainElement(conflict))
+		Expect(apply(ctx, WithName("cap"), WithCompleteSchema())).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT to_regclass('person') IS NULL AND NOT EXISTS (SELECT FROM schema_migration_definitions WHERE kind='trigger')`)).To(Equal("true"))
+	})
+
 	It("rejects an unmanaged reader, then switches the declared readers off removed functions", func(ctx SpecContext) {
 		const answer = `CREATE FUNCTION public.answer() RETURNS int LANGUAGE sql AS $$SELECT 42$$;`
 		bundle[file] = bundleFile(answer + stamp + changed + `CREATE VIEW public.report AS SELECT public.answer() AS n;`)
@@ -506,7 +550,7 @@ CREATE VIEW public.moods AS SELECT 'good'::public.mood AS mood;`)
 		Expect(apply(ctx)).To(Succeed())
 		mustExecAll(ctx, db, `CREATE FUNCTION public.echo(boolean) RETURNS text LANGUAGE sql AS $$SELECT $1::text$$`)
 		bundle[file] = bundleFile(strings.Replace(fn, "echo(int)", "echo(text)", 1))
-		delete(bundle, "db/schema.hcl")
+		bundle["db/schema.hcl"] = bundleFile(`schema "public" {}`)
 		Expect(apply(ctx, WithDrops())).To(Succeed())
 		Expect(scalarOf(ctx, db, `SELECT to_regclass('person') IS NULL AND to_regprocedure('echo(int)') IS NULL
 AND to_regprocedure('echo(boolean)') IS NOT NULL AND to_regprocedure('echo(text)') IS NOT NULL`)).To(Equal("true"))
