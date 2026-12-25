@@ -35,10 +35,6 @@ func CheckStorageVersion(ctx context.Context, q engine.Querier, desired migrate.
 }
 
 func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, desired *migrate.Schema, tables engine.Diff) (bool, error) {
-	if desired.Ownership != nil {
-		o := *desired.Ownership
-		desired.Ownership = &o
-	}
 	if err := CheckStorageVersion(ctx, q, *desired); err != nil {
 		return false, err
 	}
@@ -50,10 +46,7 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 		}
 	}
 	if tables == nil && len(comparisons) == 0 {
-		if err := bindDeclarations(ctx, q, *desired); err != nil {
-			return false, err
-		}
-		_, err := bindRemovals(ctx, q, desired.Ownership)
+		_, err := bindRemovals(ctx, q, desired, false)
 		return false, err
 	}
 	ddl, err := desiredDDL(ctx, cur, des, *desired)
@@ -83,14 +76,14 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 					changed = true
 				}
 			}
-			if err := bindDeclarations(ctx, tx, *desired); err != nil {
+			if err := keepDeclaredFunctions(ctx, live, desired); err != nil {
 				return err
 			}
-			removedTriggers, err := bindRemovals(ctx, live, desired.Ownership)
+			removedTriggers, err := bindRemovals(ctx, live, desired, false)
 			if err != nil {
 				return err
 			}
-			if err := checkRemovedInputs(ctx, tx, desired.Ownership); err != nil || tables == nil {
+			if _, err := bindRemovals(ctx, tx, desired, true); err != nil || tables == nil {
 				return err
 			}
 			if err := s.validateBodies(ctx, *desired); err != nil {

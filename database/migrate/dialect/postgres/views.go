@@ -201,7 +201,7 @@ func readerDependents(ctx context.Context, q engine.Querier, columns []engine.Co
 		}
 		table := r.table()
 		if r.kind == "f" && slices.ContainsFunc(found.on[table], func(c engine.ColumnRef) bool { return c.Function != "" }) {
-			return nil, fmt.Errorf("cannot rebuild function: dependent function %s.%s would have to be dropped", r.schema, r.name)
+			refusal = fmt.Sprintf("cannot rebuild function: dependent function %s.%s would have to be dropped", r.schema, r.name)
 		}
 		definition := strings.Join(stmts, ";\n")
 		dep := engine.Dependent{Kind: kind, Table: table, Name: r.identity, On: found.on[table], Reads: found.reads[table], Definition: definition, Refusal: refusal}

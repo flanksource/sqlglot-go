@@ -71,20 +71,6 @@ func Plan(req PlanRequest) (Artifact, error) {
 		return Artifact{}, err
 	}
 	changes := slices.Concat(res.selected, rebuildChanges(rebuilds))
-	if o := req.Desired.Ownership; o != nil {
-		o.DroppedTables, o.DroppedEnums = nil, nil
-		for _, c := range res.selected {
-			if c.Action != actionDrop {
-				continue
-			}
-			switch c.Kind {
-			case "table":
-				o.DroppedTables = append(o.DroppedTables, c.Object.Name)
-			case "enum":
-				o.DroppedEnums = append(o.DroppedEnums, c.Object.Name)
-			}
-		}
-	}
 	untouched, err := checkRefusals(req.Refusals, changes)
 	if err != nil {
 		return Artifact{}, err
@@ -97,28 +83,10 @@ func Plan(req PlanRequest) (Artifact, error) {
 	if err != nil {
 		return Artifact{}, err
 	}
-	warnings := diff.Warnings()
-	if o := req.Desired.Ownership; o != nil {
-		for _, owner := range o.OtherTriggers {
-			if !slices.Contains(o.DroppedTables, owner.Table) {
-				continue
-			}
-			table := nameLabel(migrate.Name{Schema: o.Schema, Name: owner.Table})
-			if !o.CompleteSchema {
-				return Artifact{}, fmt.Errorf("cannot drop table %s: trigger %q is owned by bundle %q", table, owner.Trigger, owner.Scope)
-			}
-			warnings = append(warnings, fmt.Sprintf("dropping table %s also drops trigger %q owned by bundle %q", table, owner.Trigger, owner.Scope))
-		}
-		for _, c := range res.preserved {
-			if c.Kind == "table" || c.Kind == "enum" {
-				warnings = append(warnings, fmt.Sprintf("%s %s was not dropped: %s", c.Kind, nameLabel(c.Object), res.preservedWhy[c.ID]))
-			}
-		}
-	}
 	a := Artifact{
 		Version: ArtifactVersion, Dialect: req.Dialect, Capabilities: req.Capabilities, Scope: req.Scope, Context: req.Context,
 		Baseline: req.Current, Desired: req.Desired, Selection: req.Selection, SelectNone: req.SelectNone, Dependents: rebuiltDependents(rebuilds),
-		Refusals: untouched, Warnings: sortedUnique(warnings),
+		Refusals: untouched, Warnings: sortedUnique(diff.Warnings()),
 		Changes: sortedChanges(changes), Preserved: sortedChanges(res.preserved), Atomic: req.Atomic,
 		Units: buildUnits(ops, changes, pre, req.Capabilities.TransactionalDDL, req.Atomic),
 	}

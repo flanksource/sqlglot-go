@@ -11,6 +11,8 @@ import (
 
 	bundle "github.com/flanksource/sqlglot-go/database/migrate"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	backend "github.com/flanksource/sqlglot-go/database/migrate/scripts/sqlserver"
 	"github.com/flanksource/sqlglot-go/internal/migrationprogress"
 	"github.com/flanksource/sqlglot-go/internal/tablescope"
@@ -41,8 +43,8 @@ func Plan(ctx context.Context, db *sql.DB, opts Options) (PlanResult, error) {
 	if opts.Source.Kind != "bundle" && len(opts.Source.Files) > 0 {
 		return PlanResult{}, fmt.Errorf("files require a bundle source")
 	}
-	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops || opts.CompleteSchema || opts.AllowEmptyDefinitions || opts.BundleName != "") {
-		return PlanResult{}, fmt.Errorf("variables, routines, definitions, bundle-name, allow-empty-definitions, allow-drops and complete-schema require a bundle")
+	if opts.Source.Kind != "bundle" && opts.Bundle == nil && opts.Project == nil && (len(opts.Variables) > 0 || opts.Routines != "" || opts.Definitions != "" || opts.AllowDrops || opts.AllowEmptyDefinitions) {
+		return PlanResult{}, fmt.Errorf("variables, routines, definitions, allow-empty-definitions and allow-drops require a bundle")
 	}
 	if opts.Source.Kind == "artifact" {
 		return Review([]byte(opts.Source.Content), opts.Dialect, opts.Schema)
@@ -82,6 +84,14 @@ func planSchema(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if selected != nil {
 		artifact = *selected
 	} else {
+		if opts.Dialect == postgres.Name && opts.Source.Kind == "hcl" {
+			exclude := []string{"schema_migration_*"}
+			ctx = atlasdriver.WithExclude(ctx, exclude)
+			scope := postgres.RemovalScope{Definitions: slices.ContainsFunc(request.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil || d.View != nil || d.Trigger != nil })}
+			if err := scope.AddRemovals(ctx, db, opts.Schema, &request.Desired, exclude); err != nil {
+				return PlanResult{}, err
+			}
+		}
 		if artifact, err = engine.PlanLive(ctx, db, request); err != nil {
 			return PlanResult{}, err
 		}
@@ -167,7 +177,7 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 		if err != nil {
 			return PlanResult{}, err
 		}
-		if !stage.Schema && (len(opts.Variables) > 0 || opts.AllowDrops || opts.CompleteSchema) {
+		if !stage.Schema && (len(opts.Variables) > 0 || opts.AllowDrops) {
 			return PlanResult{}, fmt.Errorf("stage %q does not reconcile schema", opts.Stage)
 		}
 		project = resolved
@@ -194,9 +204,7 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	if opts.Schema != "main" {
 		options = append(options, bundle.WithSchema(opts.Schema))
 	}
-	if opts.CompleteSchema {
-		options = append(options, bundle.WithCompleteSchema())
-	} else if opts.AllowDrops {
+	if opts.AllowDrops {
 		options = append(options, bundle.WithDrops())
 	}
 	if opts.Routines != "" {
@@ -204,9 +212,6 @@ func planBundle(ctx context.Context, db *sql.DB, opts Options) (PlanResult, erro
 	}
 	if opts.Definitions != "" {
 		options = append(options, bundle.WithDefinitions(opts.Definitions))
-	}
-	if opts.BundleName != "" {
-		options = append(options, bundle.WithName(opts.BundleName))
 	}
 	if opts.AllowEmptyDefinitions {
 		options = append(options, bundle.WithAllowEmptyDefinitions())

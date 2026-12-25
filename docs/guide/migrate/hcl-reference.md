@@ -13,7 +13,7 @@ sqlglot uses Atlas HCL for desired schemas. The bundle format depends on the tar
 | SQLite | Declare PostgreSQL-shaped `schema "public" {}`. sqlglot projects supported tables and types onto `main`. | Use native SQLite Atlas HCL declaring `main`, or a matching inspected snapshot. |
 | SQL Server | Declare `schema "dbo" {}` with SQL Server HCL types. | Use an inspected SQL Server JSON snapshot. To supply HCL, use a bundle. |
 
-A bundle loads `.hcl` files recursively and evaluates them together. Cross-file references such as `table.accounts.column.id` are allowed. Bundles preserve omitted tables by default. With `--allow-drops`, PostgreSQL drops omitted tables and enums last owned by this bundle, and SQLite drops all omitted user tables. SQL Server bundles reject that switch. A `--desired` file represents the complete desired scope, so omissions can produce drops. Always review the resulting plan.
+A bundle loads `.hcl` files recursively and evaluates them together. Cross-file references such as `table.accounts.column.id` are allowed. Bundles preserve omitted tables by default. With `--allow-drops`, PostgreSQL drops all omitted tables and enums, and SQLite drops all omitted user tables. SQL Server bundles reject that switch. A `--desired` file represents the complete desired scope, so omissions can produce drops. Always review the resulting plan.
 
 ## Variables and expressions
 
@@ -51,9 +51,9 @@ table "items" {
 
 ## PostgreSQL
 
-Use the PostgreSQL Atlas table syntax for columns, defaults, keys, indexes, and checks. PostgreSQL-specific attributes are available when they round-trip through the supported catalog snapshot and schema differ. An executable reviewed schema plan covers one schema, its tables and declared ordinary views. Materialized views, foreign tables, partitions, row-level security, standalone sequences, routines, user triggers, domains, table inheritance, and exclusion, deferrable, or unvalidated constraints fall outside the reviewed snapshot. Use `schema inspect --snapshot` to check whether the catalog fits that contract.
+Use the PostgreSQL Atlas table syntax for columns, defaults, keys, indexes, and checks. PostgreSQL-specific attributes are available when they round-trip through the supported catalog snapshot and schema differ. Materialized views, foreign tables, partitions, row-level security, standalone sequences, routines, user triggers, domains, table inheritance, and exclusion, deferrable, or unvalidated constraints fall outside the reviewed snapshot. Use `schema inspect --snapshot` to check whether the catalog fits that contract.
 
-User triggers and exclusion, deferrable, or unvalidated constraints are usually created by a bundle's post scripts, so they do not stop a plan for their table. A plan fails only when it would break one: a retype or drop of a column that a trigger's `UPDATE OF` list or `WHEN` clause reads, or a change to the constraint itself. The error names the trigger with its definition, or names the constraint. Drop it in a pre script and re-create it in a post script.
+An unmanaged trigger or an exclusion, deferrable, or unvalidated constraint does not stop a plan for its table unless a change would break it: a retype or drop of a column that a trigger's `UPDATE OF` list or `WHEN` clause reads, or a change to the constraint itself. The error names the trigger with its definition, or names the constraint.
 
 | Table block | PostgreSQL syntax |
 | --- | --- |
@@ -65,6 +65,17 @@ User triggers and exclusion, deferrable, or unvalidated constraints are usually 
 | `check "NAME"` | SQL predicate in `expr`. |
 
 Common column types include `uuid`, `boolean`, `bytea`, `text`, `varchar(n)`, `integer`, `bigint`, `numeric(p,s)`, `double_precision`, `jsonb`, `date`, and `timestamptz(p)`. The Atlas references define the complete PostgreSQL syntax. Check availability against sqlglot's bundled Atlas version and reviewed table scope before using newer features. [Atlas PostgreSQL HCL reference](https://atlasgo.io/hcl/postgres) · [Atlas type syntax](https://atlasgo.io/atlas-schema/hcl-types) · [Bundled PostgreSQL type registry](https://github.com/ariga/atlas/blob/v0.38.0/sql/postgres/sqlspec_oss.go#L976)
+
+### PostgreSQL definitions
+
+**Even the first apply can drop existing definitions.** Pass `--definitions DIR` to load SQL declarations from a bundle directory, or declare at least one HCL `function` or `view`. Either makes the bundle the complete list of ordinary functions, views and triggers in the managed schema. Declare triggers in SQL. Declaring just one view plans drops for all other ordinary views, functions and triggers, even without `--allow-drops`.
+
+The planner checks the live schema, including objects created by hand or by run-once scripts. Combine declarations from all apps sharing that schema in one bundle. If you remove the last such HCL block and omit `--definitions`, the bundle leaves all three kinds alone.
+
+Drops never use `CASCADE` or target another schema. The planner skips extension members, `schema_migration_*` objects, unsupported kinds, excluded objects and triggers on excluded or `partial = true` tables.
+
+- If the specified `--definitions` directory is missing or empty and the plan would drop definitions, migration stops before any writes unless you pass `--allow-empty-definitions`.
+- If `--allow-drops` would drop tables or enums and the bundle has no `.hcl` file, migration stops even with `--allow-empty-definitions`. To remove them all intentionally, keep a file containing only `schema "public" {}` and use `--allow-drops`.
 
 ### PostgreSQL views
 
@@ -80,15 +91,13 @@ Use one read-only `SELECT` in `body`. Give computed columns aliases. Optional `c
 
 For offline generation with `postgres.CreateStatements`, qualify table and view names, for example `FROM public.items`. Otherwise the database session's `search_path` could select the wrong table. CTE names can remain unqualified. Offline generation leaves output names and types for PostgreSQL to validate during live planning.
 
-Give each PostgreSQL bundle sharing a schema a distinct `--bundle-name` and avoid `--complete-schema`, which drops other bundles' omitted tables and enums. External tables, views and functions must already exist on the target. Planning uses read-only catalog queries on the target and copies the structure of external dependencies into a separate shadow database running the target's PostgreSQL major version. It does not copy rows or run the view queries.
+Use a **bundle without `--allow-drops`** when another project manages tables in the same schema. External tables, views and functions must already exist on the target. Planning uses read-only catalog queries on the target and copies the structure of external dependencies into a separate shadow database running the target's PostgreSQL major version. It does not copy rows or run the view queries.
 
 A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
 
-Removing a `view` block from a bundle drops the view if this bundle is its last recorded owner. Give bundles that share a schema distinct, stable names with `--bundle-name`.
-
 ### PostgreSQL functions
 
-On **PostgreSQL 16, 17 and 18**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Removing a block or changing its input types drops the old overload if this bundle is its last recorded owner. Extension-owned functions are outside the migration's control.
+On **PostgreSQL 16, 17 and 18**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Changing a function's input types drops the old overload unless you still declare it. Extension-owned functions are outside the migration's control.
 
 ```hcl
 schema "public" {}
@@ -125,7 +134,7 @@ The planner compares the body byte for byte, including whitespace. It checks the
 
 SQL bodies and view queries supply ordering dependencies automatically. A signature can use an enum or a table's row type created in the same migration. Use `depends_on = [table.items, view.item_labels, function.format_label]` on a function or view for additional ordering, especially for PL/pgSQL bodies, which the planner does not parse. Cycles stop planning.
 
-Plan and preview create functions under their real names in the shadow database alongside omitted overloads. PostgreSQL resolves view calls there, including calls that rely on a newly added default or a changed return type. Adding or editing a default keeps the overload in place. Removing a default requires a drop and rebuild with the same ownership, grant and dependency checks as a return type change.
+Plan and preview create functions under their real names in the shadow database. PostgreSQL resolves view calls there, including calls that rely on a newly added default or a changed return type. Adding or editing a default keeps the overload in place. Removing a default requires a drop and rebuild with the same ownership, grant and dependency checks as a return type change.
 
 The planner detects the target's major version. The default embedded server downloads that version once and caches only the binaries. For offline use, running as root or extensions missing from the embedded distribution, supply `--shadow-database-url` or set `SQLGLOT_SHADOW_DATABASE_URL` for both plan and apply. Use a dedicated empty database with permission to create schemas and install the required extensions, or preinstall them in the same schemas as the target. The target and shadow must be distinct databases with the same major version. A different connection string for the same database is not sufficient.
 

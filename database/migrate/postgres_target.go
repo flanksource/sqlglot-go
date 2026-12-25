@@ -21,7 +21,7 @@ import (
 // schema. They are never declared, so under WithDrops they would otherwise be
 // planned for removal. schema_migration_security is the security state older
 // versions kept; security is now planned from the live catalog alone.
-var metadataTables = []string{"schema_migration_scripts", "schema_migration_security", schemaLedgerTable, pgdialect.OwnershipTable}
+var metadataTables = []string{"schema_migration_scripts", "schema_migration_security", schemaLedgerTable}
 
 func validatePostgresApply(connection string, schemaFS fs.FS, cfg options) error {
 	if err := refuseScriptPolicy(cfg, "PostgreSQL"); err != nil {
@@ -56,7 +56,7 @@ func loadPostgresBundle(schemaFS fs.FS, cfg options) (postgresBundle, error) {
 	if err != nil {
 		return postgresBundle{}, err
 	}
-	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != "" || cfg.allowEmptyDefinitions})
+	loaded, err := loadHCL(hclSource{Dialect: pgdialect.Name, FS: schemaFS, Dir: cfg.dir, Input: cfg.input, AllowEmpty: cfg.definitions != "" || cfg.allowDrops})
 	if err != nil {
 		return postgresBundle{}, err
 	}
@@ -86,7 +86,8 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 	if len(realm.Schemas) != 1 {
 		return schemaStep{}, fmt.Errorf("expected one schema, got %d", len(realm.Schemas))
 	}
-	if err := atlasdriver.Exclude(realm.Schemas[0], cfg.exclude); err != nil {
+	exclude := append(slices.Clone(cfg.exclude), "schema_migration_*")
+	if err := atlasdriver.Exclude(realm.Schemas[0], exclude); err != nil {
 		return schemaStep{}, err
 	}
 	desired, err := pgdialect.SchemaFromAtlas(realm.Schemas[0])
@@ -112,13 +113,14 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 		}
 	}
 	return schemaStep{
-		DefinitionHash:  definitionHash,
-		DefinitionScope: migrationScope(cfg.schema, cfg.name),
-		MissingHCL:      missingHCL,
-		GuardEmpty:      !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
-		CompleteSchema:  cfg.completeSchema,
-		Dialect:         pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
-		AllowDrops: cfg.allowDrops, Exclude: append(append([]string(nil), cfg.exclude...), metadataTables...),
+		DefinitionHash: definitionHash,
+		Removals: pgdialect.RemovalScope{
+			Definitions: cfg.definitions != "" || len(declarations.Definitions) != 0,
+			GuardHCL:    cfg.allowDrops && missingHCL,
+			GuardSQL:    cfg.definitions != "" && !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
+		},
+		Dialect: pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
+		AllowDrops: cfg.allowDrops, Exclude: exclude,
 	}, nil
 }
 
@@ -197,8 +199,9 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	if err := pgdialect.CheckStorageVersion(ctx, db, b.step.Desired); err != nil {
 		return err
 	}
-	if b.step.GuardEmpty || b.step.MissingHCL {
-		if _, err := b.step.loadOwnership(ctx, db); err != nil {
+	if b.step.Removals.GuardHCL || b.step.Removals.GuardSQL {
+		desired := b.step.Desired
+		if err := b.step.Removals.AddRemovals(ctx, db, cfg.schema, &desired, b.step.Exclude); err != nil {
 			return err
 		}
 	}

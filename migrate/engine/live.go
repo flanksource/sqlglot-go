@@ -30,8 +30,10 @@ type PlanLiveRequest struct {
 func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, returnErr error) {
 	ctx, finish := migrationprogress.Start(ctx, "Plan live schema")
 	defer func() { finish(returnErr) }()
-	// A failed function or trigger must roll back the tables too.
-	atomicDefinitions := !req.TableOnly && (req.Desired.Ownership != nil || slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool { return d.Function != nil || d.Trigger != nil }))
+	// A failed definition must roll back the tables too.
+	atomicDefinitions := !req.TableOnly && slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool {
+		return d.Function != nil || d.Trigger != nil || d.View != nil || d.Drop != nil
+	})
 	if atomicDefinitions {
 		req.Atomic = true
 	}
@@ -69,8 +71,7 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 		readScope.Objects = canonicalNames(slices.Concat(scope.Objects, references))
 	}
 	var insp Inspection
-	// Native dialects need a valid schema snapshot even after the last
-	// declaration has been removed.
+	// Native dialects still need a snapshot after the last definition is gone.
 	if scope.Mode != ScopeDeclared || len(scope.Objects) > 0 || req.Desired.Native != "" {
 		migrationprogress.Update(ctx, "Inspecting target schema", 0, 0)
 		if insp, err = d.Inspect(ctx, q, readScope); err != nil {
@@ -106,7 +107,7 @@ func PlanLive(ctx context.Context, q Querier, req PlanLiveRequest) (_ Artifact, 
 	migrationprogress.Update(ctx, "Building schema changes", 0, 0)
 	artifact, err := Plan(plan)
 	if atomicDefinitions && slices.ContainsFunc(artifact.Units, func(u Unit) bool { return !u.Transactional }) {
-		return Artifact{}, fmt.Errorf("cannot apply definitions atomically with non-transactional statements; split the migration")
+		return Artifact{}, fmt.Errorf("cannot apply functions or triggers atomically with non-transactional statements; split the migration")
 	}
 	if req.TableOnly {
 		var partner *foreignKeyPartnerError

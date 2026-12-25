@@ -2,34 +2,137 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	"github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
+	"github.com/lib/pq"
 )
 
-// Match only the recorded kind and exact identity. In particular a table or
-// materialized view that replaced an ordinary view is not ours to remove.
-const liveRemoval = `WITH target(cls,id,ddl) AS (
- SELECT 'pg_proc'::regclass,p.oid,pg_get_functiondef(p.oid)
- FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
- WHERE $1='function' AND n.nspname=$2 AND p.proname=$3 AND p.prokind='f' AND '('||oidvectortypes(p.proargtypes)||')'=$4
+// Only ordinary objects in this schema are declarative. A function's identity
+// includes input types, never argument names, defaults or OUT parameters.
+const liveDefinitions = `WITH objects(cls,id,kind,name,member) AS (
+ SELECT 'pg_proc'::regclass,p.oid,'function',p.proname,'('||oidvectortypes(p.proargtypes)||')'
+ FROM pg_proc p WHERE p.pronamespace=to_regnamespace(quote_ident($1)) AND p.prokind='f'
  UNION ALL
- SELECT 'pg_class'::regclass,c.oid,format('CREATE VIEW %I.%I AS %s',n.nspname,c.relname,pg_get_viewdef(c.oid,false))
- FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE $1='view' AND n.nspname=$2 AND c.relname=$3 AND c.relkind='v'
+ SELECT 'pg_class'::regclass,c.oid,CASE WHEN c.relkind='v' THEN 'view' ELSE 'table' END,c.relname,''
+ FROM pg_class c WHERE c.relnamespace=to_regnamespace(quote_ident($1)) AND (c.relkind='v' OR $2 AND c.relkind IN ('r','p'))
  UNION ALL
- SELECT 'pg_trigger'::regclass,t.oid,pg_get_triggerdef(t.oid)
- FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE $1='trigger' AND n.nspname=$2 AND c.relname=$3 AND t.tgname=$4 AND NOT t.tgisinternal
+ SELECT 'pg_type'::regclass,t.oid,'enum',t.typname,'' FROM pg_type t
+ WHERE $2 AND t.typnamespace=to_regnamespace(quote_ident($1)) AND t.typtype='e'
+ UNION ALL
+ SELECT 'pg_trigger'::regclass,t.oid,'trigger',c.relname,t.tgname
+ FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+ WHERE c.relnamespace=to_regnamespace(quote_ident($1)) AND NOT t.tgisinternal AND t.tgparentid=0
 )
-SELECT cls::oid,id,ddl FROM target WHERE NOT EXISTS (
- SELECT FROM pg_depend WHERE classid=cls AND objid=id AND deptype='e')`
+SELECT cls::oid,id,kind,name,member FROM objects WHERE NOT EXISTS (
+ SELECT FROM pg_depend WHERE classid=cls AND objid=id AND deptype='e') ORDER BY kind,name,member`
+
+type catalogObject struct {
+	migrate.DefinitionKey
+	class, oid int64
+}
+
+func catalog(ctx context.Context, q engine.Querier, schema string, tables bool) ([]catalogObject, error) {
+	rows, err := q.QueryContext(ctx, liveDefinitions, schema, tables)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	var objects []catalogObject
+	for rows.Next() {
+		var o catalogObject
+		if err := rows.Scan(&o.class, &o.oid, &o.Kind, &o.Name, &o.Member); err != nil {
+			return nil, err
+		}
+		objects = append(objects, o)
+	}
+	return objects, rows.Err()
+}
+
+// RemovalScope describes which declarations the bundle supplies.
+type RemovalScope struct {
+	Definitions, GuardSQL, GuardHCL bool
+}
+
+func excluded(patterns []string, names ...string) bool {
+	for _, pattern := range patterns {
+		for _, name := range names {
+			if match, _ := path.Match(pattern, name); match {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DROP TABLE silently removes triggers, even without CASCADE.
+func CheckTableDrop(ctx context.Context, db engine.Querier, table migrate.Name, exclude []string) error {
+	triggers, err := queryPairs(ctx, db, `SELECT tgname, EXISTS(SELECT FROM pg_depend WHERE classid='pg_trigger'::regclass AND objid=t.oid AND deptype='e')::text
+ FROM pg_trigger t WHERE tgrelid=to_regclass($1) AND NOT tgisinternal`, atlasdriver.NameString(table))
+	if err != nil {
+		return err
+	}
+	for _, t := range triggers {
+		if t[1] == "true" || excluded(exclude, t[0], table.Name+"."+t[0]) {
+			return fmt.Errorf("cannot drop table %s: protected trigger %s depends on it", atlasdriver.NameString(table), t[0])
+		}
+	}
+	return nil
+}
+
+func (s RemovalScope) AddRemovals(ctx context.Context, db engine.Querier, schema string, desired *migrate.Schema, exclude []string) error {
+	if !s.Definitions && !s.GuardHCL {
+		return nil
+	}
+	declared := map[migrate.DefinitionKey]bool{}
+	desired.Definitions = slices.DeleteFunc(slices.Clone(desired.Definitions), func(d migrate.Definition) bool {
+		key := migrate.DefinitionKey{Kind: d.Kind, Name: d.Name.Name}
+		if d.Trigger != nil {
+			key.Member = d.Trigger.Name
+		}
+		declared[key] = true
+		return excluded(exclude, key.Name) || d.Trigger != nil && excluded(exclude, key.Member, key.Name+"."+key.Member)
+	})
+	var live []catalogObject
+	if err := withEmptySearchPath(ctx, db, func(q engine.Querier) (err error) {
+		live, err = catalog(ctx, q, schema, s.GuardHCL)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, o := range live {
+		if excluded(exclude, o.Name) || declared[o.DefinitionKey] {
+			continue
+		}
+		if o.Kind == "table" || o.Kind == "enum" {
+			return fmt.Errorf("no .hcl files found: refusing to drop %s %s.%s; provide an explicit schema block", o.Kind, schema, o.Name)
+		}
+		if !s.Definitions {
+			continue
+		}
+		if o.Kind == "trigger" && (excluded(exclude, o.Member, o.Name+"."+o.Member) ||
+			slices.ContainsFunc(desired.Tables, func(t migrate.Table) bool { return t.Partial && t.Name.Name == o.Name })) {
+			continue
+		}
+		desired.Definitions = append(desired.Definitions, migrate.Definition{Name: migrate.Name{Schema: schema, Name: o.Name}, Kind: o.Kind, Drop: &migrate.DefinitionDrop{Member: o.Member}})
+	}
+	if s.GuardSQL {
+		if err := keepDeclaredFunctions(ctx, db, desired); err != nil {
+			return err
+		}
+		for _, d := range desired.Definitions {
+			if d.Drop != nil {
+				return fmt.Errorf("missing or empty definitions directory: refusing to %s; use WithAllowEmptyDefinitions() or --allow-empty-definitions", dropSQL(d))
+			}
+		}
+	}
+	return nil
+}
 
 // PostgreSQL attaches view dependencies to _RETURN rules, defaults to
 // pg_attrdef and checks to pg_constraint. Map them to the planner's keys.
@@ -58,114 +161,140 @@ WHERE (d.deptype='n' OR t.oid IS NOT NULL AND d.deptype='a')
  AND NOT ($1='pg_class'::regclass AND coalesce(r.ev_class,0)=$2)
  AND (d.classid,d.objid)<>($1,$2) ORDER BY 1,2,3,4,5`
 
-func bindRemovals(ctx context.Context, q engine.Querier, o *migrate.DefinitionOwnership) ([]int64, error) {
-	if o == nil || slices.Equal(o.Previous, o.Declared) {
+// SQL declarations only acquire their input signatures after PostgreSQL has
+// parsed them in the shadow. HCL signatures are available even in preflight.
+func keepDeclaredFunctions(ctx context.Context, q engine.Querier, desired *migrate.Schema) error {
+	var declared, candidates []string
+	for _, d := range desired.Definitions {
+		if d.Function != nil {
+			declared = append(declared, functionSignature(d))
+		} else if d.Drop != nil && d.Kind == "function" {
+			candidates = append(candidates, atlasdriver.NameString(d.Name)+d.Drop.Member)
+		}
+	}
+	if len(declared) == 0 || len(candidates) == 0 {
+		return nil
+	}
+	kept, err := queryStrings(ctx, q, `SELECT sig FROM unnest($1::text[]) sig
+ WHERE to_regprocedure(sig) IN (SELECT to_regprocedure(fn) FROM unnest($2::text[]) fn)`, pq.Array(candidates), pq.Array(declared))
+	if err != nil {
+		return err
+	}
+	desired.Definitions = slices.DeleteFunc(desired.Definitions, func(d migrate.Definition) bool {
+		return d.Drop != nil && d.Kind == "function" && slices.Contains(kept, atlasdriver.NameString(d.Name)+d.Drop.Member)
+	})
+	return nil
+}
+
+// Refresh only the drop targets in the plan, never expand a saved selection.
+func bindRemovals(ctx context.Context, q engine.Querier, desired *migrate.Schema, shadow bool) ([]int64, error) {
+	var schema string
+	drops := map[migrate.DefinitionKey]*migrate.Definition{}
+	for i := range desired.Definitions {
+		d := &desired.Definitions[i]
+		if d.Drop != nil {
+			schema = d.Name.Schema
+			drops[migrate.DefinitionKey{Kind: d.Kind, Name: d.Name.Name, Member: d.Drop.Member}] = d
+		}
+	}
+	if len(drops) == 0 {
 		return nil, nil
 	}
 	var removedTriggers []int64
-	prior := o.Drops
-	o.Drops = nil
 	err := withEmptySearchPath(ctx, q, func(q engine.Querier) error {
-		for _, key := range o.Previous {
-			// Atlas already diffs whole tables and enums.
-			if key.Kind == "table" || key.Kind == "enum" || slices.Contains(o.Declared, key) || slices.Contains(o.Shared, key) {
+		objects, err := catalog(ctx, q, schema, false)
+		if err != nil {
+			return err
+		}
+		for _, o := range objects {
+			d := drops[o.DefinitionKey]
+			if d == nil {
 				continue
 			}
-			drop := migrate.DefinitionDrop{DefinitionKey: key}
-			var class, oid int64
-			err := q.QueryRowContext(ctx, liveRemoval, key.Kind, o.Schema, key.Name, key.Member).Scan(&class, &oid, &drop.SQL)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
+			readers, err := definitionReaders(ctx, q, o, *d)
 			if err != nil {
 				return err
 			}
-			if err := readRemovalReaders(ctx, q, o.Schema, class, oid, &drop); err != nil {
+			// Nothing that remains in the shadow can depend on a drop. On
+			// replay a new reader (even an automatic trigger) invalidates it.
+			for _, reader := range readers {
+				if shadow && drops[reader] == nil || !shadow && d.SQL != "" && !slices.Contains(d.Drop.Readers, reader) {
+					return blockedRemoval(*d, reader)
+				}
+			}
+			if shadow {
+				continue
+			}
+			delete(drops, o.DefinitionKey)
+			d.Drop = &migrate.DefinitionDrop{Member: o.Member, Readers: readers}
+			query := `SELECT pg_get_functiondef($1)`
+			switch o.Kind {
+			case "trigger":
+				removedTriggers = append(removedTriggers, o.oid)
+				query = `SELECT pg_get_triggerdef($1)`
+			case "view":
+				query = `SELECT format('CREATE VIEW %s%s AS %s',oid::regclass,
+ coalesce(' WITH ('||array_to_string(reloptions,', ')||')',''),pg_get_viewdef(oid,false)) FROM pg_class WHERE oid=$1`
+			}
+			before := d.SQL
+			if err := q.QueryRowContext(ctx, query, o.oid).Scan(&d.SQL); err != nil {
 				return err
 			}
-			for _, before := range prior {
-				if key != before.DefinitionKey {
-					continue
-				}
-				if drop.SQL != before.SQL {
-					return fmt.Errorf("%s changed since preview; plan again", dropSQL(o.Schema, key))
-				}
-				// DROP VIEW would silently take a newly attached trigger with it.
-				for _, reader := range drop.Readers {
-					if !slices.Contains(before.Readers, reader) {
-						return blockedRemoval(o.Schema, key, reader)
-					}
-				}
+			if before != "" && before != d.SQL {
+				return fmt.Errorf("%s changed since preview; plan again", dropSQL(*d))
 			}
-			if key.Kind == "trigger" {
-				removedTriggers = append(removedTriggers, oid)
+		}
+		if !shadow {
+			for _, absent := range drops {
+				absent.SQL = ""
 			}
-			o.Drops = append(o.Drops, drop)
+			desired.Definitions = slices.DeleteFunc(desired.Definitions, func(d migrate.Definition) bool { return d.Drop != nil && d.SQL == "" })
 		}
 		return nil
 	})
 	return removedTriggers, err
 }
 
-// The shadow may have copied an omitted overload to resolve a call. Even a
-// new or rewritten reader must not bind to an object about to disappear.
-func checkRemovedInputs(ctx context.Context, shadow engine.Querier, o *migrate.DefinitionOwnership) error {
-	if o == nil || len(o.Drops) == 0 {
-		return nil
-	}
-	bound := *o
-	bound.Drops = nil
-	if _, err := bindRemovals(ctx, shadow, &bound); err != nil {
-		return err
-	}
-	for _, drop := range bound.Drops {
-		for _, reader := range drop.Readers {
-			if !slices.ContainsFunc(bound.Drops, func(d migrate.DefinitionDrop) bool { return d.DefinitionKey == reader }) {
-				return blockedRemoval(o.Schema, drop.DefinitionKey, reader)
-			}
-		}
-	}
-	return nil
+func blockedRemoval(d migrate.Definition, reader migrate.DefinitionKey) error {
+	return fmt.Errorf("cannot %s: %s %s.%s %s depends on it", dropSQL(d), reader.Kind, d.Name.Schema, reader.Name, reader.Member)
 }
 
-func blockedRemoval(schema string, key, reader migrate.DefinitionKey) error {
-	return fmt.Errorf("cannot %s: %s %s.%s %s depends on it", dropSQL(schema, key), reader.Kind, schema, reader.Name, reader.Member)
-}
-
-func readRemovalReaders(ctx context.Context, q engine.Querier, schema string, class, oid int64, drop *migrate.DefinitionDrop) error {
-	rows, err := q.QueryContext(ctx, removalReaders, class, oid)
+func definitionReaders(ctx context.Context, q engine.Querier, o catalogObject, d migrate.Definition) ([]migrate.DefinitionKey, error) {
+	rows, err := q.QueryContext(ctx, removalReaders, o.class, o.oid)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close() //nolint:errcheck
+	var readers []migrate.DefinitionKey
 	for rows.Next() {
 		var reader migrate.DefinitionKey
 		var namespace, description string
 		if err := rows.Scan(&reader.Kind, &namespace, &reader.Name, &reader.Member, &description); err != nil {
-			return err
+			return nil, err
 		}
-		if namespace != schema || reader.Kind == "" {
-			return fmt.Errorf("cannot %s: %s depends on it", dropSQL(schema, drop.DefinitionKey), description)
+		if d.Drop == nil {
+			if namespace != d.Name.Schema || reader.Kind != "column" && reader.Kind != "check" {
+				continue
+			}
+		} else if namespace != d.Name.Schema || reader.Kind == "" {
+			return nil, fmt.Errorf("cannot %s: %s depends on it", dropSQL(d), description)
 		}
-		drop.Readers = append(drop.Readers, reader)
+		readers = append(readers, reader)
 	}
-	return rows.Err()
+	return readers, rows.Err()
 }
 
-func dropSQL(schema string, key migrate.DefinitionKey) string {
-	name := atlasdriver.NameString(migrate.Name{Schema: schema, Name: key.Name})
-	if key.Kind == "trigger" {
-		return "DROP TRIGGER " + atlasdriver.QuoteIdent(key.Member) + " ON " + name
+func dropSQL(d migrate.Definition) string {
+	name := atlasdriver.NameString(d.Name)
+	if d.Kind == "trigger" {
+		return "DROP TRIGGER " + atlasdriver.QuoteIdent(d.Drop.Member) + " ON " + name
 	}
-	return "DROP " + strings.ToUpper(key.Kind) + " " + name + key.Member
+	return "DROP " + strings.ToUpper(d.Kind) + " " + name + d.Drop.Member
 }
 
 // A removed definition must wait for its old readers to disappear or be
 // replaced. A reader with no selected change is a blocker, never a rebuild.
 func (p *definitionDiff) lowerRemovals(ops []engine.Op, selection []string) ([]engine.Op, error) {
-	if len(p.removals) == 0 {
-		return ops, nil
-	}
 	changes := map[migrate.DefinitionKey]migrate.Change{}
 	for _, c := range p.Changes() {
 		if slices.Contains(selection, c.ID) && c.Action != "add" {
@@ -178,18 +307,18 @@ func (p *definitionDiff) lowerRemovals(ops []engine.Op, selection []string) ([]e
 			if c.Action != "drop" || c.Kind != kind || !slices.Contains(selection, c.ID) {
 				continue
 			}
-			drop := p.removals[c.ID]
+			drop := p.definitions[c.ID]
 			op := engine.Op{ID: c.ID + "#drop", Change: c.ID, Object: c.Object, Phase: engine.PhaseDrop}
-			if kind != "trigger" || changes[migrate.DefinitionKey{Kind: "table", Name: drop.Name}].Action != "drop" {
-				op.Statements = []engine.Statement{{SQL: dropSQL(c.Object.Schema, drop.DefinitionKey)}}
+			if kind != "trigger" || changes[migrate.DefinitionKey{Kind: "table", Name: c.Object.Name}].Action != "drop" {
+				op.Statements = []engine.Statement{{SQL: dropSQL(drop)}}
 			}
 			drops = append(drops, op)
 		}
 	}
 	ops = append(drops, ops...)
 	for i, op := range ops[:len(drops)] {
-		drop := p.removals[op.Change]
-		for _, reader := range drop.Readers {
+		drop := p.definitions[op.Change]
+		for _, reader := range drop.Drop.Readers {
 			change := changes[reader]
 			if reader.Kind == "trigger" || reader.Kind == "column" || reader.Kind == "check" {
 				if table := changes[migrate.DefinitionKey{Kind: "table", Name: reader.Name}]; table.Action == "drop" {
@@ -197,7 +326,7 @@ func (p *definitionDiff) lowerRemovals(ops []engine.Op, selection []string) ([]e
 				}
 			}
 			if change.ID == "" {
-				return nil, blockedRemoval(op.Object.Schema, drop.DefinitionKey, reader)
+				return nil, blockedRemoval(drop, reader)
 			}
 			for _, other := range ops {
 				if other.Change == change.ID {

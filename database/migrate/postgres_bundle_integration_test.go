@@ -292,47 +292,12 @@ table "orders" {
 		Expect(again.Warnings).To(ContainElement(ContainSubstring(`column "notes" of table public.jobs`)), "the column is reported every time")
 		Expect(again.Artifact.Units).To(BeEmpty())
 
-		drops, err := PreviewBundle(ctx, db, "postgres", bundle, WithDir("db"), WithName("acme/planner"), WithDrops())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(drops.Warnings).To(ContainElements(ContainSubstring("table public.other"), ContainSubstring("enum public.mood")))
 		Expect(apply(ctx, bundle, WithDrops())).To(Succeed())
 		Expect(scalarOf(ctx, db, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'jobs' AND column_name = 'notes'")).To(Equal("0"))
-		Expect(scalarOf(ctx, db, `SELECT to_regclass('other') IS NOT NULL AND to_regtype('mood') IS NOT NULL`)).To(Equal("true"))
-		Expect(apply(ctx, bundle, WithCompleteSchema(), WithDetectDrift(false))).To(Succeed())
 		Expect(scalarOf(ctx, db, "SELECT coalesce(to_regclass('other')::text, '')")).To(BeEmpty())
 		Expect(scalarOf(ctx, db, "SELECT count(*) FROM pg_type WHERE typname = 'mood'")).To(Equal("0"))
 		Expect(scalarOf(ctx, db, "SELECT to_regclass('schema_migration_scripts')::text")).To(Equal("schema_migration_scripts"))
 		Expect(apply(ctx, bundle, WithDrops())).To(Succeed())
-	})
-
-	It("keeps other bundles' tables and enums and releases shared objects only on the last owner's removal", func(ctx SpecContext) {
-		const empty = `schema "public" {}`
-		jobs := jobsHCL(`"new", "done"`, "")
-		reports := strings.NewReplacer("jobs", "reports", "state", "status").Replace(jobs)
-		other := WithName("reports")
-		Expect(apply(ctx, hclBundle(jobs, nil), WithDrops())).To(Succeed())
-		Expect(apply(ctx, hclBundle(reports, nil), other, WithDrops())).To(Succeed())
-		Expect(apply(ctx, hclBundle(jobs, nil), WithDrops())).To(Succeed())
-		const both = `SELECT to_regclass('jobs') IS NOT NULL AND to_regclass('reports') IS NOT NULL`
-		Expect(scalarOf(ctx, db, both)).To(Equal("true"))
-		Expect(apply(ctx, hclBundle(reports+strings.TrimPrefix(jobs, empty), nil), other, WithDrops())).To(Succeed())
-		Expect(apply(ctx, hclBundle(empty, nil), WithDrops())).To(Succeed())
-		Expect(scalarOf(ctx, db, both)).To(Equal("true"))
-		Expect(apply(ctx, hclBundle(reports, nil), other, WithDrops())).To(Succeed())
-		Expect(scalarOf(ctx, db, `SELECT to_regclass('jobs') IS NULL AND to_regtype('state') IS NULL AND to_regclass('reports') IS NOT NULL`)).To(Equal("true"))
-	})
-
-	It("warns and retains ownership until drops are enabled", func(ctx SpecContext) {
-		Expect(apply(ctx, hclBundle(jobsHCL(`"new"`, ""), nil))).To(Succeed())
-		empty := hclBundle(`schema "public" {}`, nil)
-		p, err := PreviewBundle(ctx, db, "postgres", empty, WithDir("db"), WithName("acme/planner"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Warnings).To(ContainElements(ContainSubstring("table public.jobs"), ContainSubstring("enum public.state")))
-		Expect(apply(ctx, empty)).To(Succeed())
-		Expect(scalarOf(ctx, db, `SELECT to_regclass('jobs') IS NOT NULL AND to_regtype('state') IS NOT NULL`)).To(Equal("true"))
-		Expect(apply(ctx, empty, WithDrops(), WithDetectDrift(false))).To(Succeed())
-		Expect(scalarOf(ctx, db, `SELECT to_regclass('jobs') IS NULL AND to_regtype('state') IS NULL`)).To(Equal("true"))
-		Expect(pending(ctx, empty, WithDrops())).To(BeEmpty())
 	})
 
 	It("keeps every member a partial table does not name, with nothing reported, even under WithDrops", func(ctx SpecContext) {
@@ -368,7 +333,7 @@ table "kept" {
 }
 `
 		mustExecAll(ctx, db, "CREATE TABLE scratch (junk text)", "CREATE TABLE ledger (entry text)", "CREATE TABLE other (value text)")
-		Expect(apply(ctx, hclBundle(hcl, nil), WithExclude("scratch", "ledger"), WithCompleteSchema())).To(Succeed())
+		Expect(apply(ctx, hclBundle(hcl, nil), WithExclude("scratch", "ledger"), WithDrops())).To(Succeed())
 
 		Expect(scalarOf(ctx, db, "SELECT string_agg(column_name, ',') FROM information_schema.columns WHERE table_name = 'scratch'")).To(Equal("junk"))
 		Expect(scalarOf(ctx, db, "SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema = 'public' AND table_name NOT LIKE 'schema_migration%'")).

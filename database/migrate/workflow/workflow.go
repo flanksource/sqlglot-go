@@ -31,18 +31,17 @@ type Options struct {
 	Project *Project
 	// Labels select the project sources to plan (see Project.Select); they replace
 	// the select of .sqlglot-go.yaml.
-	Labels                []string
-	Variables             []string
-	Routines              string
-	Definitions           string
-	BundleName            string
+	Labels      []string
+	Variables   []string
+	Routines    string
+	Definitions string
+	AllowDrops  bool
+	CSV         csvdata.Options
+	Stage       string
+	Params      map[string]string
+	ForceStage  bool
+
 	AllowEmptyDefinitions bool
-	AllowDrops            bool
-	CompleteSchema        bool
-	CSV                   csvdata.Options
-	Stage                 string
-	Params                map[string]string
-	ForceStage            bool
 }
 
 // Step is one statement of the plan, in execution order.

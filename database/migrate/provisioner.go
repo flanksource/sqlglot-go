@@ -54,7 +54,7 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 	if _, err := loadScripts(p.schemaFS, p.config); err != nil {
 		return "", err
 	}
-	if _, err := loadHCL(hclSource{Dialect: "postgres", FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != "" || p.config.allowEmptyDefinitions}); err != nil {
+	if _, err := loadHCL(hclSource{Dialect: "postgres", FS: p.schemaFS, Dir: p.config.dir, Input: p.config.input, AllowEmpty: p.config.definitions != "" || p.config.allowDrops}); err != nil {
 		return "", err
 	}
 
@@ -69,9 +69,8 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 			return "", err
 		}
 		writeFingerprintField(digest, "definitions="+definitions)
+		writeFingerprintField(digest, fmt.Sprintf("allow-empty-definitions=%t", p.config.allowEmptyDefinitions))
 	}
-	writeFingerprintField(digest, fmt.Sprintf("allow-empty-definitions=%t", p.config.allowEmptyDefinitions))
-	writeFingerprintField(digest, fmt.Sprintf("complete-schema=%t", p.config.completeSchema))
 	writeFingerprintField(digest, fmt.Sprintf("allow-drops=%t", p.config.allowDrops))
 	for _, pattern := range sortedCopy(p.config.exclude) {
 		writeFingerprintField(digest, "exclude="+pattern)

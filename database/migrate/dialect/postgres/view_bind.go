@@ -57,9 +57,6 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 	var roots []engine.ColumnRef
 	for _, f := range tables.Forcing() {
 		for _, col := range f.Columns {
-			if o := desired.Ownership; o != nil && col.Dropped == engine.DroppedTable && o.PreserveReason(migrate.DefinitionKey{Kind: "table", Name: col.Table.Name}) != "" {
-				continue
-			}
 			if col.Dropped != "" && slices.ContainsFunc(desired.Tables, func(t migrate.Table) bool { return t.Name == col.Table && t.Partial }) {
 				continue
 			}
@@ -114,17 +111,11 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 			}
 		}
 		triggers := map[migrate.Name][]string{}
-		if o := desired.Ownership; o != nil {
-			for _, drop := range o.Drops {
-				if drop.Kind == "trigger" {
-					n := migrate.Name{Schema: o.Schema, Name: drop.Name}
-					triggers[n] = append(triggers[n], drop.Member)
-				}
-			}
-		}
 		for _, d := range desired.Definitions {
 			if d.Trigger != nil {
 				triggers[d.Name] = append(triggers[d.Name], d.Trigger.Name)
+			} else if d.Drop != nil && d.Kind == "trigger" {
+				triggers[d.Name] = append(triggers[d.Name], d.Drop.Member)
 			}
 		}
 		for _, d := range desired.Definitions {
@@ -140,6 +131,11 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 		// Recompile external readers against the new outputs, including readers
 		// of functions whose return type changes. Never execute their queries.
 		for _, r := range found.refs {
+			if slices.ContainsFunc(desired.Definitions, func(d migrate.Definition) bool {
+				return d.Drop != nil && d.Name.Schema == r.schema && (r.kind == "v" && d.Kind == "view" && d.Name.Name == r.name || r.kind == "f" && d.Kind == "function" && d.Name.Name+d.Drop.Member == r.identity)
+			}) {
+				continue
+			}
 			if r.kind == "f" {
 				s.functions = append(s.functions, r.oid)
 			} else {

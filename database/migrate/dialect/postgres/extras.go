@@ -122,6 +122,9 @@ UNION ALL SELECT DISTINCT p.proname, 'function' FROM pg_proc p JOIN pg_namespace
  WHERE n.nspname = $1 AND p.prokind <> 'f' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
 UNION ALL SELECT t.typname, 'domain' FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
  WHERE n.nspname = $1 AND t.typtype = 'd'
+UNION ALL SELECT t.typname, 'extension enum' FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+ JOIN pg_depend d ON d.classid='pg_type'::regclass AND d.objid=t.oid AND d.deptype='e'
+ WHERE n.nspname = $1 AND t.typtype = 'e'
 UNION ALL SELECT t.typname, 'type' FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
  WHERE n.nspname = $1 AND ((t.typtype = 'c' AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')) OR t.typtype = 'r')`
 
@@ -153,6 +156,10 @@ func (backend) Extras(ctx context.Context, q engine.Querier, schemaName string) 
 		return extras, fmt.Errorf("inspect other objects: %w", err)
 	}
 	for _, o := range others {
+		if o[1] == "extension enum" {
+			extras.ExternalEnums = append(extras.ExternalEnums, o[0])
+			continue
+		}
 		extras.Refusals = append(extras.Refusals, engine.Refusal{
 			Object: migrate.Name{Schema: schemaName, Name: o[0]}, Member: o[1], Reason: fmt.Sprintf("%s objects are not managed", o[1]),
 		})

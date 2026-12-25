@@ -305,9 +305,9 @@ The [migration packages](migrate/README.md) compare typed SQL Server snapshots a
 
 The [standalone database packages](database/README.md) own live schema inspection, HCL/script migration engines, and reviewed PostgreSQL, SQLite and SQL Server execution. The CLI exposes `schema inspect`, `migrate plan` and `migrate apply`. commons-db retains compatible APIs through shims. Run `go run ./examples/database` for a disposable SQLite plan/apply example.
 
-For PostgreSQL, [WithDefinitions](database/migrate/README.md#postgresql-sql-definitions) and `migrate plan --bundle ./db --definitions definitions` manage functions, views, triggers and function permissions alongside HCL tables. Removing a function, view or trigger from SQL or HCL drops it on the next apply if this bundle is its last recorded owner. Give bundles sharing a schema distinct, stable names with `WithName` or `--bundle-name`.
+For PostgreSQL, [WithDefinitions](database/migrate/README.md#postgresql-sql-definitions) and `migrate plan --bundle ./db --definitions definitions` manage functions, views, triggers and function permissions alongside HCL tables.
 
-**PostgreSQL `WithDrops()` now respects bundle ownership.** It drops omitted tables and enums only when this bundle is their last recorded owner. It still drops omitted columns of complete tables. To restore schema-wide table and enum removal, use `WithCompleteSchema()` or `--complete-schema`.
+**Review the first PostgreSQL plan before applying.** Passing `--definitions` or declaring even one HCL function or view plans drops for all omitted ordinary functions, views and triggers in the managed schema, even without `--allow-drops`. This includes objects created by hand or by scripts. Declare triggers in SQL. If apps share a schema, combine their declarations in one bundle. With neither input, the bundle leaves these definitions alone.
 
 [PostgreSQL table properties](database/migrate/README.md#postgresql-table-properties) let HCL manage foreign key timing, `unlogged`, `fillfactor` and `autovacuum_*`. Omit a property to leave it alone. Use `fillfactor = null` inside `storage_params` to reset that parameter.
 

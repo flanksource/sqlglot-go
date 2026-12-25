@@ -110,7 +110,9 @@ table "items" {
 
 PostgreSQL and SQLite bundles use PostgreSQL-shaped HCL and declare `schema "public" {}`. PostgreSQL remaps that declaration when you pass `--schema`. SQLite projects supported HCL types and constraints onto `main`. With `--desired`, supply HCL in the target dialect and declare the target schema directly.
 
-Bundle variables are declared with HCL `variable` blocks and supplied with repeatable `--var 'name=HCL-literal'` flags, for example `--var 'label="Inventory"'`. A bundle preserves omitted tables by default. On PostgreSQL, `--allow-drops` removes omitted tables and enums only when this bundle is their last recorded owner. `--complete-schema` removes them regardless of ownership. A table a bundle declares is complete unless its block says `partial = true`: the omitted columns, indexes, keys and checks of a complete table appear as destructive changes to review, and a partial table keeps them. Treat a `--desired` file as the complete desired schema. Its omissions can generate drops without `--allow-drops`.
+Bundle variables are declared with HCL `variable` blocks and supplied with repeatable `--var 'name=HCL-literal'` flags, for example `--var 'label="Inventory"'`. A bundle preserves omitted tables unless you pass `--allow-drops`. A table a bundle declares is complete unless its block says `partial = true`: the omitted columns, indexes, keys and checks of a complete table appear as destructive changes to review, and a partial table keeps them. Treat a `--desired` file as the complete desired schema. Its omissions can generate drops without `--allow-drops`.
+
+**On PostgreSQL, review the first plan carefully.** `--definitions DIR` or one HCL function or view makes the bundle responsible for all functions, views and triggers in the managed schema. Even without `--allow-drops`, the first apply can drop objects created by hand or by scripts. Combine all apps' declarations in one bundle per schema. See [PostgreSQL definitions](./migrate/hcl-reference#postgresql-definitions).
 
 Plan against the existing database. The summary goes to stderr and the plan file to `.sqlglot-go/plan.json`; inspect it with `jq`.
 

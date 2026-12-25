@@ -50,6 +50,13 @@ func EvalHCL(p *hclparse.Parser, input map[string]cty.Value) (*schema.Realm, mig
 	var declarations migrate.Schema
 	for _, path := range slices.Sorted(maps.Keys(p.Files())) {
 		body := p.Files()[path].Body.(*hclsyntax.Body)
+		// Atlas silently ignores trigger blocks. Treating one as absent could
+		// now drop the very trigger the file was trying to keep.
+		for _, b := range body.Blocks {
+			if b.Type == "trigger" || b.Type == "table" && slices.ContainsFunc(b.Body.Blocks, func(child *hclsyntax.Block) bool { return child.Type == "trigger" }) {
+				return nil, declarations, fmt.Errorf("%s: PostgreSQL triggers require CREATE TRIGGER in SQL definitions (WithDefinitions or --definitions)", b.DefRange())
+			}
+		}
 		body.Blocks = slices.DeleteFunc(body.Blocks, func(b *hclsyntax.Block) bool {
 			if b.Type == "view" || b.Type == "materialized" || b.Type == "function" {
 				blocks = append(blocks, b)

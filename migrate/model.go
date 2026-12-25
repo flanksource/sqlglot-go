@@ -1,81 +1,17 @@
 package migrate
 
-import "slices"
-
 type Name struct {
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
 }
 
 type Schema struct {
-	Tables      []Table              `json:"tables"`
-	Definitions []Definition         `json:"definitions"`
-	Ownership   *DefinitionOwnership `json:"ownership,omitempty"`
-	Sequences   []Sequence           `json:"sequences,omitempty"`
-	TableTypes  []TableType          `json:"tableTypes,omitempty"`
+	Tables      []Table      `json:"tables"`
+	Definitions []Definition `json:"definitions"`
+	Sequences   []Sequence   `json:"sequences,omitempty"`
+	TableTypes  []TableType  `json:"tableTypes,omitempty"`
 	// Native is a dialect's own lossless description of the schema (Atlas HCL) when the fields above cannot hold it; the fields are then a projection of the same objects.
 	Native string `json:"native,omitempty"`
-}
-
-// DefinitionKey identifies one object in a bundle's schema. Member is the
-// canonical input signature of a function or the trigger name on a relation.
-type DefinitionKey struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Member string `json:"member,omitempty"`
-}
-
-// TriggerOwner identifies a claim that DROP TABLE would implicitly remove.
-type TriggerOwner struct {
-	Table   string `json:"table"`
-	Trigger string `json:"trigger"`
-	Scope   string `json:"scope"`
-}
-
-// DefinitionOwnership binds a bundle plan to the ownership read from the
-// target. Only the last owner can remove an object.
-type DefinitionOwnership struct {
-	Schema         string           `json:"schema"`
-	Scope          string           `json:"scope"`
-	Baseline       string           `json:"baseline"`
-	AllowDrops     bool             `json:"allowDrops,omitempty"`
-	CompleteSchema bool             `json:"completeSchema,omitempty"`
-	Previous       []DefinitionKey  `json:"previous,omitempty"`
-	PreviousSQL    []DefinitionKey  `json:"previousSQL,omitempty"`
-	Shared         []DefinitionKey  `json:"shared,omitempty"`
-	OtherTriggers  []TriggerOwner   `json:"otherTriggers,omitempty"`
-	Declared       []DefinitionKey  `json:"declared,omitempty"`
-	DeclaredSQL    []DefinitionKey  `json:"declaredSQL,omitempty"`
-	Drops          []DefinitionDrop `json:"drops,omitempty"`
-	DroppedTables  []string         `json:"droppedTables,omitempty"`
-	DroppedEnums   []string         `json:"droppedEnums,omitempty"`
-}
-
-func (o *DefinitionOwnership) Changed() bool {
-	return !slices.Equal(o.Previous, o.Declared) || !slices.Equal(o.PreviousSQL, o.DeclaredSQL) || len(o.DroppedTables) != 0 || len(o.DroppedEnums) != 0
-}
-
-// PreserveReason applies to whole tables and enums. The same policy must
-// govern the drop and any dependent rebuilds it would force.
-func (o *DefinitionOwnership) PreserveReason(key DefinitionKey) string {
-	if o.CompleteSchema {
-		return ""
-	}
-	switch {
-	case !slices.Contains(o.Previous, key):
-		return "this bundle has no ownership record for it"
-	case !o.AllowDrops:
-		return "this bundle no longer declares it; use WithDrops or --allow-drops to release ownership"
-	case slices.Contains(o.Shared, key):
-		return "another bundle still owns it"
-	}
-	return ""
-}
-
-type DefinitionDrop struct {
-	DefinitionKey
-	SQL     string          `json:"sql"`
-	Readers []DefinitionKey `json:"readers,omitempty"`
 }
 
 // TableType is a CREATE TYPE ... AS TABLE user-defined table type. SQL Server
@@ -188,10 +124,26 @@ type Check struct {
 	// NotForReplication is read from a live check so a rebuild keeps it; the diff does not compare it.
 	NotForReplication bool `json:"notForReplication,omitempty"`
 }
+
+// DefinitionKey identifies a PostgreSQL dependency within one schema. Member
+// holds the input signature of a function or the trigger name on a relation.
+type DefinitionKey struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Member string `json:"member,omitempty"`
+}
+
+type DefinitionDrop struct {
+	Member  string          `json:"member,omitempty"`
+	Readers []DefinitionKey `json:"readers,omitempty"`
+}
+
 type Definition struct {
 	Name Name   `json:"name"`
 	Kind string `json:"kind"`
 	SQL  string `json:"sql"`
+	// Drop marks a live definition omitted from the bundle. SQL is its live DDL.
+	Drop *DefinitionDrop `json:"drop,omitempty"`
 	// CreateSQL retains a PostgreSQL file declaration separately from its
 	// catalog body. Comments are resolved to overloads in the shadow.
 	CreateSQL string       `json:"createSQL,omitempty"`

@@ -93,14 +93,6 @@ func Apply(ctx context.Context, db *sql.DB, req ApplyRequest) (_ Result, returnE
 	if err := checkCapabilities(ctx, d, db, req.Artifact); err != nil {
 		return result, err
 	}
-	// Adoption and relinquishing a shared or already absent object can be
-	// the entire apply. Use the same locked session even without DDL.
-	if len(req.Artifact.Units) == 0 && req.Artifact.Desired.Ownership != nil {
-		u := Unit{ID: "ownership", Transactional: true, Objects: schemaObjects(req.Artifact.Desired)}
-		ur, err := applyUnit(ctx, db, d, req, u, progress)
-		result.Outcome = ur.Outcome
-		return result, err
-	}
 	ran := false
 	for i, u := range req.Artifact.Units {
 		subject := unitObjectNames(u.Objects)
@@ -161,20 +153,11 @@ func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u U
 			}
 		}
 	}()
-	ownership := req.Artifact.Desired.Ownership
-	s, err := d.Open(ctx, conn, SessionOptions{LockTimeout: req.LockTimeout, Unit: u.ID, Transactional: u.Transactional, Ownership: ownership})
+	s, err := d.Open(ctx, conn, SessionOptions{LockTimeout: req.LockTimeout, Unit: u.ID, Transactional: u.Transactional})
 	if err != nil {
 		return res, fmt.Errorf("open migration session for %s: %w", subject, err)
 	}
-	var commit bool
-	if len(u.Changes) == 0 {
-		res.Outcome = AlreadyApplied
-	} else {
-		commit, err = runUnit(ctx, d, s, req.Artifact, u, &res, progress)
-	}
-	if err == nil && ownership != nil && ownership.Changed() && !s.OwnershipApplied {
-		commit = true
-	}
+	commit, err := runUnit(ctx, d, s.Q, req.Artifact, u, &res, progress)
 	if ferr := s.Finish(ctx, commit); ferr != nil {
 		if commit {
 			res.Outcome = CommitUnknown
@@ -193,8 +176,7 @@ func applyUnit(ctx context.Context, db *sql.DB, d Dialect, req ApplyRequest, u U
 
 // runUnit classifies the unit, runs its preconditions and statements, and
 // checks the postcondition. It reports whether the work may be committed.
-func runUnit(ctx context.Context, d Dialect, session UnitSession, a Artifact, u Unit, res *UnitResult, progress schemaApplyProgress) (commit bool, err error) {
-	q := session.Q
+func runUnit(ctx context.Context, d Dialect, q Querier, a Artifact, u Unit, res *UnitResult, progress schemaApplyProgress) (commit bool, err error) {
 	state, err := classifyUnit(ctx, d, q, a, u)
 	if err != nil {
 		return false, err
@@ -202,9 +184,6 @@ func runUnit(ctx context.Context, d Dialect, session UnitSession, a Artifact, u 
 	if state == UnitApplied {
 		res.Outcome = AlreadyApplied
 		return false, nil
-	}
-	if session.OwnershipApplied {
-		return false, fmt.Errorf("definition ownership changed since preview for %s; plan again", unitObjectNames(u.Objects))
 	}
 	if err = runPreconditions(ctx, q, u, progress); err != nil {
 		return false, err

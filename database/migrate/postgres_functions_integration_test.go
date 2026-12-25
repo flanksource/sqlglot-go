@@ -38,21 +38,24 @@ table "person" {
 	var db *sql.DB
 	var dsn string
 	BeforeEach(func(ctx SpecContext) { dsn, db = newPostgresDatabase(ctx) })
-	apply := func(ctx SpecContext, hcl string) error { return Apply(ctx, dsn, hclBundle(hcl, nil), WithDir("db")) }
-	preview := func(ctx SpecContext, hcl string) Preview {
-		p, err := PreviewBundle(ctx, db, "postgres", hclBundle(hcl, nil), WithDir("db"))
+	apply := func(ctx SpecContext, hcl string, extra ...Option) error {
+		return Apply(ctx, dsn, hclBundle(hcl, nil), append([]Option{WithDir("db")}, extra...)...)
+	}
+	preview := func(ctx SpecContext, hcl string, extra ...Option) Preview {
+		p, err := PreviewBundle(ctx, db, "postgres", hclBundle(hcl, nil), append([]Option{WithDir("db")}, extra...)...)
 		Expect(err).NotTo(HaveOccurred())
 		return p
 	}
 	DescribeTable("copies undeclared dependencies", func(ctx SpecContext, setup, query string) {
 		mustExecAll(ctx, db, setup)
+		external := WithExclude("accumulate", "matches", "price*")
 		hcl := people + `view "report" {
  schema = schema.public
  body = "` + query + `"
 }`
-		Expect(preview(ctx, hcl).Artifact.Units).NotTo(BeEmpty())
-		Expect(apply(ctx, hcl)).To(Succeed())
-		Expect(preview(ctx, hcl).Artifact.Units).To(BeEmpty())
+		Expect(preview(ctx, hcl, external).Artifact.Units).NotTo(BeEmpty())
+		Expect(apply(ctx, hcl, external)).To(Succeed())
+		Expect(preview(ctx, hcl, external).Artifact.Units).To(BeEmpty())
 	},
 		Entry("primary keys", `CREATE TABLE source (id int, tenant int, label text, PRIMARY KEY (tenant,id))`, `SELECT id, label FROM source GROUP BY tenant,id`),
 		Entry("column collations", `CREATE TABLE source (label text COLLATE "C")`, `SELECT label FROM source`),
@@ -73,7 +76,7 @@ table "person" {
  schema = schema.public
  body = "SELECT doc FROM source"
 }`
-		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(hcl, nil), WithDir("db"))
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(hcl, nil), WithDir("db"), WithExclude("source"))
 		Expect(err).To(MatchError(ContainSubstring("text search configuration public.custom_search")))
 	})
 	It("does not start a shadow for plain tables or identical stored expressions", func(ctx SpecContext) {
@@ -309,7 +312,7 @@ view "names" {
 		Expect(apply(ctx, people+fn)).To(Succeed())
 		Expect(scalarOf(ctx, db, `SELECT to_regprocedure('person_name(varchar)') IS NULL AND to_regprocedure('person_name(integer)') IS NOT NULL`)).To(Equal("true"))
 		Expect(apply(ctx, people)).To(Succeed())
-		Expect(scalarOf(ctx, db, `SELECT to_regprocedure('person_name(integer)') IS NULL`)).To(Equal("true"))
+		Expect(scalarOf(ctx, db, `SELECT to_regprocedure('person_name(integer)') IS NOT NULL`)).To(Equal("true"))
 	})
 	DescribeTable("orders new views, calls and SQL readers", func(ctx SpecContext, reverse bool) {
 		hcl := people + fn + view
@@ -363,8 +366,8 @@ function "first_label" {
 	}, Entry("invalid function", people+strings.Replace(fn, "SELECT name", "SELECT nonexistent", 1), "nonexistent"), Entry("invalid view", people+fn+strings.Replace(view, "(id)", "(missing)", 1), "missing"))
 	It("checks dependent views against a new function before applying", func(ctx SpecContext) {
 		mustExecAll(ctx, db, "CREATE VIEW names AS SELECT 1 AS label", "CREATE VIEW external_reader AS SELECT * FROM names")
-		Expect(preview(ctx, people+fn+view).Warnings).To(BeEmpty())
-		Expect(apply(ctx, people+fn+view)).To(Succeed())
+		Expect(preview(ctx, people+fn+view, WithExclude("external_*")).Warnings).To(BeEmpty())
+		Expect(apply(ctx, people+fn+view, WithExclude("external_*"))).To(Succeed())
 		mustExecAll(ctx, db, "INSERT INTO person VALUES (1, 'Ada')")
 		Expect(scalarOf(ctx, db, "SELECT label FROM external_reader")).To(Equal("Ada"))
 	})

@@ -16,11 +16,8 @@ func preservedBecause(c migrate.Change, req PlanRequest) string {
 	if c.Action != actionDrop {
 		return ""
 	}
-	if o := req.Desired.Ownership; o != nil && o.Schema == c.Object.Schema && (c.Kind == "table" || c.Kind == "enum") {
-		return o.PreserveReason(migrate.DefinitionKey{Kind: c.Kind, Name: c.Object.Name})
-	}
-	if o := req.Desired.Ownership; o != nil && o.Schema == c.Object.Schema && slices.ContainsFunc(o.Drops, func(drop migrate.DefinitionDrop) bool {
-		return drop.Kind == c.Kind && drop.Name == c.Object.Name && drop.Member == c.Member
+	if slices.ContainsFunc(req.Desired.Definitions, func(d migrate.Definition) bool {
+		return d.Drop != nil && d.Name == c.Object && d.Kind == c.Kind && d.Drop.Member == c.Member
 	}) {
 		return ""
 	}

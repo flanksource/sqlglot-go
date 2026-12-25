@@ -81,6 +81,12 @@ Use `unlogged = false` to restore logging. **Changing persistence rewrites the e
 
 Use `migrate.Apply(ctx, dsn, schemaFS, migrate.WithDefinitions("definitions"))` or `sqlglot migrate plan --bundle . --definitions definitions --dsn ...` to manage ordinary views, functions, triggers and function permissions alongside HCL tables. The directory is relative to the bundle filesystem root, independent of `WithDir`. Its `.sql` files describe desired state and never run as scripts.
 
+**Review the plan before the first apply.** `WithDefinitions` or a single HCL function or view makes the bundle the complete list of functions, views and triggers in the managed schema. Declare triggers in SQL. Even without `WithDrops()`, the first apply can drop objects created by hand, by other apps or by run-once scripts. Combine all apps' declarations for a shared schema in one bundle. With neither input, the bundle leaves definitions alone so run-once scripts need not recreate them.
+
+Removal never uses `CASCADE` or targets another schema. It skips extension members, `schema_migration_*` objects, unsupported kinds, `WithExclude` matches and triggers on excluded or `partial = true` tables. If a dependency blocks a drop, update it first. Applying a saved plan checks the live definitions again; replan if they changed.
+
+If the directory passed to `WithDefinitions` is missing or empty and the plan would drop definitions, the migration stops before any writes. Use `WithAllowEmptyDefinitions()` or `--allow-empty-definitions` only for an intentional removal. This does not authorize table or enum drops.
+
 ```sql
 -- definitions/person_name.sql
 CREATE OR REPLACE FUNCTION public.person_name(person_id integer)
@@ -109,19 +115,11 @@ Apply rejects unsupported statements, wrong schemas and duplicate views or trigg
 
 As with HCL, preview and plan never run scripts. They use the current database and can report a missing dependency until its pre-script has run.
 
-**Removing a function, view or trigger from a bundle drops it on the next apply.** This applies to both SQL and HCL, without `WithDrops()`. Removing only `GRANT` and `REVOKE` statements leaves existing permissions alone.
-
-Give each bundle in a schema a stable, distinct `WithName("billing")` or `--bundle-name billing`. The default is `WithDir` or `default` at the bundle root. The first apply after upgrade records the declarations it sees, including matching live objects, without removing older definitions. Later applies drop only objects that this scope recorded and no other scope still declares. The schema transaction updates `schema_migration_definitions` alongside the DDL. Plan and preview never update it. If ownership changes after you save a plan, make a new plan.
-
-Functions match by name and input types, triggers by relation and trigger name. Moving a declaration between files or between HCL and SQL preserves ownership. Changing input types removes the old overload. Review the live definition in the plan: manual edits do not prevent removal. Drops never use `CASCADE`. If an external object depends on a removal, update that object first.
-
-If you omit `WithDefinitions` or `--definitions`, or the directory is missing or contains no declarations, the bundle refuses to remove previously recorded SQL objects before writing anything. To remove them intentionally, use `WithAllowEmptyDefinitions()` or `--allow-empty-definitions` for that migration. Moving all declarations into HCL needs no override.
-
-**A bundle that has recorded tables or enums must keep at least one `.hcl` file.** Without one, plan, preview and apply stop before any pre-script runs, even with `WithAllowEmptyDefinitions()` or `WithCompleteSchema()`. To remove all your tables and enums, keep a file containing only `schema "public" {}` and enable `WithDrops()`. SQL-only bundles need no HCL file.
+Edit the `CREATE` statement to change an object. Functions match by name and input types, triggers by relation and trigger name. Changing input types removes the old overload unless you still declare it. Removing only `GRANT` and `REVOKE` statements leaves existing permissions alone.
 
 ## PostgreSQL views
 
-Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. The [bundle ownership rules](#postgresql-sql-definitions) also apply to HCL views.
+Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. The [definition removal rules](#postgresql-sql-definitions) also apply to HCL views.
 
 ```hcl
 schema "public" {}
@@ -173,7 +171,7 @@ Table-only bundles skip the shadow database when there are no differing expressi
 
 By default, the planner detects the target's major version. `embedded-postgres` downloads that version on first use and caches the binary archive. Each operation that needs a shadow uses a fresh cluster and removes it afterward. For offline use, root processes or extra extensions, pass `WithShadowDatabaseURL(url)` to `PreviewBundle` and `Apply`, set `SQLGLOT_SHADOW_DATABASE_URL`, or use `--shadow-database-url` on the CLI. Use a dedicated, empty database with the target's major version and the required extensions available. The planner rejects the target itself and rolls back the shadow transaction on success, error and cancellation.
 
-The planner matches [functions](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and preserves unrecorded overloads. Preview validates views against the desired signatures, including return type changes and argument defaults. Removing a default requires a guarded rebuild. When a bundle manages definitions, `Apply` runs tables, functions, views and triggers in one transaction. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
+The planner matches [functions](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types. Preview validates views against the desired signatures, including return type changes and argument defaults. Removing a default requires a guarded rebuild. When a bundle manages definitions, `Apply` runs tables, functions, views and triggers in one transaction. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
 
 ## Portable canonical HCL
 
@@ -333,15 +331,9 @@ A table declaration is complete unless its `table` block says `partial = true` (
 
 The reviewed plan (`workflow.Plan`, `PreviewBundle` with `WithReviewedPlan()`) holds the drops of every undeclared member of a complete table as destructive changes to acknowledge. The unreviewed `Apply`, `PreviewBundle` without that option and `PendingSQLServer` have nobody to acknowledge them, so they run every planned change except the drop of a column, which holds data. Dropping an undeclared index, key, foreign key, check or default is executed. Each column left in place is reported every time the schema is planned, as a log warning from `Apply` and in `Preview.Warnings` and `SQLServerPending.Warnings`, naming the table and column and how to settle it: declare the column, mark the table `partial = true`, or apply with `WithDrops()` (SQL Server bundles do not support `WithDrops`, so only the first two are offered). If leaving a column drop out makes another change unappliable, the apply fails with the engine's message instead of running a partial plan. `Preview.Artifact` then holds only what would run, and no change when nothing is left.
 
-**PostgreSQL `WithDrops()` / `--allow-drops` no longer treats the bundle as the complete schema.** The first apply after upgrade records the tables and enums each scope declares and drops none of them. Later, if you omit a table or enum:
+`WithDrops()` makes the bundle the complete description of its schema: drops are planned for every undeclared table, type and column of a complete table, and the unreviewed `Apply` acknowledges them all, including column drops. On SQLite it inspects all user tables, so user tables omitted from the bundle are removed. The bundle's own `schema_migration_*` tables are never dropped. A rename represented by Atlas as a column removal and addition is a drop and an add of a column, so the old column is dropped in a complete table; this API does not infer rename mappings.
 
-- Without `WithDrops()`, the bundle warns and keeps both the object and its ownership record. You can enable drops later.
-- With `WithDrops()`, the bundle releases its record and drops the object only if no other scope owns it. It warns about unrecorded objects and leaves them alone. Omitted columns of declared, non-partial tables still drop.
-- `WithCompleteSchema()` / `--complete-schema` includes `WithDrops()` and restores the previous behavior. It drops every undeclared table and enum, even on the first apply and even if another bundle owns it. Use this only when one bundle manages the whole schema.
-
-PostgreSQL automatically removes a table's triggers when it drops the table. If another bundle owns a trigger, `WithDrops()` refuses the table drop and names the trigger and its owner. `WithCompleteSchema()` warns and proceeds. Triggers owned only by this bundle and unrecorded triggers go with the table.
-
-On SQLite, `WithDrops()` still removes all omitted user tables. The bundle's own `schema_migration_*` tables are never dropped. Atlas can represent a column rename as a drop and an add, so the old column and its data can be lost. This API does not infer rename mappings.
+On PostgreSQL, `WithDrops()` (`--allow-drops`) refuses to drop tables or enums if the bundle contains no `.hcl` file, even with `WithAllowEmptyDefinitions()`. To drop them all intentionally, keep an HCL file containing only `schema "public" {}` and enable `WithDrops()`.
 
 `WithExclude(...)` hides objects from the plan on both sides (live and declared), so they are neither created, altered nor dropped, even under `WithDrops()`.
 

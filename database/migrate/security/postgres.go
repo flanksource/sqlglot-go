@@ -184,10 +184,7 @@ func (postgres) inspect(ctx context.Context, q querier, req inspectRequest) (Sta
 		return state, fmt.Errorf("security: read database: %w", err)
 	}
 	var err error
-	// The schema step creates the ownership ledger after security planning.
-	// Wildcard grants must never expand to this internal table on replay.
-	if state.Tables, err = queryStrings(ctx, q, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname <> 'schema_migration_definitions'`, req.Schema); err != nil {
+	if state.Tables, err = queryStrings(ctx, q, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')`, req.Schema); err != nil {
 		return state, fmt.Errorf("security: list tables: %w", err)
 	}
 	if state.Sequences, err = queryStrings(ctx, q, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S'`, req.Schema); err != nil {

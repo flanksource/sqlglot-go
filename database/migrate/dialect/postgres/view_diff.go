@@ -15,7 +15,6 @@ type definitionDiff struct {
 	engine.Diff
 	changes     []migrate.Change
 	definitions map[string]migrate.Definition
-	removals    map[string]migrate.DefinitionDrop
 }
 
 func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff, error) {
@@ -24,18 +23,11 @@ func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff
 		return nil, err
 	}
 	p := &definitionDiff{Diff: tables, definitions: map[string]migrate.Definition{}}
-	if o := desired.Ownership; o != nil {
-		p.removals = make(map[string]migrate.DefinitionDrop)
-		for _, drop := range o.Drops {
-			id, _ := json.Marshal([]string{"drop", drop.Kind, o.Schema, drop.Name, drop.Member})
-			c := migrate.Change{ID: string(id), Object: migrate.Name{Schema: o.Schema, Name: drop.Name}, Action: "drop", Kind: drop.Kind, Member: drop.Member, Destructive: true, Reason: "Removing recorded definition: " + drop.SQL}
-			p.changes = append(p.changes, c)
-			p.removals[c.ID] = drop
-		}
-	}
 	for _, d := range desired.Definitions {
 		action, member := "add", ""
 		switch {
+		case d.Drop != nil:
+			action, member = "drop", d.Drop.Member
 		case d.Trigger != nil:
 			b := d.Trigger.Binding
 			if b == nil {
@@ -78,6 +70,9 @@ func diffViews(current, desired migrate.Schema, tables engine.Diff) (engine.Diff
 			return nil, err
 		}
 		c := migrate.Change{ID: string(id), Object: d.Name, Action: action, Kind: d.Kind, Member: member}
+		if d.Drop != nil {
+			c.Destructive, c.Reason = true, "Removing undeclared definition: "+d.SQL
+		}
 		p.changes = append(p.changes, c)
 		p.definitions[c.ID] = d
 	}
@@ -137,7 +132,7 @@ func (p *definitionDiff) Lower(selection []string, rebuilds []engine.Rebuild) ([
 			return nil, fmt.Errorf("select the declared view %s with the change that rebuilds it", atlasdriver.NameString(r.Dependent.Table))
 		}
 	}
-	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { return p.definitions[id].Kind != "" || p.removals[id].Kind != "" })
+	tables := slices.DeleteFunc(slices.Clone(selection), func(id string) bool { return p.definitions[id].Kind != "" })
 	ops, err := p.Diff.Lower(tables, rebuilds)
 	if err != nil {
 		return nil, err

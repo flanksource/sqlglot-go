@@ -19,15 +19,12 @@ import (
 type schemaStep struct {
 	Dialect string
 	// Schema is the one schema the step manages in the database.
-	Schema          string
-	Desired         native.Schema
-	DefinitionHash  string
-	DefinitionScope string
-	MissingHCL      bool
-	GuardEmpty      bool
-	// AllowDrops inspects the whole schema to report unowned objects.
-	AllowDrops     bool
-	CompleteSchema bool
+	Schema         string
+	Desired        native.Schema
+	DefinitionHash string
+	Removals       postgres.RemovalScope
+	// AllowDrops widens the scope from the declared objects to the whole schema.
+	AllowDrops bool
 	// Exclude hides objects from inspection (Atlas glob patterns); the desired
 	// schema has already had them removed.
 	Exclude []string
@@ -42,29 +39,11 @@ func (s schemaStep) scope() engine.Scope {
 	return engine.Scope{Mode: engine.ScopeDeclared, Schemas: []string{s.Schema}}
 }
 
-func (s schemaStep) loadOwnership(ctx context.Context, db engine.Querier) (*native.DefinitionOwnership, error) {
-	o, err := postgres.BundleOwnership(ctx, db, s.Schema, s.DefinitionScope, s.Desired, s.GuardEmpty, s.AllowDrops, s.CompleteSchema)
-	if err != nil || o == nil || !s.MissingHCL {
-		return o, err
-	}
-	// The synthetic schema for SQL-only bundles is not a removal request.
-	for _, key := range o.Previous {
-		if key.Kind == "table" || key.Kind == "enum" {
-			return nil, fmt.Errorf("no .hcl files found: scope %q owns %s %q; to remove all tables and enums, keep an .hcl file with the schema block", o.Scope, key.Kind, key.Name)
-		}
-	}
-	return o, nil
-}
-
 // plan reads the live schema and the dependents the planned changes force, and
 // plans the changes the scope allows, limited to the selection.
 func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection changeSelection) (engine.Artifact, error) {
-	if s.DefinitionScope != "" {
-		ownership, err := s.loadOwnership(ctx, db)
-		if err != nil {
-			return engine.Artifact{}, err
-		}
-		s.Desired.Ownership = ownership
+	if err := s.Removals.AddRemovals(ctx, db, s.Schema, &s.Desired, s.Exclude); err != nil {
+		return engine.Artifact{}, err
 	}
 	artifact, err := engine.PlanLive(atlasdriver.WithExclude(ctx, s.Exclude), db, engine.PlanLiveRequest{
 		Dialect: s.Dialect, Scope: s.scope(), Desired: s.Desired, Selection: selection.IDs, SelectNone: selection.None,
@@ -75,8 +54,11 @@ func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection chang
 	// A trigger can target an existing table outside the HCL. Complete scope
 	// must not silently remove that table and its declared trigger together.
 	for _, change := range artifact.Changes {
-		if change.Action != "drop" || change.Kind != "table" {
+		if s.Dialect != postgres.Name || change.Action != "drop" || change.Kind != "table" {
 			continue
+		}
+		if err := postgres.CheckTableDrop(ctx, db, change.Object, s.Exclude); err != nil {
+			return engine.Artifact{}, err
 		}
 		for _, d := range s.Desired.Definitions {
 			if d.Trigger != nil && change.Object == d.Name {
@@ -116,10 +98,7 @@ func (s schemaStep) applySelection(ctx context.Context, db *sql.DB, selected unr
 		log.Warnf("%s", warning)
 	}
 	artifact := *selected.Artifact
-	for _, warning := range artifact.Warnings {
-		log.Warnf("%s", warning)
-	}
-	if len(artifact.Units) == 0 && (artifact.Desired.Ownership == nil || !artifact.Desired.Ownership.Changed()) {
+	if len(artifact.Units) == 0 {
 		log.Debugf("No schema changes detected")
 		return nil
 	}

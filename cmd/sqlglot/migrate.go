@@ -44,42 +44,40 @@ func (o TargetOptions) open(ctx context.Context, readOnly bool) (dbtarget.Connec
 
 type MigrationOptions struct {
 	TargetOptions
-	SQLRoot               string            `json:"-" flag:"sql-root" help:"Project directory for SQL references when applying a saved plan (defaults to the discovered project, CLI only)"`
-	Target                string            `json:"target,omitempty" flag:"target" help:"Target alias defined in .sqlglot-go.yaml"`
-	Bundle                string            `json:"bundle,omitempty" flag:"bundle" help:"Directory containing HCL and SQL files (CLI only)"`
-	CSVRoot               string            `json:"csv-root,omitempty" flag:"csv-root" help:"Directory containing CSV migration sources (CLI only)"`
-	Country               []string          `json:"country,omitempty" flag:"-" help:"CSV country layer filter"`
-	Environment           []string          `json:"env,omitempty" flag:"-" help:"CSV environment layer filter"`
-	Layer                 []string          `json:"layer,omitempty" flag:"layer" split:"false" help:"Filter a CSV layer as NAME=FILTER (repeatable)"`
-	LayerFilters          map[string]string `json:"layerFilters,omitempty" flag:"-"`
-	CSVPhase              string            `json:"csvPhase,omitempty" flag:"csv-phase" help:"Select pre-rules or post-rules CSV tables (both by default)"`
-	Stage                 string            `json:"stage,omitempty" flag:"stage" help:"Deployment stage defined in .sqlglot-go.yaml"`
-	Params                []string          `json:"params,omitempty" flag:"param" split:"false" help:"SQL template parameter as name=value (repeatable)"`
-	ForceStage            bool              `json:"forceStage,omitempty" flag:"force-stage" help:"Plan every script selected by the deployment stage"`
-	Desired               string            `json:"desired,omitempty" flag:"desired" help:"Desired HCL or snapshot JSON file (CLI only)"`
-	Output                string            `json:"out,omitempty" flag:"out" help:"Plan file to write (CLI only, default .sqlglot-go/plan.json)"`
-	Paths                 []string          `json:"paths,omitempty" args:"true" split:"false" help:"SQL or HCL source files and directories (plan, apply -y) or a saved plan file (apply, review). CLI only"`
-	Acks                  []string          `json:"ack,omitempty" flag:"ack" split:"false" help:"Acknowledged destructive change IDs, as listed in the plan's acks"`
-	LockTimeout           string            `json:"lock-timeout,omitempty" flag:"lock-timeout" default:"5s" help:"Maximum migration lock wait"`
-	Labels                []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select by label as key=pattern, !key=pattern or ?key=pattern (allows an absent label). Replaces project select"`
-	Variables             []string          `json:"var,omitempty" flag:"var" split:"false" help:"Bundle variable as name=HCL-literal"`
-	Routines              string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
-	Definitions           string            `json:"definitions,omitempty" flag:"definitions" help:"PostgreSQL definitions directory. Removing a function, view or trigger drops it when this bundle is its last owner"`
-	BundleName            string            `json:"bundle-name,omitempty" flag:"bundle-name" help:"Stable bundle name for migration ownership (default: default)"`
-	AllowEmptyDefinitions bool              `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow removal of recorded SQL definitions when --definitions is omitted or empty. Recorded tables and enums still require an HCL file"`
-	AllowDrops            bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Drop omitted columns of complete tables and, on PostgreSQL, omitted tables and enums last owned by this bundle"`
-	CompleteSchema        bool              `json:"complete-schema,omitempty" flag:"complete-schema" help:"Include --allow-drops and drop all undeclared tables and enums, even those owned by other bundles"`
-	Source                workflow.Source   `json:"source" flag:"-"`
-	ArtifactContent       json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
-	project               *workflow.Project
-	sqlFiles              fs.FS
-	csvProjectDir         string
-	autoApprove           bool
-	progress              func(string)
-	resolve               dbtarget.ResolveConnection
-	sourceMessages        io.Writer
+	SQLRoot         string            `json:"-" flag:"sql-root" help:"Project directory for SQL references when applying a saved plan (defaults to the discovered project, CLI only)"`
+	Target          string            `json:"target,omitempty" flag:"target" help:"Target alias defined in .sqlglot-go.yaml"`
+	Bundle          string            `json:"bundle,omitempty" flag:"bundle" help:"Directory containing HCL and SQL files (CLI only)"`
+	CSVRoot         string            `json:"csv-root,omitempty" flag:"csv-root" help:"Directory containing CSV migration sources (CLI only)"`
+	Country         []string          `json:"country,omitempty" flag:"-" help:"CSV country layer filter"`
+	Environment     []string          `json:"env,omitempty" flag:"-" help:"CSV environment layer filter"`
+	Layer           []string          `json:"layer,omitempty" flag:"layer" split:"false" help:"Filter a CSV layer as NAME=FILTER (repeatable)"`
+	LayerFilters    map[string]string `json:"layerFilters,omitempty" flag:"-"`
+	CSVPhase        string            `json:"csvPhase,omitempty" flag:"csv-phase" help:"Select pre-rules or post-rules CSV tables (both by default)"`
+	Stage           string            `json:"stage,omitempty" flag:"stage" help:"Deployment stage defined in .sqlglot-go.yaml"`
+	Params          []string          `json:"params,omitempty" flag:"param" split:"false" help:"SQL template parameter as name=value (repeatable)"`
+	ForceStage      bool              `json:"forceStage,omitempty" flag:"force-stage" help:"Plan every script selected by the deployment stage"`
+	Desired         string            `json:"desired,omitempty" flag:"desired" help:"Desired HCL or snapshot JSON file (CLI only)"`
+	Output          string            `json:"out,omitempty" flag:"out" help:"Plan file to write (CLI only, default .sqlglot-go/plan.json)"`
+	Paths           []string          `json:"paths,omitempty" args:"true" split:"false" help:"SQL or HCL source files and directories (plan, apply -y) or a saved plan file (apply, review). CLI only"`
+	Acks            []string          `json:"ack,omitempty" flag:"ack" split:"false" help:"Acknowledged destructive change IDs, as listed in the plan's acks"`
+	LockTimeout     string            `json:"lock-timeout,omitempty" flag:"lock-timeout" default:"5s" help:"Maximum migration lock wait"`
+	Labels          []string          `json:"label,omitempty" flag:"label" split:"false" help:"Select by label as key=pattern, !key=pattern or ?key=pattern (allows an absent label). Replaces project select"`
+	Variables       []string          `json:"var,omitempty" flag:"var" split:"false" help:"Bundle variable as name=HCL-literal"`
+	Routines        string            `json:"routines,omitempty" flag:"routines" help:"Routine directory within the bundle"`
+	Definitions     string            `json:"definitions,omitempty" flag:"definitions" help:"PostgreSQL definitions directory. Drops omitted functions, views and triggers in the schema even on the first apply"`
+	AllowDrops      bool              `json:"allow-drops,omitempty" flag:"allow-drops" help:"Include omitted objects as removals in a bundle"`
+	Source          workflow.Source   `json:"source" flag:"-"`
+	ArtifactContent json.RawMessage   `json:"artifactContent,omitempty" flag:"-"`
+	project         *workflow.Project
+	sqlFiles        fs.FS
+	csvProjectDir   string
+	autoApprove     bool
+	progress        func(string)
+	resolve         dbtarget.ResolveConnection
+	sourceMessages  io.Writer
 
-	ShadowDatabaseURL string `json:"-" flag:"shadow-database-url" help:"Dedicated shadow database URL with the same PostgreSQL major version as the target (default: embedded)"`
+	AllowEmptyDefinitions bool   `json:"allow-empty-definitions,omitempty" flag:"allow-empty-definitions" help:"Allow PostgreSQL definition drops when the specified --definitions directory is missing or empty"`
+	ShadowDatabaseURL     string `json:"-" flag:"shadow-database-url" help:"Dedicated shadow database URL with the same PostgreSQL major version as the target (default: embedded)"`
 }
 
 // defaultPlanPath is where migrate plan writes its plan file without --out.
@@ -373,8 +371,8 @@ func migrateRun(ctx context.Context, opts MigrationOptions, mode string) (_ work
 				return workflow.RunResult{}, err
 			}
 			plan := workflow.Options{Source: opts.Source, Project: opts.project, Labels: opts.Labels, Variables: opts.Variables,
-				BundleName: opts.BundleName, AllowEmptyDefinitions: opts.AllowEmptyDefinitions, CompleteSchema: opts.CompleteSchema,
-				Routines: opts.Routines, Definitions: opts.Definitions, AllowDrops: opts.AllowDrops, Stage: opts.Stage, Params: params, ForceStage: opts.ForceStage}
+				Routines: opts.Routines, Definitions: opts.Definitions, AllowEmptyDefinitions: opts.AllowEmptyDefinitions,
+				AllowDrops: opts.AllowDrops, Stage: opts.Stage, Params: params, ForceStage: opts.ForceStage}
 			filters, err := migrationLayerFilters(opts)
 			if err != nil {
 				return workflow.RunResult{}, err
