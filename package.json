@@ -10,10 +10,10 @@
     "docs:dev": "rspress dev",
     "docs:build": "rspress build",
     "docs:preview": "rspress preview",
-    "docs:check": "tsc --noEmit"
+    "docs:check": "tsrs --noEmit"
   },
   "devDependencies": {
     "@rspress/core": "2.0.23",
-    "typescript": "~5.9.3"
+    "tsrs": "7.1.0"
   }
 }
