@@ -173,6 +173,8 @@ type Inspection struct {
 type SessionOptions struct {
 	LockTimeout time.Duration
 	Unit        string
+	// Ownership is checked and recorded under the atomic unit's lock.
+	Ownership *migrate.DefinitionOwnership
 	// Transactional is the unit's flag: its statements may share one transaction.
 	Transactional bool
 }

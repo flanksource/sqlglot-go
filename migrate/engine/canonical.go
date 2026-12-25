@@ -82,7 +82,7 @@ func canonicalSchema(s migrate.Schema) (migrate.Schema, error) {
 // objects. Native is opaque to the engine and copied through unchanged.
 func narrow(s migrate.Schema, objects []migrate.Name) migrate.Schema {
 	listed := func(n migrate.Name) bool { return slices.Contains(objects, n) }
-	out := migrate.Schema{Native: s.Native}
+	out := migrate.Schema{Native: s.Native, Ownership: s.Ownership}
 	out.Tables = slices.DeleteFunc(slices.Clone(s.Tables), func(t migrate.Table) bool { return !listed(t.Name) })
 	out.Definitions = slices.DeleteFunc(slices.Clone(s.Definitions), func(d migrate.Definition) bool { return !listed(d.Name) })
 	out.Sequences = slices.DeleteFunc(slices.Clone(s.Sequences), func(q migrate.Sequence) bool { return !listed(q.Name) })
@@ -93,6 +93,11 @@ func narrow(s migrate.Schema, objects []migrate.Name) migrate.Schema {
 // schemaObjects names every table, definition, sequence and table type of s.
 func schemaObjects(s migrate.Schema) []migrate.Name {
 	var names []migrate.Name
+	if o := s.Ownership; o != nil {
+		for _, key := range o.Previous {
+			names = append(names, migrate.Name{Schema: o.Schema, Name: key.Name})
+		}
+	}
 	for _, t := range s.Tables {
 		names = append(names, t.Name)
 	}

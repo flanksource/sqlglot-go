@@ -23,21 +23,22 @@ import (
 type options struct {
 	shadowDatabaseURL string
 
-	dir           string
-	name          string
-	schema        string
-	schemaSet     bool
-	routines      string
-	definitions   string
-	exclude       []string
-	allowDrops    bool
-	input         map[string]cty.Value
-	db            *sql.DB
-	scriptPolicy  *ScriptPolicy
-	scriptSources map[string]scripts.Source
-	stage         *DeploymentStage
-	reviewedPlan  bool
-	detectDrift   bool
+	dir                   string
+	name                  string
+	schema                string
+	schemaSet             bool
+	routines              string
+	definitions           string
+	allowEmptyDefinitions bool
+	exclude               []string
+	allowDrops            bool
+	input                 map[string]cty.Value
+	db                    *sql.DB
+	scriptPolicy          *ScriptPolicy
+	scriptSources         map[string]scripts.Source
+	stage                 *DeploymentStage
+	reviewedPlan          bool
+	detectDrift           bool
 }
 
 // Option configures an HCL migration.
@@ -53,9 +54,15 @@ func WithDir(dir string) Option {
 
 // WithDefinitions declares PostgreSQL functions, views, triggers and function
 // permissions from .sql files under dir, relative to the filesystem root.
-// These files are not run-once scripts.
+// Removing a declaration drops the object when this is its last owning bundle.
 func WithDefinitions(dir string) Option {
 	return func(o *options) { o.definitions = path.Clean(strings.Trim(dir, "/")) }
+}
+
+// WithAllowEmptyDefinitions permits a missing or empty PostgreSQL definitions
+// directory to remove objects previously recorded by this bundle.
+func WithAllowEmptyDefinitions() Option {
+	return func(o *options) { o.allowEmptyDefinitions = true }
 }
 
 func refuseDefinitions(cfg options, dialect string) error {
@@ -65,7 +72,7 @@ func refuseDefinitions(cfg options, dialect string) error {
 	return nil
 }
 
-// WithName sets the metadata scope used for SQL hashes and managed security.
+// WithName sets the metadata scope used for SQL hashes and definition ownership.
 // It should be stable and unique for each migration bundle sharing a database.
 func WithName(name string) Option {
 	return func(o *options) { o.name = strings.TrimSpace(name) }

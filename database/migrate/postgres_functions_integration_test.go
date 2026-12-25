@@ -257,7 +257,7 @@ table "person" {
 		defer tx.Rollback()
 		_, err = tx.ExecContext(ctx, `INSERT INTO person VALUES (1,'Ada'); SELECT label, person_name(1) FROM names`)
 		Expect(err).NotTo(HaveOccurred())
-		hcl := people + `function "person_name" {
+		hcl := people + fn + `function "person_name" {
   schema = schema.public
   lang = SQL
   arg { type = text }
@@ -291,7 +291,7 @@ view "names" {
 		Expect(apply(ctx, updated)).To(Succeed())
 		Expect(scalarOf(ctx, db, "SELECT person_name(7)")).To(Equal("ADA"))
 	})
-	It("leaves omitted overloads alone and ignores argument and result modifiers", func(ctx SpecContext) {
+	It("removes omitted overloads and ignores argument and result modifiers", func(ctx SpecContext) {
 		overload := `function "person_name" {
   schema = schema.public
   lang = SQL
@@ -302,11 +302,14 @@ view "names" {
 `
 		Expect(apply(ctx, people+fn)).To(Succeed())
 		Expect(preview(ctx, people+fn+overload+view).Warnings).To(BeEmpty())
-		Expect(preview(ctx, people+overload+view).Warnings).To(BeEmpty())
+		_, err := PreviewBundle(ctx, db, "postgres", hclBundle(people+overload+view, nil), WithDir("db"))
+		Expect(err).To(MatchError(And(ContainSubstring("person_name"), ContainSubstring("names"))))
 		Expect(apply(ctx, people+fn+overload)).To(Succeed())
 		Expect(preview(ctx, people+overload+fn).Artifact.Units).To(BeEmpty())
 		Expect(apply(ctx, people+fn)).To(Succeed())
-		Expect(scalarOf(ctx, db, "SELECT person_name('hello'::varchar)")).To(Equal("hello"))
+		Expect(scalarOf(ctx, db, `SELECT to_regprocedure('person_name(varchar)') IS NULL AND to_regprocedure('person_name(integer)') IS NOT NULL`)).To(Equal("true"))
+		Expect(apply(ctx, people)).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT to_regprocedure('person_name(integer)') IS NULL`)).To(Equal("true"))
 	})
 	DescribeTable("orders new views, calls and SQL readers", func(ctx SpecContext, reverse bool) {
 		hcl := people + fn + view

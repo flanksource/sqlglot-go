@@ -111,6 +111,14 @@ func (s *shadowSchema) bindViews(ctx context.Context, desired migrate.Schema, ta
 			}
 		}
 		triggers := map[migrate.Name][]string{}
+		if o := desired.Ownership; o != nil {
+			for _, drop := range o.Drops {
+				if drop.Kind == "trigger" {
+					n := migrate.Name{Schema: o.Schema, Name: drop.Name}
+					triggers[n] = append(triggers[n], drop.Member)
+				}
+			}
+		}
 		for _, d := range desired.Definitions {
 			if d.Trigger != nil {
 				triggers[d.Name] = append(triggers[d.Name], d.Trigger.Name)

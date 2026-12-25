@@ -1,17 +1,51 @@
 package migrate
 
+import "slices"
+
 type Name struct {
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
 }
 
 type Schema struct {
-	Tables      []Table      `json:"tables"`
-	Definitions []Definition `json:"definitions"`
-	Sequences   []Sequence   `json:"sequences,omitempty"`
-	TableTypes  []TableType  `json:"tableTypes,omitempty"`
+	Tables      []Table              `json:"tables"`
+	Definitions []Definition         `json:"definitions"`
+	Ownership   *DefinitionOwnership `json:"ownership,omitempty"`
+	Sequences   []Sequence           `json:"sequences,omitempty"`
+	TableTypes  []TableType          `json:"tableTypes,omitempty"`
 	// Native is a dialect's own lossless description of the schema (Atlas HCL) when the fields above cannot hold it; the fields are then a projection of the same objects.
 	Native string `json:"native,omitempty"`
+}
+
+// DefinitionKey identifies one object in a bundle's schema. Member is the
+// canonical input signature of a function or the trigger name on a relation.
+type DefinitionKey struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Member string `json:"member,omitempty"`
+}
+
+// DefinitionOwnership binds a bundle plan to the ownership read from the
+// target. Only the last owner can remove an object.
+type DefinitionOwnership struct {
+	Schema        string           `json:"schema"`
+	Scope         string           `json:"scope"`
+	Baseline      string           `json:"baseline"`
+	Previous      []DefinitionKey  `json:"previous,omitempty"`
+	Shared        []DefinitionKey  `json:"shared,omitempty"`
+	Declared      []DefinitionKey  `json:"declared,omitempty"`
+	Drops         []DefinitionDrop `json:"drops,omitempty"`
+	DroppedTables []string         `json:"droppedTables,omitempty"`
+}
+
+func (o *DefinitionOwnership) Changed() bool {
+	return !slices.Equal(o.Previous, o.Declared) || len(o.DroppedTables) != 0
+}
+
+type DefinitionDrop struct {
+	DefinitionKey
+	SQL     string          `json:"sql"`
+	Readers []DefinitionKey `json:"readers,omitempty"`
 }
 
 // TableType is a CREATE TYPE ... AS TABLE user-defined table type. SQL Server
@@ -200,6 +234,7 @@ type Function struct {
 
 type FunctionBinding struct {
 	Permissions      []DefinitionStatement `json:"permissions,omitempty"`
+	TableReaders     []DefinitionKey       `json:"tableReaders,omitempty"`
 	Baseline         string                `json:"baseline,omitempty"`
 	Changed          bool                  `json:"changed"`
 	SignatureChanged bool                  `json:"signatureChanged,omitempty"`

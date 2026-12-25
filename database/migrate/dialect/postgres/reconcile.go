@@ -35,6 +35,10 @@ func CheckStorageVersion(ctx context.Context, q engine.Querier, desired migrate.
 }
 
 func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, desired *migrate.Schema, tables engine.Diff) (bool, error) {
+	if desired.Ownership != nil {
+		o := *desired.Ownership
+		desired.Ownership = &o
+	}
 	if err := CheckStorageVersion(ctx, q, *desired); err != nil {
 		return false, err
 	}
@@ -46,7 +50,8 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 		}
 	}
 	if tables == nil && len(comparisons) == 0 {
-		return false, nil
+		_, err := bindRemovals(ctx, q, desired.Ownership)
+		return false, err
 	}
 	ddl, err := desiredDDL(ctx, cur, des, *desired)
 	if err != nil || len(ddl) == 0 {
@@ -75,8 +80,21 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 					changed = true
 				}
 			}
-			if tables == nil {
-				return nil
+			// Unit checks narrow the declarations to changed objects. Keep the
+			// full set that the original planning pass bound in the shadow.
+			if o := desired.Ownership; o != nil && o.Declared == nil {
+				keys, err := declaredKeys(ctx, tx, desired.Definitions)
+				if err != nil {
+					return err
+				}
+				o.Declared = keys
+			}
+			removedTriggers, err := bindRemovals(ctx, live, desired.Ownership)
+			if err != nil {
+				return err
+			}
+			if err := checkRemovedInputs(ctx, tx, desired.Ownership); err != nil || tables == nil {
+				return err
 			}
 			if err := s.validateBodies(ctx, *desired); err != nil {
 				return err
@@ -89,7 +107,7 @@ func reconcile(ctx context.Context, q engine.Querier, cur, des *schema.Schema, d
 				return err
 			}
 			prior := slices.Clone(desired.Definitions)
-			if err := bindFunctions(ctx, live, tx, *desired, ids); err != nil {
+			if err := bindFunctions(ctx, live, tx, *desired, append(ids, removedTriggers...)); err != nil {
 				return err
 			}
 			if err := s.bindPermissions(ctx, *desired, prior); err != nil {

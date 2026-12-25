@@ -61,6 +61,9 @@ func (backend) Open(ctx context.Context, conn *sql.Conn, opts engine.SessionOpti
 			if _, err := q.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_xact_lock(%d)", migrationLock)); err != nil {
 				return fmt.Errorf("acquire migration lock: %w", err)
 			}
+			if opts.Ownership != nil {
+				return recordOwnership(ctx, q, opts.Ownership)
+			}
 			return nil
 		})
 	}

@@ -109,11 +109,17 @@ Apply rejects unsupported statements, wrong schemas and duplicate views or trigg
 
 As with HCL, preview and plan never run scripts. They use the current database and can report a missing dependency until its pre-script has run.
 
-Edit the `CREATE` statement to change an object. Removing a declaration leaves the live view, function or trigger in place **even with `WithDrops()`**. Removing all permission statements for an overload stops managing its grants. Changing input types declares another overload. Use a separate migration script for intentional removal.
+**Removing a function, view or trigger from a bundle drops it on the next apply.** This applies to both SQL and HCL, without `WithDrops()`. The table and column drop rules are unchanged. Removing only `GRANT` and `REVOKE` statements leaves existing permissions alone.
+
+Give each bundle in a schema a stable, distinct `WithName("billing")` or `--bundle-name billing`. The default is `WithDir` or `default` at the bundle root. The first apply after upgrade records the declarations it sees, including matching live objects, without removing older definitions. Later applies drop only objects that this scope recorded and no other scope still declares. The schema transaction updates `schema_migration_definitions` alongside the DDL. Plan and preview never update it. If ownership changes after you save a plan, make a new plan.
+
+Functions match by name and input types, triggers by relation and trigger name. Moving a declaration between files or between HCL and SQL preserves ownership. Changing input types removes the old overload. Review the live definition in the plan: manual edits do not prevent removal. Drops never use `CASCADE`. If an external object depends on a removal, update that object first.
+
+If the configured definitions directory is missing or contains no declarations, the bundle refuses to remove recorded objects before running scripts. To remove them intentionally, use `WithAllowEmptyDefinitions()` or `--allow-empty-definitions` for that migration. Moving all declarations into HCL needs no override.
 
 ## PostgreSQL views
 
-Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. Removing a declaration leaves the live view in place.
+Plan, preview and apply support ordinary views. Planning uses a live PostgreSQL connection to check the query and protect dependent objects. The [bundle ownership rules](#postgresql-sql-definitions) also apply to HCL views.
 
 ```hcl
 schema "public" {}
@@ -165,7 +171,7 @@ Table-only bundles skip the shadow database when there are no differing expressi
 
 By default, the planner detects the target's major version. `embedded-postgres` downloads that version on first use and caches the binary archive. Each operation that needs a shadow uses a fresh cluster and removes it afterward. For offline use, root processes or extra extensions, pass `WithShadowDatabaseURL(url)` to `PreviewBundle` and `Apply`, set `SQLGLOT_SHADOW_DATABASE_URL`, or use `--shadow-database-url` on the CLI. Use a dedicated, empty database with the target's major version and the required extensions available. The planner rejects the target itself and rolls back the shadow transaction on success, error and cancellation.
 
-The planner matches [functions](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and preserves omitted overloads. Preview validates views against the desired signatures, including return type changes and argument defaults. Removing a default requires a guarded rebuild. When a bundle declares functions, `Apply` runs tables, functions and views in one transaction. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
+The planner matches [functions](../../docs/guide/migrate/hcl-reference.md#postgresql-functions) by input types and preserves unrecorded overloads. Preview validates views against the desired signatures, including return type changes and argument defaults. Removing a default requires a guarded rebuild. When a bundle manages definitions, `Apply` runs tables, functions, views and triggers in one transaction. PostgreSQL schema DDL stops on the first lock timeout (2 s by default) and names the blocked change. Pre- and post-scripts remain separate phases.
 
 ## Portable canonical HCL
 

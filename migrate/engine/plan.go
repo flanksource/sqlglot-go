@@ -71,6 +71,14 @@ func Plan(req PlanRequest) (Artifact, error) {
 		return Artifact{}, err
 	}
 	changes := slices.Concat(res.selected, rebuildChanges(rebuilds))
+	if o := req.Desired.Ownership; o != nil {
+		o.DroppedTables = nil
+		for _, c := range res.selected {
+			if c.Kind == "table" && c.Action == actionDrop {
+				o.DroppedTables = append(o.DroppedTables, c.Object.Name)
+			}
+		}
+	}
 	untouched, err := checkRefusals(req.Refusals, changes)
 	if err != nil {
 		return Artifact{}, err

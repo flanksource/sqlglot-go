@@ -49,6 +49,37 @@ CREATE TRIGGER redirect INSTEAD OF INSERT ON public.report FOR EACH ROW EXECUTE 
 AND NOT has_function_privilege('pg_monitor','public.answer(int)','EXECUTE')`)).To(Equal("reviewed"))
 	})
 
+	It("adopts matching objects, rejects stale ownership and removes only the last claim", func(ctx SpecContext) {
+		db := newPostgres(ctx)
+		const view = `CREATE VIEW public.report AS SELECT 1 AS n;`
+		execAll(ctx, db, view)
+		plan := func(scope, body string) PlanResult {
+			p, err := Plan(ctx, db, Options{Dialect: "postgres", Schema: "public", BundleName: scope, Definitions: "defs", AllowEmptyDefinitions: true,
+				Source: Source{Kind: "bundle", Files: []File{{Path: "defs/report.sql", Content: body}}}})
+			Expect(err).NotTo(HaveOccurred())
+			return p
+		}
+		apply := func(p PlanResult) error {
+			_, err := Apply(ctx, db, ApplyOptions{Dialect: "postgres", Schema: "public", Artifact: p.Artifact, Acks: p.Acks})
+			return err
+		}
+		adopt := plan("a", view)
+		Expect(adopt.Steps).To(BeEmpty())
+		Expect(scalarString(ctx, db, `SELECT (to_regclass('schema_migration_definitions') IS NULL)::text`)).To(Equal("true"))
+		Expect(apply(adopt)).To(Succeed())
+		stale := plan("a", "-- removed")
+		Expect(stale.SQL).To(ContainSubstring(`DROP VIEW "public"."report"`))
+		Expect(apply(plan("b", view))).To(Succeed())
+		Expect(apply(stale)).To(MatchError(ContainSubstring("ownership changed")))
+		shared := plan("a", "-- removed")
+		Expect(shared.Steps).To(BeEmpty())
+		Expect(apply(shared)).To(Succeed())
+		Expect(scalarString(ctx, db, `SELECT n::text FROM report`)).To(Equal("1"))
+		Expect(apply(plan("b", "-- removed"))).To(Succeed())
+		Expect(scalarString(ctx, db, `SELECT (to_regclass('report') IS NULL)::text`)).To(Equal("true"))
+		Expect(plan("b", "-- removed").Changes).To(BeEmpty())
+	})
+
 	It("checks the reviewed overload and refuses new dependents before committing", func(ctx SpecContext) {
 		db := newPostgres(ctx)
 		const hcl = `schema "public" {}

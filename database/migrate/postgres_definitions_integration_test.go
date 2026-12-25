@@ -209,7 +209,7 @@ CREATE VIEW public.names AS SELECT name FROM public.person;` + stamp)
 		}
 	})
 
-	It("refuses a retype under an omitted trigger but rebuilds a declared one still disabled", func(ctx SpecContext) {
+	It("refuses a retype under another bundle's trigger but rebuilds a declared one still disabled", func(ctx SpecContext) {
 		bundle[file] = bundleFile(stamp + changed)
 		Expect(apply(ctx)).To(Succeed())
 		mustExecAll(ctx, db, `ALTER TABLE public.person DISABLE TRIGGER changed`)
@@ -220,7 +220,7 @@ CREATE VIEW public.names AS SELECT name FROM public.person;` + stamp)
 		Expect(scalarOf(ctx, db, `SELECT tgenabled`+triggerRow)).To(Equal("D"))
 		bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, "type = text", "type = varchar(40)", 1))
 		bundle[file] = bundleFile(stamp)
-		Expect(apply(ctx)).To(MatchError(ContainSubstring("changed")))
+		Expect(apply(ctx, WithName("other"))).To(MatchError(ContainSubstring("changed")))
 		bundle[file] = bundleFile(stamp + changed)
 		Expect(apply(ctx)).To(Succeed())
 		Expect(scalarOf(ctx, db, nameType)).To(Equal("character varying(40)"))
@@ -252,7 +252,7 @@ CREATE TRIGGER changed BEFORE UPDATE OF id ON public.person FOR EACH ROW EXECUTE
 		bundle[file] = bundleFile(stamp + changed)
 		Expect(apply(ctx)).To(Succeed())
 		bundle[file] = bundleFile(`CREATE FUNCTION public.stamp() RETURNS int LANGUAGE sql AS $$SELECT 42$$;`)
-		Expect(apply(ctx)).To(MatchError(ContainSubstring("changed")))
+		Expect(apply(ctx, WithName("other"))).To(MatchError(ContainSubstring("changed")))
 		bundle[file] = bundleFile(`CREATE FUNCTION public.stamp() RETURNS int LANGUAGE sql AS $$SELECT 42$$;` +
 			strings.ReplaceAll(stamp+changed, "public.stamp", "public.mark"))
 		Expect(apply(ctx)).To(Succeed())
@@ -333,21 +333,118 @@ REVOKE EXECUTE ON FUNCTION public.answer() FROM pg_monitor;`)
 		Expect(scalarOf(ctx, db, `INSERT INTO public.external_use DEFAULT VALUES RETURNING n`)).To(Equal("42"))
 	})
 
-	It("keeps omitted objects even with drops enabled and still manages HCL views", func(ctx SpecContext) {
+	It("drops recorded definitions by default, leaving undeclared objects alone even with drops enabled", func(ctx SpecContext) {
 		bundle["db/schema.hcl"] = bundleFile(people + `view "names" {
   schema = schema.public
   body = "SELECT name FROM public.person"
 }`)
-		bundle[file] = bundleFile(stamp + changed + `CREATE VIEW public.retained AS SELECT 1 AS n;
+		mustExecAll(ctx, db, `CREATE VIEW public.retained AS SELECT 1 AS n`)
+		bundle[file] = bundleFile(stamp + changed + `CREATE VIEW public.old AS SELECT public.answer() AS n;
 CREATE FUNCTION public.answer() RETURNS integer LANGUAGE sql AS $$SELECT 42$$;
 REVOKE EXECUTE ON FUNCTION public.answer() FROM PUBLIC;`)
-		Expect(apply(ctx)).To(Succeed())
+		Expect(apply(ctx, WithDetectDrift(false))).To(Succeed())
+		mustExecAll(ctx, db, `CREATE OR REPLACE FUNCTION public.answer() RETURNS integer LANGUAGE sql AS $$SELECT 73$$`)
 		bundle[file] = bundleFile(`CREATE VIEW public.current_names AS SELECT * FROM public.names;`)
-		for _, extra := range [][]Option{nil, {WithDrops()}} {
+		p := preview(ctx)
+		Expect(p.Artifact.Desired.Ownership.Drops).To(HaveLen(4))
+		Expect(p.Artifact.Desired.Ownership.Drops[0].SQL).To(ContainSubstring("SELECT 73"))
+		Expect(scalarOf(ctx, db, `SELECT n FROM public.old`)).To(Equal("73"))
+		for _, extra := range [][]Option{{WithDetectDrift(false)}, {WithDrops()}} {
 			Expect(apply(ctx, extra...)).To(Succeed())
-			Expect(scalarOf(ctx, db, `SELECT public.answer() + n + (SELECT count(*) FROM public.current_names) FROM public.retained`)).To(Equal("43"))
-			Expect(scalarOf(ctx, db, `SELECT NOT has_function_privilege('pg_monitor','public.answer()','EXECUTE')`+triggerRow)).To(Equal("true"))
+			Expect(scalarOf(ctx, db, `SELECT n + (SELECT count(*) FROM public.current_names) FROM public.retained`)).To(Equal("1"))
+			Expect(scalarOf(ctx, db, `SELECT to_regclass('public.old') IS NULL AND to_regprocedure('public.answer()') IS NULL
+AND to_regprocedure('public.stamp()') IS NULL AND NOT EXISTS (SELECT 1`+triggerRow+`)`)).To(Equal("true"))
+			Expect(preview(ctx, extra...).Artifact.Changes).To(BeEmpty())
 		}
+	})
+
+	It("keeps the same overload and view when moving between SQL files and HCL", func(ctx SpecContext) {
+		const sql = `CREATE FUNCTION public.echo(int) RETURNS integer LANGUAGE sql AS $$SELECT $1$$;
+CREATE VIEW public.report AS SELECT public.echo(1) AS n;`
+		bundle[file] = bundleFile(sql)
+		Expect(apply(ctx)).To(Succeed())
+		const ids = `SELECT 'echo(int)'::regprocedure::oid || ':' || 'report'::regclass::oid`
+		original := scalarOf(ctx, db, ids)
+		delete(bundle, file)
+		bundle["db/schema.hcl"] = bundleFile(people + `function "echo" {
+  schema = schema.public
+  lang = SQL
+  arg { type = integer }
+  return = integer
+  body = "SELECT $1"
+}
+view "report" {
+  schema = schema.public
+  body = "SELECT public.echo(1) AS n"
+}`)
+		Expect(preview(ctx).Artifact.Desired.Ownership.Drops).To(BeEmpty())
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, ids)).To(Equal(original))
+		bundle["db/schema.hcl"] = bundleFile(people)
+		bundle["db/definitions/moved.sql"] = bundleFile(sql)
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, ids)).To(Equal(original))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	It("guards empty or missing definitions before scripts and rolls back a failed removal", func(ctx SpecContext) {
+		bundle[file] = bundleFile(`CREATE FUNCTION public.answer() RETURNS int LANGUAGE sql AS $$SELECT 42$$;
+CREATE VIEW public.report AS SELECT public.answer() AS n;`)
+		Expect(apply(ctx)).To(Succeed())
+		bundle["db/pre.sql"] = bundleFile("-- phase: pre\nCREATE TABLE ran_pre(id int);")
+		bundle[file] = bundleFile("-- no declarations")
+		Expect(apply(ctx, WithDrops())).To(MatchError(ContainSubstring("WithAllowEmptyDefinitions")))
+		delete(bundle, file)
+		Expect(apply(ctx)).To(MatchError(ContainSubstring("WithAllowEmptyDefinitions")))
+		Expect(scalarOf(ctx, db, `SELECT to_regclass('ran_pre') IS NULL`)).To(Equal("true"))
+		delete(bundle, "db/pre.sql")
+		mustExecAll(ctx, db, `CREATE FUNCTION stop_drop() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'blocked removal'; END $$`,
+			`CREATE EVENT TRIGGER stop_drop ON ddl_command_start WHEN TAG IN ('DROP FUNCTION') EXECUTE FUNCTION stop_drop()`)
+		Expect(apply(ctx, WithAllowEmptyDefinitions())).To(MatchError(ContainSubstring("blocked removal")))
+		Expect(scalarOf(ctx, db, `SELECT n FROM report`)).To(Equal("42"))
+		Expect(scalarOf(ctx, db, `SELECT count(*) FROM schema_migration_definitions`)).To(Equal("2"))
+		mustExecAll(ctx, db, `DROP EVENT TRIGGER stop_drop`, `DROP VIEW public.report`)
+		Expect(apply(ctx, WithAllowEmptyDefinitions())).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT count(*) FROM schema_migration_definitions`)).To(Equal("0"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	It("rejects an unmanaged reader, then switches the declared readers off removed functions", func(ctx SpecContext) {
+		const answer = `CREATE FUNCTION public.answer() RETURNS int LANGUAGE sql AS $$SELECT 42$$;`
+		bundle[file] = bundleFile(answer + stamp + changed + `CREATE VIEW public.report AS SELECT public.answer() AS n;`)
+		Expect(apply(ctx)).To(Succeed())
+		mustExecAll(ctx, db, `CREATE VIEW public.external AS SELECT public.answer() AS n`,
+			`ALTER TABLE person ALTER COLUMN id SET DEFAULT answer(), ADD CONSTRAINT positive CHECK (id >= answer())`)
+		bundle[file] = bundleFile(strings.ReplaceAll(stamp+changed, "public.stamp", "public.mark") + `
+CREATE FUNCTION public.replacement() RETURNS int LANGUAGE sql AS $$SELECT 5$$;
+CREATE VIEW public.report AS SELECT 9 AS n;`)
+		bundle["db/schema.hcl"] = bundleFile(strings.Replace(people, `column "id" { type = integer }`, `column "id" {
+    type = integer
+    default = sql("public.replacement()")
+  }
+  check "positive" { expr = "id >= public.replacement()" }`, 1))
+		_, err := PreviewBundle(ctx, db, "postgres", bundle, opts...)
+		Expect(err).To(MatchError(And(ContainSubstring("answer"), ContainSubstring("external"))))
+		mustExecAll(ctx, db, `DROP VIEW public.external`)
+		Expect(apply(ctx)).To(Succeed())
+		Expect(scalarOf(ctx, db, `INSERT INTO person(name) VALUES ('Ada') RETURNING id`)).To(Equal("5"))
+		Expect(scalarOf(ctx, db, `SELECT n FROM report WHERE to_regprocedure('answer()') IS NULL AND to_regprocedure('stamp()') IS NULL`)).To(Equal("9"))
+		Expect(preview(ctx).Artifact.Units).To(BeEmpty())
+	})
+
+	It("drops only the old overload and forgets triggers with their dropped table", func(ctx SpecContext) {
+		const fn = `CREATE FUNCTION public.echo(int) RETURNS text LANGUAGE sql AS $$SELECT $1::text$$;`
+		bundle[file] = bundleFile(stamp + changed + fn)
+		Expect(apply(ctx)).To(Succeed())
+		mustExecAll(ctx, db, `CREATE FUNCTION public.echo(boolean) RETURNS text LANGUAGE sql AS $$SELECT $1::text$$`)
+		bundle[file] = bundleFile(strings.Replace(fn, "echo(int)", "echo(text)", 1))
+		delete(bundle, "db/schema.hcl")
+		Expect(apply(ctx, WithDrops())).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT to_regclass('person') IS NULL AND to_regprocedure('echo(int)') IS NULL
+AND to_regprocedure('echo(boolean)') IS NOT NULL AND to_regprocedure('echo(text)') IS NOT NULL`)).To(Equal("true"))
+		Expect(scalarOf(ctx, db, `SELECT count(*) FROM schema_migration_definitions WHERE kind='trigger'`)).To(Equal("0"))
+		Expect(preview(ctx, WithDrops()).Artifact.Units).To(BeEmpty())
 	})
 
 	It("tracks SQL-only bundles in the selected schema and fingerprints edits outside WithDir", func(ctx SpecContext) {
@@ -365,6 +462,10 @@ REVOKE EXECUTE ON FUNCTION public.answer() FROM PUBLIC;`)
 		Expect(after).NotTo(Equal(before))
 		Expect(Apply(ctx, dsn, bundle, options...)).To(Succeed())
 		Expect(scalarOf(ctx, db, `SELECT n FROM tenant.report`)).To(Equal("43"))
+		mustExecAll(ctx, db, `CREATE VIEW public.report AS SELECT 8 AS n`)
+		bundle[path] = bundleFile(`CREATE VIEW tenant.replacement AS SELECT 5 AS n;`)
+		Expect(Apply(ctx, dsn, bundle, options...)).To(Succeed())
+		Expect(scalarOf(ctx, db, `SELECT n FROM public.report WHERE to_regclass('tenant.report') IS NULL`)).To(Equal("8"))
 	})
 
 	DescribeTable("binds definitions after pending pre-scripts", func(ctx SpecContext, pre, definition, query string) {

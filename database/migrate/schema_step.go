@@ -8,6 +8,7 @@ import (
 
 	"github.com/flanksource/commons/logger"
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
+	"github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	native "github.com/flanksource/sqlglot-go/migrate"
 	"github.com/flanksource/sqlglot-go/migrate/engine"
 )
@@ -18,9 +19,11 @@ import (
 type schemaStep struct {
 	Dialect string
 	// Schema is the one schema the step manages in the database.
-	Schema         string
-	Desired        native.Schema
-	DefinitionHash string
+	Schema          string
+	Desired         native.Schema
+	DefinitionHash  string
+	DefinitionScope string
+	GuardEmpty      bool
 	// AllowDrops widens the scope from the declared objects to the whole schema.
 	AllowDrops bool
 	// Exclude hides objects from inspection (Atlas glob patterns); the desired
@@ -37,9 +40,20 @@ func (s schemaStep) scope() engine.Scope {
 	return engine.Scope{Mode: engine.ScopeDeclared, Schemas: []string{s.Schema}}
 }
 
+func (s schemaStep) loadOwnership(ctx context.Context, db engine.Querier) (*native.DefinitionOwnership, error) {
+	return postgres.BundleOwnership(ctx, db, s.Schema, s.DefinitionScope, s.Desired, s.GuardEmpty, s.AllowDrops)
+}
+
 // plan reads the live schema and the dependents the planned changes force, and
 // plans the changes the scope allows, limited to the selection.
 func (s schemaStep) plan(ctx context.Context, db engine.Querier, selection changeSelection) (engine.Artifact, error) {
+	if s.DefinitionScope != "" {
+		ownership, err := s.loadOwnership(ctx, db)
+		if err != nil {
+			return engine.Artifact{}, err
+		}
+		s.Desired.Ownership = ownership
+	}
 	artifact, err := engine.PlanLive(atlasdriver.WithExclude(ctx, s.Exclude), db, engine.PlanLiveRequest{
 		Dialect: s.Dialect, Scope: s.scope(), Desired: s.Desired, Selection: selection.IDs, SelectNone: selection.None,
 	})
@@ -90,7 +104,7 @@ func (s schemaStep) applySelection(ctx context.Context, db *sql.DB, selected unr
 		log.Warnf("%s", warning)
 	}
 	artifact := *selected.Artifact
-	if len(artifact.Units) == 0 {
+	if len(artifact.Units) == 0 && (artifact.Desired.Ownership == nil || !artifact.Desired.Ownership.Changed()) {
 		log.Debugf("No schema changes detected")
 		return nil
 	}

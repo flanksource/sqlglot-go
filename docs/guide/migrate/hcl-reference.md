@@ -84,11 +84,11 @@ Use a **bundle without `--allow-drops`** when another project owns tables in the
 
 A matching view needs no migration. PostgreSQL can replace a view in place if its existing columns keep their names, order, types and collations. Otherwise the planner discovers live readers across schemas and rebuilds them in dependency order, without `CASCADE`. A declared view uses its HCL query even when a column change forces the rebuild. Other readers keep their live definitions. If a reader's query no longer compiles, planning stops and names it. PostgreSQL cannot track references hidden in dynamic SQL or string function bodies.
 
-Removing a `view` block leaves the view in the database, even with `--allow-drops`. There is no record of which project owns it.
+Removing a `view` block from a bundle drops the view if this bundle is its last recorded owner. Give bundles that share a schema distinct, stable names with `--bundle-name`.
 
 ### PostgreSQL functions
 
-On **PostgreSQL 16, 17 and 18**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Removing a block leaves that overload in place, even with `--allow-drops`. Extension-owned functions are outside the migration's control.
+On **PostgreSQL 16, 17 and 18**, declare functions alongside tables and views in any order. Plan and preview use catalog queries to match each overload. Apply creates missing functions and uses `CREATE OR REPLACE FUNCTION` for compatible edits. Removing a block or changing its input types drops the old overload if this bundle is its last recorded owner. Extension-owned functions are outside the migration's control.
 
 ```hcl
 schema "public" {}

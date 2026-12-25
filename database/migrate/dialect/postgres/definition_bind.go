@@ -166,6 +166,32 @@ func (s *shadowSchema) resolveComment(ctx context.Context, desired migrate.Schem
 	return errors.New("target not declared in the definitions folder")
 }
 
+// A default or check can switch from a removed overload to a new one.
+// The new overload has to exist before ALTER TABLE, not just before views.
+func (s *shadowSchema) bindTableReaders(ctx context.Context, d *migrate.Definition) error {
+	const query = `SELECT CASE WHEN a.oid IS NULL THEN 'check' ELSE 'column' END, c.relname, coalesce(att.attname,k.conname)
+ FROM pg_depend p
+ LEFT JOIN pg_attrdef a ON p.classid='pg_attrdef'::regclass AND a.oid=p.objid
+ LEFT JOIN pg_attribute att ON att.attrelid=a.adrelid AND att.attnum=a.adnum
+ LEFT JOIN pg_constraint k ON p.classid='pg_constraint'::regclass AND k.oid=p.objid AND k.contype='c'
+ JOIN pg_class c ON c.oid=coalesce(a.adrelid,k.conrelid)
+ JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE p.refclassid='pg_proc'::regclass AND p.refobjid=$1::regprocedure AND n.nspname=$2 ORDER BY 1,2,3`
+	rows, err := s.tx.QueryContext(ctx, query, functionSignature(*d), d.Name.Schema)
+	if err != nil {
+		return err
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var reader migrate.DefinitionKey
+		if err := rows.Scan(&reader.Kind, &reader.Name, &reader.Member); err != nil {
+			return err
+		}
+		d.Function.Binding.TableReaders = append(d.Function.Binding.TableReaders, reader)
+	}
+	return rows.Err()
+}
+
 // Views depend through their rewrite rules. SQL-standard function bodies
 // and defaults have direct edges. String bodies retain bindFunctions' reads.
 func (s *shadowSchema) bindReferences(ctx context.Context, desired migrate.Schema) error {
@@ -183,6 +209,11 @@ func (s *shadowSchema) bindReferences(ctx context.Context, desired migrate.Schem
  ARRAY(SELECT sig FROM unnest($3::text[]) sig JOIN deps ON refobjid=sig::regprocedure WHERE refclassid='pg_proc'::regclass ORDER BY 1)`
 	for i := range desired.Definitions {
 		d := &desired.Definitions[i]
+		if d.Function != nil && d.Function.Binding.Changed && len(desired.Tables) > 0 {
+			if err := s.bindTableReaders(ctx, d); err != nil {
+				return err
+			}
+		}
 		if d.CreateSQL == "" || d.Trigger != nil {
 			continue
 		}

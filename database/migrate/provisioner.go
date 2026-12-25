@@ -69,6 +69,7 @@ func (p *SchemaProvisioner) Fingerprint(ctx context.Context) (string, error) {
 			return "", err
 		}
 		writeFingerprintField(digest, "definitions="+definitions)
+		writeFingerprintField(digest, fmt.Sprintf("allow-empty-definitions=%t", p.config.allowEmptyDefinitions))
 	}
 	writeFingerprintField(digest, fmt.Sprintf("allow-drops=%t", p.config.allowDrops))
 	for _, pattern := range sortedCopy(p.config.exclude) {
@@ -170,6 +171,9 @@ func readDefinitions(files fs.FS, dir string) (map[string]string, string, error)
 	digest := sha256.New()
 	writeFingerprintField(digest, dir)
 	err := fs.WalkDir(files, dir, func(name string, entry fs.DirEntry, err error) error {
+		if name == dir && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

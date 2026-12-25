@@ -13,6 +13,7 @@ import (
 	"github.com/flanksource/sqlglot-go/database/migrate/dialect/atlasdriver"
 	pgdialect "github.com/flanksource/sqlglot-go/database/migrate/dialect/postgres"
 	"github.com/flanksource/sqlglot-go/database/migrate/security"
+	native "github.com/flanksource/sqlglot-go/migrate"
 	"github.com/lib/pq"
 )
 
@@ -20,7 +21,7 @@ import (
 // schema. They are never declared, so under WithDrops they would otherwise be
 // planned for removal. schema_migration_security is the security state older
 // versions kept; security is now planned from the live catalog alone.
-var metadataTables = []string{"schema_migration_scripts", "schema_migration_security", schemaLedgerTable}
+var metadataTables = []string{"schema_migration_scripts", "schema_migration_security", schemaLedgerTable, pgdialect.OwnershipTable}
 
 func validatePostgresApply(connection string, schemaFS fs.FS, cfg options) error {
 	if err := refuseScriptPolicy(cfg, "PostgreSQL"); err != nil {
@@ -110,8 +111,10 @@ func postgresStep(loaded loadedHCL, cfg options) (schemaStep, error) {
 		}
 	}
 	return schemaStep{
-		DefinitionHash: definitionHash,
-		Dialect:        pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
+		DefinitionHash:  definitionHash,
+		DefinitionScope: migrationScope(cfg.schema, cfg.name),
+		GuardEmpty:      cfg.definitions != "" && !cfg.allowEmptyDefinitions && !slices.ContainsFunc(desired.Definitions, func(d native.Definition) bool { return d.CreateSQL != "" }),
+		Dialect:         pgdialect.Name, Schema: cfg.schema, Desired: atlasdriver.WithPartial(desired, loaded.Partial),
 		AllowDrops: cfg.allowDrops, Exclude: append(append([]string(nil), cfg.exclude...), metadataTables...),
 	}, nil
 }
@@ -190,6 +193,11 @@ func (b postgresBundle) apply(ctx context.Context, db *sql.DB, cfg options) (ret
 	}
 	if err := pgdialect.CheckStorageVersion(ctx, db, b.step.Desired); err != nil {
 		return err
+	}
+	if b.step.GuardEmpty {
+		if _, err := b.step.loadOwnership(ctx, db); err != nil {
+			return err
+		}
 	}
 	// With definitions, defer schema creation until we know which scripts run.
 	if cfg.schema != defaultSchema && cfg.definitions == "" {
