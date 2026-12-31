@@ -259,8 +259,14 @@ func (r *applyRun) phase(ctx context.Context, result *Result, phase scripts.Phas
 
 func (r *applyRun) runScript(ctx context.Context, result *Result, planned scripts.Pending) (scripts.Pending, bool, error) {
 	p := Progress{Step: ProgressScript, Script: planned.Script.ID}
+	outer := task.TaskFromContext(ctx)
 	ctx, finish := migrationprogress.Start(ctx, "Run script "+planned.Script.SourceName())
-	defer func() { finish(p.Err) }()
+	defer func() {
+		finish(p.Err)
+		if current := task.TaskFromContext(ctx); current != outer && p.Warning != nil {
+			current.Warning()
+		}
+	}()
 	r.cfg.emit(p)
 	p.Done = true
 	item, err := r.settle(ctx, planned)

@@ -13,6 +13,8 @@ import (
 	"testing/fstest"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/sqlglot-go/database/migrate/scripts"
 	mssql "github.com/microsoft/go-mssqldb"
 	. "github.com/onsi/ginkgo/v2"
@@ -692,7 +694,8 @@ var _ = Describe("Plan file apply", func() {
 
 			var barrier bool
 			var warning error
-			result, err := Apply(ctx, db, file, WithPrimaryKeyWarnings(), WithBarrier(func(context.Context, Connection) error {
+			group := clicky.StartGroup[struct{}]("Apply scripts", task.WithGroupContext(ctx), task.WithNoRender())
+			result, err := Apply(group.Context(), db, file, WithPrimaryKeyWarnings(), WithBarrier(func(context.Context, Connection) error {
 				barrier = true
 				return nil
 			}), WithProgress(func(p Progress) {
@@ -708,6 +711,14 @@ var _ = Describe("Plan file apply", func() {
 			Expect(result).To(Equal(Result{Outcome: "applied-with-warnings", Applied: []string{"c"},
 				Warnings: []ScriptFailure{{Script: "a", Outcome: "failed", Error: "script a batch 1: " + duplicate.Error()}},
 				Skipped:  []SkippedScript{{Script: "b", Dependency: "a"}}}))
+			statuses := map[string]task.Status{}
+			for _, child := range group.GetTasks() {
+				current := child.GetTask()
+				if name, ok := strings.CutPrefix(current.Name(), "Run script "); ok {
+					statuses[name] = current.Status()
+				}
+			}
+			Expect(statuses).To(Equal(map[string]task.Status{scripts.Script{ID: "a"}.SourceName(): task.StatusWarning, scripts.Script{ID: "c"}.SourceName(): task.StatusSuccess}))
 		})
 
 		DescribeTable("recognizes only SQL Server primary key batch violations",
