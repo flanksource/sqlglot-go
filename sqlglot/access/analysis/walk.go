@@ -23,6 +23,8 @@ func (a *access) walk(e *sqlglot.Expression, s *scope) error {
 	case "Column":
 		a.readColumn(e, s)
 		return nil
+	case "NextValueFor":
+		return a.walkArgs(e, s, "this")
 	case "Command":
 		return &UnsupportedSQLError{Class: e.Class}
 	case "Join":
@@ -54,7 +56,7 @@ func (a *access) walk(e *sqlglot.Expression, s *scope) error {
 		}
 	case "Table":
 		if a.sourced[e] {
-			return a.walkArgs(e, s, "this", "alias", "db", "catalog")
+			return a.walkArgs(e, s, "this", "alias", "db", "catalog", "pivots", "hints")
 		}
 		return a.source(e, a.newScope(s))
 	case "Into":
@@ -118,19 +120,33 @@ func (a *access) query(e *sqlglot.Expression, parent *scope) (*scope, error) {
 		if err := a.with(e, parent); err != nil {
 			return nil, err
 		}
+		// T-SQL keeps the ORDER BY of the operation on its last arm.
+		last := child(e, "expression")
+		var order *sqlglot.Expression
+		if last.Class == "Select" {
+			if order = child(last, "order"); order != nil {
+				a.operationOrder[order] = true
+			}
+		}
 		for _, arm := range []string{"this", "expression"} {
 			if _, err := a.query(child(e, arm), parent); err != nil {
 				return nil, err
 			}
 		}
-		return nil, a.walkArgs(e, a.newScope(parent), "this", "expression", "with_")
+		// ORDER BY names what the arms select, which no one table holds.
+		s := a.newScope(parent)
+		s.add("", &source{})
+		if err := a.walk(order, s); err != nil {
+			return nil, err
+		}
+		return nil, a.walkArgs(e, s, "this", "expression", "with_")
 	}
 	return nil, a.walk(e, parent)
 }
 
 func (a *access) selectQuery(e *sqlglot.Expression, parent *scope) (*scope, error) {
 	s := a.newScope(parent)
-	if err := a.with(e, s); err != nil {
+	if err := a.with(e, parent); err != nil {
 		return nil, err
 	}
 	if from := child(e, "from_"); from != nil {
@@ -149,7 +165,7 @@ func (a *access) selectQuery(e *sqlglot.Expression, parent *scope) (*scope, erro
 		}
 	}
 	for _, key := range e.Keys {
-		if key == "with_" {
+		if key == "with_" || key == "order" && a.operationOrder[child(e, key)] {
 			continue
 		}
 		s.inOrder = key == "order"

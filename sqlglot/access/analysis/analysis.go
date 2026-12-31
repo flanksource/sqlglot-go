@@ -27,9 +27,18 @@ type Event struct {
 	Where      string
 }
 type Statement struct {
-	Events     []*Event
+	Events []*Event
+	// Unknown are the columns no table holds, which only Columns can tell.
+	Unknown    []UnknownColumn
 	Properties map[string]string
 	Result     *Result
+}
+
+// UnknownColumn is an unqualified column read where every table in reach is
+// described and none holds it. Tables are those looked in, innermost first.
+type UnknownColumn struct {
+	Column string
+	Tables []Reference
 }
 type Columns interface {
 	// Holds reports whether the table holds the column, both as written;
@@ -75,7 +84,7 @@ func Analyze(root *sqlglot.Expression, dialect string, columns Columns) (*Statem
 	if err := c.recordlessExpression(root, a.primary, props); err != nil {
 		return nil, err
 	}
-	return &Statement{Events: a.body, Properties: props, Result: a.result}, nil
+	return &Statement{Events: a.body, Unknown: a.unknown, Properties: props, Result: a.result}, nil
 }
 
 // NormalizeDialect is the sqlglot name of a dialect: postgres when none is
