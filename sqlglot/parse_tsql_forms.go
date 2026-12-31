@@ -66,3 +66,23 @@ func (p *parser) parseTSQLNodes() (*Expression, error) {
 	}
 	return nil, p.unsupported("an XML rowset without nodes()")
 }
+
+// binaryOperator is the operator at the current token and the tokens it spans.
+// T-SQL's grammar builds a comparison from separate symbols, so whitespace may
+// split one (`> =`), and has two of its own: `!>` is `<=` and `!<` is `>=`.
+func (p *parser) binaryOperator() (TokenType, int) {
+	c, next := p.curr(), p.next()
+	if p.dialect != "tsql" || next == nil {
+		return c.Type, 1
+	}
+	exclamation := c.Type == TokNOT && c.Text == "!"
+	switch {
+	case p.atPair(TokGT, TokEQ), exclamation && next.Type == TokLT:
+		return TokGTE, 2
+	case p.atPair(TokLT, TokEQ), exclamation && next.Type == TokGT:
+		return TokLTE, 2
+	case p.atPair(TokLT, TokGT), exclamation && next.Type == TokEQ:
+		return TokNEQ, 2
+	}
+	return c.Type, 1
+}

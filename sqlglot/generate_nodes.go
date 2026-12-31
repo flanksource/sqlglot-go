@@ -295,6 +295,7 @@ func init() {
 		"JSONPath":                            (*generator).writeJSONPath,
 		"JSONKeyValue":                        (*generator).writeJSONKeyValue,
 		"Pivot":                               (*generator).writePivot,
+		"Space":                               (*generator).writeSpace,
 		"Version":                             (*generator).writeVersion,
 		"HistoricalData":                      (*generator).writeHistoricalData,
 		"TimeseriesKey":                       (*generator).writeTimeseriesKey,
@@ -3969,6 +3970,15 @@ func (g *generator) writePivot(e *Expression) string {
 		out += " AS " + alias
 	}
 	return out
+}
+
+// writeSpace writes the call T-SQL has for a run of blanks. A dialect without
+// one spells it by its own template, or refuses it.
+func (g *generator) writeSpace(e *Expression) string {
+	if g.dialect == "tsql" {
+		return "SPACE(" + g.node(e.This()) + ")"
+	}
+	return g.spell(e)
 }
 
 // writeHistoricalData writes `AT (VERSION => 3)`, which names the state of a
