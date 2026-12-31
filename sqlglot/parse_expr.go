@@ -710,15 +710,15 @@ func (p *parser) parseBinary(ops map[TokenType]string, next func() (*Expression,
 		return nil, err
 	}
 	for {
-		c := p.curr()
-		if c == nil {
+		if p.curr() == nil {
 			return this, nil
 		}
-		class, ok := ops[c.Type]
+		operator, width := p.binaryOperator()
+		class, ok := ops[operator]
 		if !ok {
 			return this, nil
 		}
-		p.advance()
+		p.index += width
 		// COLLATE reads a TERM, the same as `+` and `-` do here, which is
 		// why a SCHEMA-qualified name reads fine: `pg_catalog.default` is a
 		// Column, same as it would be anywhere else. Only an UNQUALIFIED
