@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/flanksource/sqlglot-go/sqlglot"
@@ -22,15 +23,18 @@ const (
 // writes, then table reads and calls, then columns; each table and column
 // fact is recorded once per mode for the whole input.
 type access struct {
-	root      *sqlglot.Expression
-	result    *Result
-	c         converter
-	ctes      map[string]*derivedQuery
-	targets   map[*sqlglot.Expression]bool
-	sourced   map[*sqlglot.Expression]bool
-	seen      map[string]bool
-	primaryOf *sqlglot.Expression
-	primary   *Event
+	root    *sqlglot.Expression
+	result  *Result
+	c       converter
+	ctes    map[string]*derivedQuery
+	targets map[*sqlglot.Expression]bool
+	// operationOrder are the ORDER BY clauses their SELECT leaves to the set
+	// operation it is the last arm of.
+	operationOrder map[*sqlglot.Expression]bool
+	sourced        map[*sqlglot.Expression]bool
+	seen           map[string]bool
+	primaryOf      *sqlglot.Expression
+	primary        *Event
 
 	// tables is the record of each table fact, by its once key, so a filter
 	// found later in the statement reaches the record of its table.
@@ -48,11 +52,12 @@ type access struct {
 	tableVars tableVariables
 
 	writes, reads, columns []*Event
+	unknown                []UnknownColumn
 	body                   []*Event
 }
 
 func newAccess(c converter, root *sqlglot.Expression) *access {
-	a := &access{root: root, c: c, ctes: map[string]*derivedQuery{}, targets: map[*sqlglot.Expression]bool{},
+	a := &access{root: root, c: c, ctes: map[string]*derivedQuery{}, targets: map[*sqlglot.Expression]bool{}, operationOrder: map[*sqlglot.Expression]bool{},
 		sourced: map[*sqlglot.Expression]bool{}, seen: map[string]bool{}, tables: map[string]*Event{},
 		filterSeen: map[string]bool{}, tableVars: tableVariables{}}
 	if root.Class == "Select" {
@@ -184,8 +189,52 @@ func (a *access) call(recordType string, ref tableRef, args []*Argument) {
 }
 
 func (a *access) readColumn(col *sqlglot.Expression, s *scope) {
+	if a.reserved(col) {
+		return
+	}
 	if ref, name, ok := s.resolve(col); ok {
 		a.column(ModeRead, ref, name)
+		return
+	}
+	a.unheld(col, s)
+}
+
+// reserved is a word that stands where a column may and names none: DEFAULT, and
+// T-SQL's $action, $identity and $rowguid.
+func (a *access) reserved(col *sqlglot.Expression) bool {
+	if quoted, _ := col.This().Args["quoted"].(bool); quoted || child(col, "table") != nil {
+		return false
+	}
+	return strings.EqualFold(col.Name(), "DEFAULT") || a.c.dialect == "tsql" && strings.HasPrefix(col.Name(), "$")
+}
+
+// unheld records an unqualified column no table in reach holds. A dialect other
+// than T-SQL lets GROUP BY and HAVING name an item of the select list.
+func (a *access) unheld(col *sqlglot.Expression, s *scope) {
+	name := col.Name()
+	if s == nil || s.columns == nil || name == "" || child(col, "table") != nil {
+		return
+	}
+	if s.outputs[strings.ToLower(name)] && (s.inOrder || a.c.dialect != "tsql") {
+		return
+	}
+	searched := s.holder(name).searched
+	if len(searched) == 0 {
+		return
+	}
+	column := UnknownColumn{Column: name}
+	key := []string{"unknown", strings.ToLower(name)}
+	for _, table := range searched {
+		ref := *table.tableNode()
+		if slices.Contains(column.Tables, ref) {
+			continue
+		}
+		column.Tables = append(column.Tables, ref)
+		key = append(key, factKey("", "", &ref))
+	}
+	if at := strings.Join(key, "\x00"); !a.seen[at] {
+		a.seen[at] = true
+		a.unknown = append(a.unknown, column)
 	}
 }
 

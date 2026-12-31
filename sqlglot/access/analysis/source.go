@@ -20,6 +20,9 @@ func (a *access) source(item *sqlglot.Expression, s *scope) error {
 		if err := a.tableSource(item, s); err != nil {
 			return err
 		}
+		if err := a.pivoted(item, s); err != nil {
+			return err
+		}
 		for _, join := range list(item, "joins") {
 			if err := a.source(join.This(), s); err != nil {
 				return err
@@ -27,12 +30,17 @@ func (a *access) source(item *sqlglot.Expression, s *scope) error {
 		}
 		return nil
 	case "Subquery", "Lateral":
-		inner, err := a.query(item.This(), s)
+		// Only a LATERAL or APPLY sees the sources before it.
+		parent := s
+		if item.Class == "Subquery" {
+			parent = s.parent
+		}
+		inner, err := a.query(item.This(), parent)
 		if err != nil {
 			return err
 		}
 		s.add(aliasOf(item), &source{derived: &derivedQuery{query: queryOf(item.This()), scope: inner}})
-		return nil
+		return a.pivoted(item, s)
 	case "Values", "Unnest":
 		s.add(aliasOf(item), &source{})
 		return a.walkArgs(item, s, "alias")

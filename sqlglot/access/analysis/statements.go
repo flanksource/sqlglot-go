@@ -59,7 +59,11 @@ func (a *access) insert(e *sqlglot.Expression) error {
 	for _, col := range columns {
 		a.writeColumn(col, s, s.order[0])
 	}
-	return a.walkArgs(e, s, "this", "with_")
+	// What is inserted does not see the table it goes to.
+	if err := a.walk(child(e, "expression"), nil); err != nil {
+		return err
+	}
+	return a.walkArgs(e, s, "this", "expression", "with_")
 }
 
 func (a *access) update(e *sqlglot.Expression) error {

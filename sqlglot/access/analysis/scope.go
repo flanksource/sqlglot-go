@@ -23,9 +23,11 @@ func (t tableRef) columnNode(column string) *Reference {
 // column to itself; a derived table (subquery or CTE) resolves only the output
 // columns that are plain columns of its own sources; a local source (table
 // variable, temp table, VALUES, table-valued function) resolves nothing.
+// None resolves a column its PIVOT or UNPIVOT made (made, lower-cased).
 type source struct {
 	table   *tableRef
 	derived *derivedQuery
+	made    map[string]bool
 }
 
 type derivedQuery struct {
@@ -78,12 +80,23 @@ func (s *scope) resolve(col *sqlglot.Expression) (tableRef, string, bool) {
 		return tableRef{}, "", false
 	}
 	if s.columns != nil {
-		return s.holder(name)
+		found := s.holder(name)
+		return found.table, found.column, found.ok
 	}
 	if len(s.order) != 1 {
 		return tableRef{}, "", false
 	}
 	return s.order[0].column(name)
+}
+
+// holding is the table an unqualified column belongs to when ok. Otherwise
+// searched are the tables looked in, when every source in reach is a described
+// table and none holds the column; it is empty when several do or a source may.
+type holding struct {
+	table    tableRef
+	column   string
+	ok       bool
+	searched []tableRef
 }
 
 // holder resolves an unqualified column by the columns its sources hold, as
@@ -94,10 +107,10 @@ func (s *scope) resolve(col *sqlglot.Expression) (tableRef, string, bool) {
 // know, a local source, a derived table's computed output) may hold anything:
 // it takes the column only as its scope's sole source, as without Columns,
 // and otherwise leaves the column unresolved rather than guessing.
-func (s *scope) holder(name string) (tableRef, string, bool) {
+func (s *scope) holder(name string) holding {
+	var searched []tableRef
 	for sc := s; sc != nil; sc = sc.parent {
-		var ref tableRef
-		var column string
+		var found holding
 		held, unknown := 0, 0
 		for _, src := range sc.order {
 			r, c, ok := src.column(name)
@@ -110,25 +123,32 @@ func (s *scope) holder(name string) (tableRef, string, bool) {
 			case !known:
 				unknown++
 			case holds:
-				ref, column, held = r, c, held+1
+				found, held = holding{table: r, column: c, ok: true}, held+1
+			case src.table == nil:
+				unknown++
+			default:
+				searched = append(searched, r)
 			}
 		}
 		switch {
 		case held == 1:
-			return ref, column, true
+			return found
 		case held > 1:
-			return tableRef{}, "", false
+			return holding{}
 		case unknown == 1 && len(sc.order) == 1:
-			return sc.order[0].column(name)
+			ref, column, ok := sc.order[0].column(name)
+			return holding{table: ref, column: column, ok: ok}
 		case unknown > 0:
-			return tableRef{}, "", false
+			return holding{}
 		}
 	}
-	return tableRef{}, "", false
+	return holding{searched: searched}
 }
 
 func (src *source) column(name string) (tableRef, string, bool) {
 	switch {
+	case src.made[strings.ToLower(name)]:
+		return tableRef{}, "", false
 	case src.table != nil:
 		return *src.table, name, true
 	case src.derived != nil:
@@ -145,10 +165,11 @@ func (d *derivedQuery) output(name string) (tableRef, string, bool) {
 	if d.query == nil || d.query.Class != "Select" {
 		return tableRef{}, "", false
 	}
+	star := false
 	for _, item := range children(d.query) {
 		switch {
-		case item.Class == "Star" && len(d.scope.order) == 1:
-			return d.scope.order[0].column(name)
+		case item.Class == "Star":
+			star = true
 		case item.Class == "Alias" && strings.EqualFold(child(item, "alias").Name(), name):
 			if inner := item.This(); inner.Class == "Column" {
 				return d.scope.resolve(inner)
@@ -157,6 +178,9 @@ func (d *derivedQuery) output(name string) (tableRef, string, bool) {
 		case item.Class == "Column" && strings.EqualFold(item.Name(), name):
 			return d.scope.resolve(item)
 		}
+	}
+	if star && len(d.scope.order) == 1 {
+		return d.scope.order[0].column(name)
 	}
 	return tableRef{}, "", false
 }
